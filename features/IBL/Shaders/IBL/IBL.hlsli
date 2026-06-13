@@ -114,6 +114,26 @@ namespace ImageBasedLighting
 		return linEnv + linSky;
 	}
 
+	/// Diffuse IBL ambient with skylighting visibility applied. The sky component is
+	/// always dimmed by visibility; the DALC/env component is dimmed only in DALCMode 3.
+	float3 GetDiffuseIBLOccluded(float3 vanillaDALC, float3 rayDir, float visibility)
+	{
+		float3 linEnv, linSky;
+		if (SharedData::iblSettings.DALCMode >= 2) {
+			linEnv = vanillaDALC * SharedData::iblSettings.DALCAmount;
+			if (SharedData::iblSettings.DALCMode == 3)
+				linEnv *= visibility;
+			linSky = GetSkyIBLColor(rayDir);
+		} else {
+			linEnv = GetEnvIBLColor(rayDir);
+			linSky = GetSkyIBLColor(rayDir);
+		}
+		if (SharedData::enbSettings.Enable)
+			linSky *= saturate(-rayDir.z * 0.65 + 0.35);
+		linSky *= visibility;
+		return linEnv + linSky;
+	}
+
 #if defined(LIGHTING)
 	float3 GetStaticDiffuseIBL(float3 N, SamplerState samp)
 	{
