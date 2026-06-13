@@ -4,6 +4,7 @@
 #include "FeatureVersions.h"
 #include "Features/CSEditor.h"
 #include "Features/CloudShadows.h"
+#include "Features/CustomDoF.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effect11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -247,6 +248,10 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::screenshotFeature,
 		&globals::features::linearLighting,
 		&globals::features::effect11,
+		// After effect11: both hook the HDR tonemap render; installing CustomDoF last
+		// makes its thunk the outermost wrapper so DoF always runs (and runs first, on
+		// the resolved HDR scene) even when effect11 replaces the vanilla tonemap.
+		&globals::features::customDoF,
 		&globals::features::unifiedWater,
 		&globals::features::exponentialHeightFog,
 		&globals::features::hdrDisplay,

@@ -33,6 +33,7 @@ struct ExtendedTranslucency;
 struct Upscaling;
 struct CSEditor;
 struct Effect11;
+struct CustomDoF;
 struct ExponentialHeightFog;
 struct HDRDisplay;
 struct ScreenshotFeature;
@@ -93,6 +94,7 @@ namespace globals
 		extern Upscaling upscaling;
 		extern HDRDisplay hdrDisplay;
 		extern Effect11 effect11;
+		extern CustomDoF customDoF;
 		extern RenderDoc renderDoc;
 		extern ScreenshotFeature screenshotFeature;
 		extern CSEditor csEditor;

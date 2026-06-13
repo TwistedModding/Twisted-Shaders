@@ -2,6 +2,7 @@
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
+#include "Features/CustomDoF.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effect11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -86,6 +87,7 @@ namespace globals
 		Upscaling upscaling{};
 		HDRDisplay hdrDisplay{};
 		Effect11 effect11{};
+		CustomDoF customDoF{};
 		RenderDoc renderDoc{};
 		ScreenshotFeature screenshotFeature{};
 		CSEditor csEditor{};
