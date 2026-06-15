@@ -11,6 +11,7 @@
 #include "Effect11/WeatherManager.h"
 
 #include "CloudShadows.h"
+#include "CustomDoF.h"
 #include "Deferred.h"
 #include "IBL.h"
 #include "ShaderCache.h"
@@ -552,6 +553,19 @@ bool Effect11::HandleTonemapRender(RE::RENDER_TARGET a_input, RE::RENDER_TARGET 
 	if (enableEffect && !settingManager.GetValue<bool>("UseOriginalPostProcessing", "EFFECT")) {
 		auto renderer = globals::game::renderer;
 		auto& renderTargets = renderer->GetRuntimeData().renderTargets;
+
+		// Run Custom DoF here on the Effect11 (ENB-replacement) path. Effect11 replaces the vanilla
+		// HDR tonemap technique, so the BSImagespaceShaderHDRTonemapBlendCinematic::SetupTechnique
+		// vfunc CustomDoF normally hooks to invoke Draw() never fires on a modded setup. This is the
+		// post-upscale, pre-tonemap moment (the outer post-processing call at 100430/107148 has
+		// already run Upscaling::PerformUpscaling before reaching this inner tonemap site), so the
+		// blur runs on the upscaled HDR scene — the same ADOF domain as the vanilla path. Draw()
+		// self-guards on Enabled/ShadersOK and operates on renderTargets[sceneColorRTIndex], which
+		// the render-call hook set to this same a_input. The two paths are mutually exclusive: when
+		// Effect11 handles the tonemap the vanilla technique is skipped, so SetupTechnique cannot
+		// also fire — no double application.
+		globals::features::customDoF.Draw();
+
 		effectManager.ExecuteEffects(renderTargets[a_input], renderTargets[a_output]);
 		return true;
 	}
