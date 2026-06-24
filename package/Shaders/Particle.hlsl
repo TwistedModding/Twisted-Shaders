@@ -32,11 +32,6 @@ struct VS_OUTPUT
 #if defined(ENVCUBE) && defined(RAIN)
 	float2 RaindropData: TEXCOORD2;
 #endif
-#if defined(VR)
-	float ClipDistance: SV_ClipDistance0;  // o11
-	float CullDistance: SV_CullDistance0;  // p11
-	uint EyeIndex: EYEIDX0;
-#endif  // VR
 };
 
 #ifdef VSHADER
@@ -191,14 +186,6 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.Color.xyz = color.xyz;
 #	endif
 
-#	ifdef VR
-	vsout.EyeIndex = eyeIndex;
-	Stereo::VR_OUTPUT VRout = Stereo::GetVRVSOutput(vsout.Position, eyeIndex);
-	vsout.Position = VRout.VRPosition;
-	vsout.ClipDistance.x = VRout.ClipDistance;
-	vsout.CullDistance.x = VRout.CullDistance;
-#	endif  // VR
-
 #		if defined(RAIN)
 	float2 uv = input.TexCoord1.xy;
     uv.y *= 1.25; // UV fix
@@ -282,7 +269,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(RAIN) && defined(DYNAMIC_CUBEMAPS)
-if (SharedData::enbSettings.EnableRain) {	
+if (SharedData::enbSettings.EnableRain) {
 	float4 raindropNormal = TexRaindropNormals.Sample(SampSourceTexture, input.RaindropData.xy);
     float alpha = saturate(raindropNormal.w * (1.0 - SharedData::enbSettings.RainMotionTransparency));
    	clip(alpha - (4.0 / 255.0));

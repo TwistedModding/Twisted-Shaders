@@ -1026,6 +1026,8 @@ void Upscaling::CopySharedD3D12Resources()
 {
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "Upscaling - Copy Shared D3D12 Resources");
+	globals::state->BeginPerfEvent("Copy Shared D3D12 Resources");
+
 	auto renderer = globals::game::renderer;
 	auto context = globals::d3d::context;
 
@@ -1082,6 +1084,8 @@ void Upscaling::CopySharedD3D12Resources()
 	context->OMSetRenderTargets(0, nullptr, nullptr);
 	context->PSSetShader(nullptr, nullptr, 0);
 	context->VSSetShader(nullptr, nullptr, 0);
+
+	globals::state->EndPerfEvent();
 }
 
 void UpdateCameraData()
@@ -1355,9 +1359,9 @@ void Upscaling::Upscale()
 	ZoneScoped;
 	auto upscaleMethod = GetUpscaleMethod();
 
+	auto state = globals::state;
 	auto context = globals::d3d::context;
 	auto renderer = globals::game::renderer;
-	auto* state = globals::state;
 
 	context->OMSetRenderTargets(0, nullptr, nullptr);  // Unbind all bound render targets
 
@@ -1491,6 +1495,8 @@ void Upscaling::UpscaleDepth()
 		return;
 	}
 
+	state->BeginPerfEvent("Render Target Upscaling");
+
 	// Set up Input Assembler for fullscreen triangle (no vertex/index buffers needed)
 	context->IASetInputLayout(nullptr);
 	context->IASetVertexBuffers(0, 0, nullptr, nullptr, nullptr);
@@ -1602,6 +1608,8 @@ void Upscaling::UpscaleDepth()
 
 	ID3D11ShaderResourceView* nullPSResources[3] = { nullptr, nullptr, nullptr };
 	context->PSSetShaderResources(0, ARRAYSIZE(nullPSResources), nullPSResources);
+
+	state->EndPerfEvent();
 }
 
 void Upscaling::ApplySharpening()
