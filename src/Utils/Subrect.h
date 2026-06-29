@@ -101,4 +101,28 @@ namespace Util::Subrect
 		void ClampCurrentUV();
 		void ApplyPreset(int index);
 	};
+
+	// Opaque-RGB blend state callback for Controller::DrawEditor. Pass when the
+	// preview SRV is a render target with non-1 alpha (kMAIN, kTOTAL, etc.).
+	// ImGui's default SRC_ALPHA blend would let the menu background bleed
+	// through where the source alpha is < 1, making the preview look like a
+	// transparency mask. This callback switches to opaque RGB-only writes
+	// around the Image draw; DrawEditor queues ImDrawCallback_ResetRenderState
+	// immediately after to restore default state.
+	//
+	// Two non-obvious regression risks if reimplemented:
+	//   1. BlendEnable must stay FALSE — SRC_ALPHA causes the bleed-through.
+	//   2. WriteMask must exclude alpha (RGB only). In VR, Skyrim's menu UI
+	//      shader recomposites the menu plate over the SBS framebuffer with
+	//      alpha blending; writing texture alpha into the menu plate RT
+	//      produces a cutout visible only through the HMD. RGB-only writes
+	//      leave the plate's pre-cleared alpha=1 in place.
+	void OpaquePreviewBlendCallback(const ImDrawList*, const ImDrawCmd*);
+
+	// Draws an ImGui image of a render-target SRV with opaque RGB blending (wraps the Image draw
+	// in OpaquePreviewBlendCallback + ImDrawCallback_ResetRenderState). Use instead of a raw
+	// ImGui::Image whenever the SRV is an RT with non-1 alpha, or the preview shows as a
+	// transparency mask (and a cutout through the HMD in VR). No-op if a_srv is null.
+	void ImageOpaque(ID3D11ShaderResourceView* a_srv, const ImVec2& a_size,
+		const ImVec2& a_uv0 = ImVec2(0, 0), const ImVec2& a_uv1 = ImVec2(1, 1));
 }  // namespace Util::Subrect
