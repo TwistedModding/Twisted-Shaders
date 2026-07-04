@@ -1,5 +1,9 @@
 // HiZDownsampleCS.hlsl
-// Downsamples mip N to mip N+1 using 2x2 MAX reduction (stores the farthest depth for conservative occlusion culling).
+// Downsamples mip N to mip N+1 using 2x2 MIN reduction (stores the farthest depth
+// for conservative occlusion culling). Skyrim's depth buffer is REVERSED-Z
+// (near = 1, far/sky = 0), so the farthest occluder in a tile is the MINIMUM.
+// The original draft assumed standard depth and used MAX, which made sky-dominated
+// tiles read as "extremely near occluder" and culled fully visible objects.
 
 Texture2D<float> SrcMip : register(t0);
 RWTexture2D<float> DstMip : register(u0);
@@ -30,8 +34,8 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
     float d2 = SrcMip.Load(int3(p2, 0));
     float d3 = SrcMip.Load(int3(p3, 0));
 
-    // Use MAX to store farthest depth - conservative for occlusion testing
-    // Standard depth: 0=near, 1=far, so MAX = farthest = most conservative
-    float maxDepth = max(max(d0, d1), max(d2, d3));
-    DstMip[dst] = maxDepth;
+    // Reversed-Z: 1=near, 0=far/sky, so MIN = farthest = most conservative.
+    // A sky texel (0) forces the tile to 0, so nothing is ever "occluded by sky".
+    float farthestDepth = min(min(d0, d1), min(d2, d3));
+    DstMip[dst] = farthestDepth;
 }

@@ -464,7 +464,9 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
         float centerDepth = centerClip.z / centerClip.w;
         
         float hiZDepth = HiZBuffer.SampleLevel(HiZSampler, centerUV, mipLevel).r;
-        if (centerDepth <= hiZDepth + conservativeBias) {
+        // Reversed-Z: nearer = larger. Visible if the point is at or nearer than
+        // the farthest occluder stored in the tile (bias keeps borderline points visible).
+        if (centerDepth >= hiZDepth - conservativeBias) {
             VisibilityResults[geometryIndex] = -3;
             ReportVisibleGeometry(geometryIndex, centerVS, radius);
             return;
@@ -480,7 +482,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
             float nearestDepth = nearestClip.z / nearestClip.w;
             
             hiZDepth = HiZBuffer.SampleLevel(HiZSampler, nearestUV, mipLevel).r;
-            if (nearestDepth <= hiZDepth + conservativeBias) {
+            if (nearestDepth >= hiZDepth - conservativeBias) {
                 VisibilityResults[geometryIndex] = -3;  // Visible: depth test passed
                 ReportVisibleGeometry(geometryIndex, centerVS, radius);
                 return;
@@ -520,7 +522,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
         float2 pointUV = clamp(rawUV, float2(0.0, 0.0), float2(1.0, 1.0));
 
         float hiZDepth = HiZBuffer.SampleLevel(HiZSampler, pointUV, mipLevel).r;
-        if (pointDepth <= hiZDepth + conservativeBias) {
+        if (pointDepth >= hiZDepth - conservativeBias) {
             VisibilityResults[geometryIndex] = -3;  // Visible: depth test passed
             ReportVisibleGeometry(geometryIndex, centerVS, radius);
             return;

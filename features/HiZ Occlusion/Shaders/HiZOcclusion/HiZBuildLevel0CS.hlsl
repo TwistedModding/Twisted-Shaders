@@ -1,6 +1,7 @@
 // HiZBuildLevel0CS.hlsl
 // Copies previous-frame depth buffer into Hi-Z pyramid mip 0.
-// Depth is assumed to be linearized 0..1 (standard D3D depth). For reverse-Z, adjust downsample pass accordingly.
+// Raw depth copy. Skyrim's depth buffer is REVERSED-Z (near=1, far/sky=0);
+// the downsample pass MIN-reduces accordingly.
 
 Texture2D<float> DepthTex : register(t0);
 RWTexture2D<float> OutMip0 : register(u0);
