@@ -282,7 +282,7 @@ void HiZOcclusion::DrawSettings()
 				ImGui::Text("Frame: %u", globals::state ? globals::state->frameCount : 0);
 				ImGui::Text("Geometry tested: %u", stats.geometryListSize);
 				ImGui::Text("Total tests: %u", stats.totalTested);
-				ImGui::Text("Occluded set size: %zu", occludedGeometry.size());
+				ImGui::Text("Occluded set size: %u", occludedCount.load(std::memory_order_relaxed));
 
 				if (stats.staleFrameCount > 0) {
 					ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Results stale: %u frames", stats.staleFrameCount);
@@ -1257,7 +1257,7 @@ void HiZOcclusion::ExecuteVisibilityTests()
         stats.staleFrameCount = globals::state->frameCount - stats.lastResultFrame;
         if (settings.debugMode && stats.staleFrameCount > 0) {
             logger::debug("Frame {} - Using cached occlusion results from frame {} ({} frames stale, {} geometry occluded)",
-                         globals::state->frameCount, stats.lastResultFrame, stats.staleFrameCount, occludedGeometry.size());
+                         globals::state->frameCount, stats.lastResultFrame, stats.staleFrameCount, occludedCount.load(std::memory_order_relaxed));
         }
     }
 
@@ -1575,8 +1575,15 @@ bool HiZOcclusion::IsGeometryOccluded(RE::BSGeometry* geometry)
     if (!geometry) {
         return false;
     }
-    // O(1) flag check instead of hash set lookup
-    return (geometry->GetFlags().underlying() & kOccludedFlag) != 0;
+    // Membership in our own tracking set. Do NOT read NiAVObject flag bit 20
+    // here: that bit is the engine's kNotVisible flag, and treating it as an
+    // occlusion marker skips every engine-hidden object's render passes
+    // (black screen at the main menu).
+    auto& hiz = globals::features::hiZOcclusion;
+    if (hiz.occludedCount.load(std::memory_order_relaxed) == 0)
+        return false;
+    std::shared_lock lock(hiz.occludedGeometryMutex);
+    return hiz.occludedGeometry.contains(geometry);
 }
 
 bool HiZOcclusion::IsLODGeometry(RE::BSGeometry* geometry)
@@ -1599,11 +1606,9 @@ void HiZOcclusion::MarkGeometryOccluded(RE::BSGeometry* geometry)
     if (!geometry) {
         return;
     }
-    // Set flag bit for O(1) lookup
-    auto& flags = geometry->GetFlags();
-    flags.set(static_cast<RE::NiAVObject::Flag>(kOccludedFlag));
-    // Also add to set for iteration in ClearOcclusionState
+    std::unique_lock lock(occludedGeometryMutex);
     occludedGeometry.insert(geometry);
+    occludedCount.store(static_cast<uint32_t>(occludedGeometry.size()), std::memory_order_relaxed);
 }
 
 void HiZOcclusion::MarkGeometryVisible(RE::BSGeometry* geometry)
@@ -1611,25 +1616,16 @@ void HiZOcclusion::MarkGeometryVisible(RE::BSGeometry* geometry)
     if (!geometry) {
         return;
     }
-    // Clear flag bit
-    auto& flags = geometry->GetFlags();
-    auto newFlags = static_cast<RE::NiAVObject::Flag>(flags.underlying() & ~kOccludedFlag);
-    flags = stl::enumeration<RE::NiAVObject::Flag, uint32_t>(newFlags);
-    // Remove from set
+    std::unique_lock lock(occludedGeometryMutex);
     occludedGeometry.erase(geometry);
+    occludedCount.store(static_cast<uint32_t>(occludedGeometry.size()), std::memory_order_relaxed);
 }
 
 void HiZOcclusion::ClearOcclusionState()
 {
-    // Clear flag on all occluded geometry
-    for (auto* geo : occludedGeometry) {
-        if (geo) {
-            auto& flags = geo->GetFlags();
-            auto newFlags = static_cast<RE::NiAVObject::Flag>(flags.underlying() & ~kOccludedFlag);
-            flags = stl::enumeration<RE::NiAVObject::Flag, uint32_t>(newFlags);
-        }
-    }
+    std::unique_lock lock(occludedGeometryMutex);
     occludedGeometry.clear();
+    occludedCount.store(0, std::memory_order_relaxed);
 }
 
 bool HiZOcclusion::ShouldCullUtilityShader(RE::BSRenderPass* pass, uint32_t technique)

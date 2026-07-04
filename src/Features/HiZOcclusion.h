@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <shared_mutex>
 #include <unordered_set>
 
 #include <RE/N/NiSmartPointer.h>
@@ -324,14 +325,19 @@ struct HiZOcclusion : OverlayFeature
     std::vector<RE::NiPointer<RE::BSGeometry>> unCullNextFrame;
     std::vector<DirectX::XMFLOAT4> geometryBounds;  // xyz=center, w=radius
     
-    // Occlusion flag bit - uses unused bit 20 in NiAVObject::flags for O(1) lookup
-    // This avoids hash set lookups in hot paths (early culling hooks)
-    static constexpr uint32_t kOccludedFlag = 1u << 20;
-    
-    // Set for iterating occluded geometry (needed for ClearOcclusionState and unCullNextFrame)
+    // Occluded-geometry tracking. The original draft repurposed NiAVObject flag
+    // bit 20 as an "occluded" marker for O(1) checks, but bit 20 is the engine's
+    // kNotVisible flag: reading it as ours made every engine-hidden object test
+    // as Hi-Z-occluded (black screen at the main menu), and writing it fought the
+    // engine over object visibility. Track membership in our own set instead;
+    // reads take the lock shared (culling hooks), writes exclusive (readback).
     std::unordered_set<RE::BSGeometry*> occludedGeometry;
-    
-    // Occlusion state management - uses flag bit for O(1) checks, set for iteration
+    mutable std::shared_mutex occludedGeometryMutex;
+    // Lock-free mirror of occludedGeometry.size(); lets the per-geometry culling
+    // hooks skip the shared lock entirely when nothing is occluded (menus, first
+    // frames, feature idle) - the overwhelmingly common case.
+    std::atomic<uint32_t> occludedCount{ 0 };
+
     [[nodiscard]] static bool IsGeometryOccluded(RE::BSGeometry* geometry);
     void MarkGeometryOccluded(RE::BSGeometry* geometry);
     void MarkGeometryVisible(RE::BSGeometry* geometry);
