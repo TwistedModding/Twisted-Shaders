@@ -388,7 +388,9 @@ void HiZOcclusion::SetupResources()
 }
 
 void HiZOcclusion::InitShaders()
-{  
+{
+    logger::info("[HiZ] InitShaders enter");
+
     // Ensure we have a valid device before attempting shader compilation
     auto device = globals::d3d::device;
     if (!device) {
@@ -411,7 +413,9 @@ void HiZOcclusion::InitShaders()
     // Compile Hi-Z build shaders with error handling
     if (!hiZBuildLevel0CS) {
         try {
+            logger::info("[HiZ] compiling HiZBuildLevel0CS...");
             hiZBuildLevel0CS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\HiZOcclusion\\HiZBuildLevel0CS.hlsl", shaderDefines, "cs_5_0");
+            logger::info("[HiZ] HiZBuildLevel0CS compile returned {}", hiZBuildLevel0CS != nullptr);
             if (!hiZBuildLevel0CS) { 
                 status = HiZStatus::Error;
                 statusMessage = "Failed to compile HiZBuildLevel0CS";
@@ -428,7 +432,9 @@ void HiZOcclusion::InitShaders()
     
     if (!hiZDownsampleCS) {
         try {
+            logger::info("[HiZ] compiling HiZDownsampleCS...");
             hiZDownsampleCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\HiZOcclusion\\HiZDownsampleCS.hlsl", shaderDefines, "cs_5_0");
+            logger::info("[HiZ] HiZDownsampleCS compile returned {}", hiZDownsampleCS != nullptr);
             if (!hiZDownsampleCS) { 
                 status = HiZStatus::Error;
                 statusMessage = "Failed to compile HiZDownsampleCS";
@@ -445,7 +451,9 @@ void HiZOcclusion::InitShaders()
     
     if (!hiZTestCS) {
         try {
+            logger::info("[HiZ] compiling HiZTestCS...");
             hiZTestCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\HiZOcclusion\\HiZTestCS.hlsl", shaderDefines, "cs_5_0");
+            logger::info("[HiZ] HiZTestCS compile returned {}", hiZTestCS != nullptr);
             if (!hiZTestCS) { 
                 status = HiZStatus::Error;
                 statusMessage = "Failed to compile HiZTestCS";
@@ -460,6 +468,7 @@ void HiZOcclusion::InitShaders()
         }
     }
     
+    logger::info("[HiZ] InitShaders done (all 3 CS compiled)");
     resourcesSetup = true;
     status = HiZStatus::ShadersReady;
     statusMessage.clear();
@@ -536,6 +545,11 @@ void HiZOcclusion::EarlyPrepass()
 
 void HiZOcclusion::Prepass()
 {
+    static bool s_loggedFirst = false;
+    if (!s_loggedFirst) {
+        s_loggedFirst = true;
+        logger::info("[HiZ] Prepass first entry (frame {})", globals::state->frameCount);
+    }
 
     if (!settings.enableHiZCulling) {
         return;

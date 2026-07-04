@@ -158,7 +158,10 @@ void DrawCross(int2 p, uint baseW, uint baseH, float4 color, int thickness) {
     // Variable size cross based on thickness
     // Min: 3x3, Max: 15x15
     int halfSize = max(1, thickness * 3);
-    [unroll] for (int i = -halfSize; i <= halfSize; ++i) {
+    // [loop], not [unroll]: the bounds are runtime values, and fxc's unroller
+    // at /O3 never terminates analysing this together with the DrawRectOutline
+    // loops below (game hung at boot compiling this shader).
+    [loop] for (int i = -halfSize; i <= halfSize; ++i) {
         DrawPixel(int2(p.x + i, p.y), baseW, baseH, color);
         DrawPixel(int2(p.x, p.y + i), baseW, baseH, color);
     }
@@ -182,22 +185,22 @@ void DrawRectOutline(int2 minTex0, int2 maxTex0, uint baseW, uint baseH, float4 
     
     int stride = max(1, totalPixels / MAX_PIXELS_PER_RECT);
     
-    for (int t = -halfThickness; t <= halfThickness; ++t) {
+    [loop] for (int t = -halfThickness; t <= halfThickness; ++t) {
         // Top/bottom edges
-        for (int x = minTex0.x; x <= maxTex0.x; x += stride) {
+        [loop] for (int x = minTex0.x; x <= maxTex0.x; x += stride) {
             DrawPixel(int2(x, minTex0.y + t), baseW, baseH, color);
             DrawPixel(int2(x, maxTex0.y + t), baseW, baseH, color);
         }
         // Left/right edges
-        for (int y = minTex0.y; y <= maxTex0.y; y += stride) {
+        [loop] for (int y = minTex0.y; y <= maxTex0.y; y += stride) {
             DrawPixel(int2(minTex0.x + t, y), baseW, baseH, color);
             DrawPixel(int2(maxTex0.x + t, y), baseW, baseH, color);
         }
     }
-    
+
     // Always draw corners for clarity, even with large stride
     if (stride > 1) {
-        for (int t = -halfThickness; t <= halfThickness; ++t) {
+        [loop] for (int t = -halfThickness; t <= halfThickness; ++t) {
             DrawPixel(int2(maxTex0.x, minTex0.y + t), baseW, baseH, color);
             DrawPixel(int2(maxTex0.x, maxTex0.y + t), baseW, baseH, color);
             DrawPixel(int2(minTex0.x + t, maxTex0.y), baseW, baseH, color);

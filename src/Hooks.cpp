@@ -1029,6 +1029,11 @@ namespace Hooks
 	{
 		static void thunk(RE::BSRenderPass* pass, uint32_t technique, bool alphaTest, uint32_t renderFlags)
 		{
+			static bool s_loggedFirst = false;
+			if (!s_loggedFirst) {
+				s_loggedFirst = true;
+				logger::info("[HiZ] RenderPassImmediately thunk first entry");
+			}
 			// Collect valid geometry for next frame's testing. Skip collection
 			// during shadow map, depth prepass, and reflection rendering to
 			// avoid false positives.
