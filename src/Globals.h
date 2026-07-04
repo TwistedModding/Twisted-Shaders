@@ -43,6 +43,7 @@ struct Skin;
 class State;
 class Deferred;
 struct TruePBR;
+struct HiZOcclusion;
 class RenderDoc;
 class RemoteControl;
 class Menu;
@@ -128,6 +129,7 @@ namespace globals
 		extern ExponentialHeightFog exponentialHeightFog;
 		extern TruePBR truePBR;
 		extern Skin skin;
+		extern HiZOcclusion hiZOcclusion;
 
 		namespace llf
 		{

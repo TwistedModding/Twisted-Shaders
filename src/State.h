@@ -287,6 +287,11 @@ public:
 
 	bool inWorld = false;
 	bool activeReflections = false;
+	// Render-phase flags for Hi-Z occlusion culling: geometry collection and
+	// occlusion rejection must not run while shadow maps, the depth prepass,
+	// or reflections render (their culling decisions use different cameras).
+	bool renderingShadowmaps = false;
+	bool renderingDepthPrepass = false;
 
 	// Cached menu open states, updated once per frame in Reset().
 	// Avoids repeated IsMenuOpen calls (each constructs a BSFixedString).
