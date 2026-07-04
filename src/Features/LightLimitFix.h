@@ -1,10 +1,19 @@
 #pragma once
 
 #include "Buffer.h"
+#include "LightLimitFix/ShadowCasterManager.h"
 #include "OverlayFeature.h"
+#include "Utils/PointLightFlags.h"
 
 struct LightLimitFix : OverlayFeature
 {
+private:
+	static constexpr uint32_t MAX_LIGHTS = 1024;
+	// Per-cluster visible-light cap; sizes the global lightIndexList pool as
+	// clusterCount * CLUSTER_MAX_LIGHTS. MUST match MAX_CLUSTER_LIGHTS in the
+	// shader-side Common.hlsli or the cull pass can overrun the pool.
+	static constexpr uint32_t CLUSTER_MAX_LIGHTS = 128;
+
 public:
 	virtual inline std::string GetName() override { return "Light Limit Fix"; }
 	virtual std::string GetDisplayName() override { return T("feature.light_limit_fix.name", "Light Limit Fix"); }
@@ -15,27 +24,20 @@ public:
 	/** @brief Returns a localized description and list of key features for the UI summary panel. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.light_limit_fix.description", "Light Limit Fix removes the vanilla game's 4-light limit, allowing unlimited dynamic lights in scenes.\nThis dramatically improves lighting quality and enables more realistic illumination scenarios."),
+		return {
+			T("feature.light_limit_fix.description",
+				"Light Limit Fix removes the vanilla game's 4-light limit, allowing unlimited dynamic lights in scenes. "
+				"It also extends shadow support to all point and spot lights."),
 			{ T("feature.light_limit_fix.key_feature_1", "Removes 4-light limit"),
 				T("feature.light_limit_fix.key_feature_2", "Unlimited dynamic lights"),
-				T("feature.light_limit_fix.key_feature_3", "Improved lighting quality"),
-				T("feature.light_limit_fix.key_feature_4", "Enhanced visual realism") } };
-	};
+				T("feature.light_limit_fix.key_feature_3", "Shadow support for point and spot lights"),
+				T("feature.light_limit_fix.key_feature_4", "Improved lighting quality") }
+		};
+	}
 
 	bool HasShaderDefine(RE::BSShader::Type) override { return true; };
 
-	/** @brief Flags describing light properties for clustered rendering. */
-	enum class LightFlags : std::uint32_t
-	{
-		PortalStrict = (1 << 0),
-		Shadow = (1 << 1),
-		Simple = (1 << 2),
-
-		Initialised = (1 << 8),
-		Disabled = (1 << 9),
-		InverseSquare = (1 << 10),
-		Linear = (1 << 11),
-	};
+	using LightFlags = PointLightFlags::Flags;
 
 	struct PositionOpt
 	{
@@ -51,12 +53,11 @@ public:
 		float invRadius;
 		float fadeZone;
 		float sizeBias;
-		PositionOpt positionWS;
+		PositionOpt positionWS[2];
 		uint128_t roomFlags = uint32_t(0);
 		stl::enumeration<LightFlags> lightFlags;
-		uint32_t shadowMaskIndex = 0;
-		uint pad0;
-		uint pad1;
+		uint32_t shadowMapIndex = 0;
+		float2 pad0;
 	};
 	STATIC_ASSERT_ALIGNAS_16(LightData);
 
@@ -93,12 +94,32 @@ public:
 
 	struct alignas(16) PerFrame
 	{
+		uint EnableContactShadows;
+		uint ContactShadowMaxSteps;
+		float ContactShadowMaxDistance;
+		float ContactShadowStride;
+		float ContactShadowThickness;
+		float ContactShadowDepthFade;
+		float ContactShadowMinIntensity;
+		uint32_t ShadowMapSlots;  // total shadow map texture-array capacity
+		// Cluster config (computed)
+		uint ClusterSize[4];
+		// Debug (last)
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
-		float pad0[2];
-		uint ClusterSize[4];
+		uint EnableParticleContactShadows;
+		uint pad0;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
+	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16
+	// only enforces the 16-byte alignment / multiple-of-16 contract that HLSL constant
+	// buffers require; it doesn't notice if a field is added, removed, or resized in a
+	// way that still happens to land on a 16-byte boundary. The shader-side mirror is
+	// SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli
+	// (embedded in the shared FeatureData cbuffer at b6), and must match this layout
+	// field-for-field. Update both sides when the layout changes, then bump this constant.
+	static_assert(sizeof(PerFrame) == 64,
+		"LightLimitFix::PerFrame layout drifted -- update SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli to match, then update this assert.");
 
 	/** @brief Populates and returns the per-frame constant buffer data for light visualization settings. */
 	PerFrame GetCommonBufferData();
@@ -117,8 +138,18 @@ public:
 
 	ConstantBuffer* strictLightDataCB = nullptr;
 
-	bool previousEnableLightsVisualisation = settings.EnableLightsVisualisation;
-	bool currentEnableLightsVisualisation = settings.EnableLightsVisualisation;
+	// Keep raw runtime check for ctor-time default before globals::ReInit().
+	int eyeCount = !REL::Module::IsVR() ? 1 : 2;
+
+	// Debug-only visualization state. Lives on the instance rather than in
+	// Settings so it can't accidentally persist into a user's config: a
+	// shipped JSON with `EnableLightsVisualisation = true` would force every
+	// load to compile the heavier LLFDEBUG shader permutation. These reset to
+	// off on each session.
+	bool EnableLightsVisualisation = false;
+	uint LightsVisualisationMode = 0;
+	bool previousEnableLightsVisualisation = false;
+	bool currentEnableLightsVisualisation = false;
 
 	ID3D11ComputeShader* clusterBuildingCS = nullptr;
 	ID3D11ComputeShader* clusterCullingCS = nullptr;
@@ -136,16 +167,33 @@ public:
 	float lightsNear = 1;
 	float lightsFar = 16384;
 
-	RE::NiPoint3 eyePositionCached{};
+	RE::NiPoint3 eyePositionCached[2]{};
 	bool wasEmpty = false;
 	bool wasWorld = false;
 	int previousRoomIndex = -1;
-	uint previousShadowBitMask = 0;
 
 	Util::FrameChecker frameChecker;
 
+	// Point/spot shadow resources (t102, t103 -- t100/t101 reserved for Grass Collision)
+	// shadowLights is lazily allocated in CopyShadowLightData() since shadowMapSlots
+	// is not known until Deferred::SetupResources() runs (after Feature::SetupResources()).
+	Buffer* shadowLights = nullptr;
+	uint32_t shadowLightsCapacity = 0;
+
+	// Per-frame shadow accounting (displayed in DrawSettings Statistics tree).
+	uint32_t shadowLightCount = 0;            // distinct lights processed (including dropped)
+	uint32_t shadowUnshadowedLightCount = 0;  // lights that exceeded slot capacity
+
+	/// Generate a text legend mapping each shadow-map slot index to its golden-ratio hue
+	/// and light type.  Used for RenderDoc capture comments when mode 8 is active.
+	std::string BuildShadowSlotColorLegend() const;
+
 	/** @brief Creates GPU buffers, compute shaders, and constant buffers for clustered lighting. */
 	virtual void SetupResources() override;
+	virtual void OnSceneTransitionReset(bool opening) override;
+
+	virtual void LoadSettings(json& o_json) override;
+	virtual void SaveSettings(json& o_json) override;
 
 	virtual void RestoreDefaultSettings() override;
 
@@ -154,7 +202,11 @@ public:
 	/** @brief Draws the debug overlay warning when light visualization is enabled. */
 	virtual void DrawOverlay() override;
 	/** @brief Returns whether the debug overlay should be displayed. */
-	virtual bool IsOverlayVisible() const override { return settings.EnableLightsVisualisation; }
+	virtual bool IsOverlayVisible() const override
+	{
+		return EnableLightsVisualisation || settings.ShowShadowOverlay ||
+		       ShadowCasterManager::HasSuppressedLights() || ShadowCasterManager::HasAnyOverrides();
+	}
 
 	/** @brief Installs shader setup geometry hooks for lighting, effect, and water shaders. */
 	virtual void PostPostLoad() override;
@@ -163,13 +215,6 @@ public:
 	/** @brief Recompiles the cluster building and culling compute shaders. */
 	virtual void ClearShaderCache() override;
 
-	/**
-	 * @brief Calculates the distance from the camera to a light for culling purposes.
-	 * @param a_lightPosition World-space position of the light.
-	 * @param a_radius The light's effective radius.
-	 * @return The effective distance for sorting/culling.
-	 */
-	float CalculateLightDistance(float3 a_lightPosition, float a_radius);
 	/**
 	 * @brief Sets the world-space position of a light relative to the cached eye position.
 	 * @param a_light The light data struct to update.
@@ -181,11 +226,12 @@ public:
 	void UpdateLights();
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
 	void UpdateStructure();
+	/** @brief Uploads point/spot shadow records after shadow map rendering (implemented in LightLimitFix/ShadowRenderer.cpp). */
+	virtual void EarlyPrepass() override;
 	/** @brief Runs the light update and binds clustered light SRVs for the frame. */
 	virtual void Prepass() override;
+	void CopyShadowLightData();
 
-	/** @brief Adjusts the saturation of an RGB color value. */
-	static inline float3 Saturation(float3 color, float saturation);
 	/**
 	 * @brief Checks whether a BSLight is valid (non-null and not hidden).
 	 * @param a_light The light to validate.
@@ -201,8 +247,35 @@ public:
 
 	struct Settings
 	{
-		bool EnableLightsVisualisation = false;
-		uint LightsVisualisationMode = 0;
+		bool EnableContactShadows = false;
+		// Max raymarch steps at zero depth; linearly ramps to 0 at MaxDistance.
+		uint ContactShadowMaxSteps = 4;
+		// View-space depth at which contact shadows fade fully off.
+		float ContactShadowMaxDistance = 1024.0f;
+		// Per-step march length in view-space units. Larger -> longer shadows, coarser detail.
+		float ContactShadowStride = 2.0f;
+		// Depth-delta multiplier for shadow onset (higher -> darker contact).
+		float ContactShadowThickness = 0.20f;
+		// Depth-delta multiplier for shadow falloff (higher -> shorter shadow).
+		float ContactShadowDepthFade = 0.05f;
+		// Skip contact shadows for CLUSTERED lights whose normalized distance falloff
+		// (1 - (lightDist/radius)^2) at the pixel is below this threshold. Strict
+		// lights always raymarch. 0 = never skip; 1 = always skip.
+		float ContactShadowMinIntensity = 0.25f;
+
+		/// Show the shadow caster overlay (suppression / debug-override table)
+		/// independently of the visualization mode and suppression state.
+		/// Without this, the overlay only appeared when a light was suppressed
+		/// or visualisation was active — making it hard to access the overlay's
+		/// debug controls (cycle button, solo, hover-pulse) in the default state.
+		bool ShowShadowOverlay = false;
+
+		// Shadow caster scheduling (ShadowCasterManager)
+		ShadowCasterManager::Settings ShadowSettings;
+
+		// Kept for GPU cbuffer parity with the shader-side LightLimitFixSettings;
+		// only relevant to particle/effect geometry contact shadows.
+		bool EnableParticleContactShadows = false;
 	};
 
 	uint clusterSize[3] = { 16 };
@@ -262,7 +335,7 @@ public:
 			stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
 
 			stl::write_thunk_call<ValidLight1>(REL::RelocationID(100994, 107781).address() + 0x92);
-			stl::write_thunk_call<ValidLight2>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A));
+			stl::write_thunk_call<ValidLight2>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A, 0x133));
 			stl::write_thunk_call<ValidLight3>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
 
 			logger::info("[LLF] Installed hooks");
@@ -298,10 +371,10 @@ struct fmt::formatter<LightLimitFix::LightData>
 	auto format(const LightLimitFix::LightData& l, format_context& ctx) const -> format_context::iterator
 	{
 		// ctx.out() is an output iterator to write to.
-		return fmt::format_to(ctx.out(), "{{address {:x} color {} radius {} posWS {}}}",
+		return fmt::format_to(ctx.out(), "{{address {:x} color {} radius {} posWS {} {}}}",
 			reinterpret_cast<uintptr_t>(&l),
 			(Vector3)l.color,
 			l.radius,
-			(Vector3)l.positionWS.data);
+			(Vector3)l.positionWS[0].data, (Vector3)l.positionWS[1].data);
 	}
 };

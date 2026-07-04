@@ -50,7 +50,10 @@ namespace FrameBuffer
 	// Projects a world-space (camera-relative) point into NDC using CameraViewProj
 	// and returns the post-perspective z (NDC depth). Combine with SharedData::GetScreenDepth
 	// to get a linear view-space distance suitable for cascade-split comparisons.
-	float GetShadowDepth(float3 positionWS)
+	// a_eyeIndex is accepted for source parity with VR-capable callers (e.g. the
+	// Shadow Limit Fix sampling in LightLimitFix.hlsli); flatrim has a single eye
+	// so the index is ignored.
+	float GetShadowDepth(float3 positionWS, uint a_eyeIndex = 0)
 	{
 		float4 positionCS = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1));
 		return positionCS.z / positionCS.w;
@@ -115,19 +118,22 @@ namespace FrameBuffer
 		return pow(abs(linearColor), FrameParams.x);
 	}
 
-	float3 WorldToView(float3 x, bool is_position = true)
+	// The trailing eye index on the functions below is accepted for source parity
+	// with VR-capable callers (Shadow Limit Fix sampling); flatrim has a single
+	// eye so the index is ignored.
+	float3 WorldToView(float3 x, bool is_position = true, uint a_eyeIndex = 0)
 	{
 		float4 newPosition = float4(x, (float)is_position);
 		return mul(CameraView, newPosition).xyz;
 	}
 
-	float3 ViewToWorld(float3 x, bool is_position = true)
+	float3 ViewToWorld(float3 x, bool is_position = true, uint a_eyeIndex = 0)
 	{
 		float4 newPosition = float4(x, (float)is_position);
 		return mul(CameraViewInverse, newPosition).xyz;
 	}
 
-	float2 ViewToUV(float3 x, bool is_position = true)
+	float2 ViewToUV(float3 x, bool is_position = true, uint a_eyeIndex = 0)
 	{
 		float4 newPosition = float4(x, (float)is_position);
 		float4 uv = mul(CameraProj, newPosition);

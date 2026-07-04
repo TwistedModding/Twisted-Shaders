@@ -392,8 +392,6 @@ SamplerState SampLandLodBlend2Sampler : register(s15);
 SamplerState SampLandLodNoiseSampler : register(s15);
 #	endif
 
-SamplerState SampShadowMaskSampler : register(s14);
-
 #	if defined(LANDSCAPE)
 
 Texture2D<float4> TexColorSampler : register(t0);
@@ -824,14 +822,6 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 #		include "ScreenSpaceShadows/ScreenSpaceShadows.hlsli"
 #	endif
 
-#	if defined(LIGHT_LIMIT_FIX)
-#		include "LightLimitFix/LightLimitFix.hlsli"
-#	endif
-
-#	if defined(ISL) && defined(LIGHT_LIMIT_FIX)
-#		include "InverseSquareLighting/InverseSquareLighting.hlsli"
-#	endif
-
 #	if defined(TREE_ANIM)
 #		undef WETNESS_EFFECTS
 #	endif
@@ -872,6 +862,16 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 #	define LinearSampler SampColorSampler
 
 #	include "Common/ShadowSampling.hlsli"
+
+// LightLimitFix.hlsli references DirectionalShadowLightData / the t98-t99 shadow
+// resources declared via ShadowSampling.hlsli, so it must be included after it.
+#	if defined(LIGHT_LIMIT_FIX)
+#		include "LightLimitFix/LightLimitFix.hlsli"
+#	endif
+
+#	if defined(ISL) && defined(LIGHT_LIMIT_FIX)
+#		include "InverseSquareLighting/InverseSquareLighting.hlsli"
+#	endif
 
 #	if defined(IBL)
 #		include "IBL/IBL.hlsli"
@@ -2045,15 +2045,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif  // CS_SKIN
 
-	float2 baseShadowUV = 1.0.xx;
-	float4 shadowColor = 1.0;
-	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) || inWorld) || numShadowLights > 0) {
-		baseShadowUV = input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy;
-		float2 adjustedShadowUV = baseShadowUV * VPOSOffset.xy + VPOSOffset.zw;
-		float2 shadowUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(adjustedShadowUV);
-		shadowColor = TexShadowMaskSampler.Sample(SampShadowMaskSampler, shadowUV);
-	}
-
 	float projectedMaterialWeight = 0;
 
 	float projWeight = 0;
@@ -2571,20 +2562,63 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirDetailedShadow = 1.0;
 
-	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
-		dirDetailedShadow *= shadowColor.x;
+	float2 rotation;
+	sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
+	float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
+	float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 
-#	if !defined(VOLUMETRIC_SHADOWS)
-		dirSoftShadow = dirDetailedShadow;
-#	endif
-	} else {
+	// Engine pre-renders the directional shadow into a screen-space mask at
+	// t14. Under LLF this mask can be stale or zeroed, so LLF treats pixels
+	// past its cascade data as lit and reports coverage for VSM merging.
+	float4 shadowColor = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) ? TexShadowMaskSampler.Load(int3(input.Position.xy, 0)) : 1.0;
+
+	// Use HasDirectionalShadows() (= !IsInterior() || InteriorSun::IsActive) instead of
+	// the bare !InInterior gate, so Interior Sun cells reach the LLF cascade + engine-mask
+	// sampling path. Without this, interior scenes with active Interior Sun render with
+	// zero directional contribution and no sun shadow.
+	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows()) {
+#	if !defined(LOD)
+		// On non-deferred passes, use the cheaper VSM shadows if available
+#		if defined(LIGHT_LIMIT_FIX) && (defined(DEFERRED) || !defined(VOLUMETRIC_SHADOWS))
+#			if defined(DEFERRED) && defined(VOLUMETRIC_SHADOWS)
+		float llfDirectionalCoverage = 0.0;
+		dirDetailedShadow = LightLimitFix::GetDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, rotationMatrix, 0,
+			(Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) ? shadowColor.x : 1.0,
+			llfDirectionalCoverage);
+#			else
+		dirDetailedShadow = LightLimitFix::GetDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, rotationMatrix, 0,
+			(Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) ? shadowColor.x : 1.0);
+#			endif
+#		elif !defined(LIGHT_LIMIT_FIX)
+		dirDetailedShadow = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) ? shadowColor.x : 1.0;
+#		endif  // LIGHT_LIMIT_FIX
+
+#		if defined(VOLUMETRIC_SHADOWS)
+		// dirSoftShadow / dirVSMDetailedShadow already sampled above via
+		// ShadowSampling::GetLightingShadow (which wraps the VSM lookup).
+#			if defined(LIGHT_LIMIT_FIX) && defined(DEFERRED)
+		dirSoftShadow = lerp(dirSoftShadow, max(dirSoftShadow, dirDetailedShadow), llfDirectionalCoverage);
+#			else
+		dirSoftShadow = max(dirSoftShadow, dirDetailedShadow);
+#			endif
+
+#			if !defined(LIGHT_LIMIT_FIX)
+		if (!(Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir))
+			dirDetailedShadow = dirVSMDetailedShadow;
+#			elif !(defined(DEFERRED))
 		dirDetailedShadow = dirVSMDetailedShadow;
-	}
+#			endif
+
+#		else
+		dirSoftShadow = dirDetailedShadow;
+#		endif  // VOLUMETRIC_SHADOWS
+#	endif
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-	if (!SharedData::InInterior && dirLightAngle >= 0.0)
-		dirDetailedShadow *= ScreenSpaceShadows::GetScreenSpaceShadow(input.Position.xyz, screenUV, screenNoise);
-#	endif
+		if (!SharedData::InInterior && dirLightAngle >= 0.0)
+			dirDetailedShadow *= ScreenSpaceShadows::GetScreenSpaceShadow(input.Position.xyz, screenUV, screenNoise);
+#	endif  // SCREEN_SPACE_SHADOWS
+	}
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows)
@@ -2741,6 +2775,26 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
 	}
 
+#			if defined(LLFDEBUG)
+	LightLimitFix::LLFDebugInfo llfDebug = LightLimitFix::LLFDebugInfoInit();
+#			endif
+
+#			if defined(DEFERRED)
+	// Contact-shadow setup, gated on the runtime toggle so we don't pay the
+	// noise hash + step-count math for every pixel when the feature is off
+	// (it defaults off). The step count and noise are reused across every
+	// clustered light in this pixel so we hoist them out of the per-light loop.
+	uint contactShadowSteps = 0;
+	float contactShadowNoise = 0.0;
+	[branch] if (SharedData::lightLimitFixSettings.EnableContactShadows)
+	{
+		contactShadowSteps = round(4.0 * (1.0 - saturate(viewPosition.z / 1024.0)));
+		contactShadowNoise = Random::InterleavedGradientNoise(
+			LightLimitFix::GetContactShadowNoiseCoord(input.Position.xy, screenUV),
+			SharedData::FrameCount);
+	}
+#			endif
+
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
@@ -2754,7 +2808,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				continue;
 		}
 
-		float3 lightDirection = light.positionWS.xyz - input.WorldPosition.xyz;
+		float3 lightDirection = light.positionWS[0].xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
 
 #			if defined(ISL)
@@ -2773,15 +2827,41 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float lightShadow = 1.0;
 
 		float shadowComponent = 1.0;
-		if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) {
+		bool shadowCoverage = false;
+		if (inWorld && !inReflection) {
 			if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
-				shadowComponent = shadowColor[light.shadowLightIndex];
+				shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, shadowCoverage);
 				lightShadow *= shadowComponent;
 			}
 		}
 
+#			if defined(LLFDEBUG)
+		uint llfShadowType = (light.lightFlags & LightLimitFix::LightFlags::Shadow &&
+								 light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots) ?
+		                         (uint)LightLimitFix::Shadows[light.shadowMapIndex].ShadowLightParam.x :
+		                         0;
+		LightLimitFix::LLFDebugAccumulate(llfDebug, light, shadowComponent, shadowCoverage, llfShadowType);
+#			endif
+
 		float3 normalizedLightDirection = normalize(lightDirection);
 		float lightAngle = dot(worldNormal.xyz, normalizedLightDirection.xyz);
+
+		float contactShadow = 1.0;
+
+#			if defined(DEFERRED)
+		[branch] if (
+			SharedData::lightLimitFixSettings.EnableContactShadows &&
+			!(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
+			shadowComponent != 0.0 &&
+			lightAngle > 0.0)
+		{
+			// The Light struct stores positionWS only; derive view-space from
+			// CameraView so the raymarch direction matches viewPosition.
+			float3 lightPositionVS = mul(FrameBuffer::CameraView, float4(light.positionWS[0].xyz, 1)).xyz;
+			float3 normalizedLightDirectionVS = normalize(lightPositionVS - viewPosition.xyz);
+			contactShadow = LightLimitFix::ContactShadows(viewPosition, contactShadowNoise, normalizedLightDirectionVS, contactShadowSteps);
+		}
+#			endif
 
 		float3 refractedLightDirection = normalizedLightDirection;
 #			if defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
@@ -2799,7 +2879,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			SharedData::extendedMaterialSettings.EnableShadows &&
 			!(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
 			lightAngle > 0.0 &&
-			shadowComponent != 0.0)
+			shadowComponent != 0.0 &&
+			contactShadow != 0.0)
 		{
 			float3 lightDirectionTS = normalize(mul(refractedLightDirection, tbn).xyz);
 #				if defined(PARALLAX)
@@ -2828,7 +2909,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 		DirectContext pointLightContext;
 		DirectLightingOutput pointLightOutput;
-		float pointLightShadow = lightShadow * parallaxShadow;
+		float pointLightShadow = lightShadow * parallaxShadow * contactShadow;
 #			if defined(TRUE_PBR)
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightShadow, pointLightShadow);
 #			else
@@ -2862,7 +2943,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if !defined(LANDSCAPE)
 	if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) {
 		float charLightMul = saturate(dot(viewDirection, worldNormal.xyz)) * CharacterLightParams.x + CharacterLightParams.y * saturate(dot(float2(0.164398998, -0.986393988), worldNormal.yz));
-		float charLightColor = min(CharacterLightParams.w, max(0, CharacterLightParams.z * TexCharacterLightProjNoiseSampler.Sample(SampCharacterLightProjNoiseSampler, baseShadowUV).x));
+		float charLightColor = min(CharacterLightParams.w, max(0, CharacterLightParams.z * TexCharacterLightProjNoiseSampler.Sample(SampCharacterLightProjNoiseSampler, screenUV).x));
 		diffuseColor += (charLightMul * charLightColor).xxx;
 	}
 #	endif
@@ -3308,15 +3389,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG)
 	if (SharedData::lightLimitFixSettings.EnableLightsVisualisation) {
-		if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 0) {
-			psout.Diffuse.xyz = Color::TurboColormap(LightLimitFix::NumStrictLights >= 7.0);
-		} else if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 1) {
-			psout.Diffuse.xyz = Color::TurboColormap((float)LightLimitFix::NumStrictLights / 15.0);
-		} else if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 2) {
-			psout.Diffuse.xyz = Color::TurboColormap((float)numClusteredLights / MAX_CLUSTER_LIGHTS);
-		} else {
-			psout.Diffuse.xyz = shadowColor.xyz;
-		}
+		psout.Diffuse.xyz = LightLimitFix::LLFDebugGetVizColor(
+			llfDebug,
+			Color::TurboColormap(LightLimitFix::NumStrictLights >= 7.0),
+			Color::TurboColormap((float)LightLimitFix::NumStrictLights / 15.0),
+			Color::TurboColormap((float)numClusteredLights / MAX_CLUSTER_LIGHTS),
+			float3(dirSoftShadow, dirDetailedShadow, 0.0),
+			color.xyz);
 		baseColor.xyz = 0.0;
 	} else {
 		psout.Diffuse.xyz = color.xyz;

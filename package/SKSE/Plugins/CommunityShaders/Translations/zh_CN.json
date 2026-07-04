@@ -840,7 +840,6 @@
     "feature.light_editor.tes_flag_pulse_slow": "缓慢脉冲",
     "feature.light_editor.total_lights": "总光源数：%u",
     "feature.light_limit_fix.debug": "调试",
-    "feature.light_limit_fix.debug_feature_enabled": "调试功能 - 光源限制可视化已启用",
     "feature.light_limit_fix.description": "移除原版游戏的4光源限制，允许场景中无限数量的动态光源。\n大幅提升光照质量，实现更逼真的照明场景。",
     "feature.light_limit_fix.enable_lights_vis": "启用光源可视化",
     "feature.light_limit_fix.enable_lights_vis_tooltip": "启用光源限制的可视化\n",
@@ -2079,5 +2078,6 @@
     "ui.copy": "复制",
     "ui.dont_ask_again": "不再提示",
     "ui.search": "搜索...",
-    "ui.search_features": "搜索功能..."
+    "ui.search_features": "搜索功能...",
+    "feature.light_limit_fix.debug_feature_enabled": "调试功能 - 光源限制可视化已启用"
 }

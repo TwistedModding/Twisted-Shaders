@@ -78,10 +78,21 @@ namespace SharedData
 
 	struct LightLimitFixSettings
 	{
+		uint EnableContactShadows;
+		uint ContactShadowMaxSteps;
+		float ContactShadowMaxDistance;
+		float ContactShadowStride;
+		float ContactShadowThickness;
+		float ContactShadowDepthFade;
+		float ContactShadowMinIntensity;
+		uint ShadowMapSlots;  // total shadow map texture-array capacity
+		// Cluster config (computed)
+		uint4 ClusterSize;
+		// Debug (last)
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
-		float2 pad0;
-		uint4 ClusterSize;
+		uint EnableParticleContactShadows;
+		uint pad0;
 	};
 
 	struct WetnessEffectsSettings
@@ -409,7 +420,9 @@ namespace SharedData
 	}
 
 	// Get a raw depth from the depth buffer. [0,1] in uv space
-	float GetDepth(float2 uv)
+	// a_eyeIndex is accepted for source parity with VR-capable callers (Shadow
+	// Limit Fix sampling); flatrim has a single eye so the index is ignored.
+	float GetDepth(float2 uv, uint a_eyeIndex = 0)
 	{
 		return DepthTexture.Load(ConvertUVToSampleCoord(uv)).x;
 	}
@@ -422,6 +435,12 @@ namespace SharedData
 	float4 GetScreenDepths(float4 depths)
 	{
 		return (CameraData.w / (-depths * CameraData.z + CameraData.x));
+	}
+
+	float GetScreenDepth(float2 uv, uint a_eyeIndex)
+	{
+		float depth = GetDepth(uv, a_eyeIndex);
+		return GetScreenDepth(depth);
 	}
 
 	float GetScreenDepth(float2 uv)

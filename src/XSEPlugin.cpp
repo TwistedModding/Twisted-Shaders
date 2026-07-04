@@ -54,7 +54,9 @@ extern "C" DLLEXPORT bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadInterface* a_s
 	InitializeLog();
 	logger::info("Loaded {} {}", Plugin::NAME, Plugin::VERSION.string());
 	SKSE::Init(a_skse);
-	SKSE::AllocTrampoline(1 << 10);
+	// SLF (ShadowCasterManager) installs an additional set of context/detour hooks
+	// on top of the base feature hooks; 1 << 10 runs out of trampoline space.
+	SKSE::AllocTrampoline(1 << 12);
 	return Load();
 }
 

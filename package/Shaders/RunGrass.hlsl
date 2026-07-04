@@ -342,6 +342,12 @@ cbuffer AlphaTestRefCB : register(b11)
 #		include "ScreenSpaceShadows/ScreenSpaceShadows.hlsli"
 #	endif
 
+// ShadowSampling.hlsli must be included before LightLimitFix.hlsli because
+// LightLimitFix.hlsli references DirectionalShadowLightData / DirectionalShadowLights
+// which are declared in ShadowSampling.hlsli.
+#	define LinearSampler SampBaseSampler
+#	include "Common/ShadowSampling.hlsli"
+
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
 #	endif
@@ -349,6 +355,8 @@ cbuffer AlphaTestRefCB : register(b11)
 #	if defined(ISL) && defined(LIGHT_LIMIT_FIX)
 #		include "InverseSquareLighting/InverseSquareLighting.hlsli"
 #	endif
+
+#	include "Common/DirectionalShadow.hlsli"
 
 #	define SampColorSampler SampBaseSampler
 
@@ -367,10 +375,6 @@ cbuffer AlphaTestRefCB : register(b11)
 #	if defined(EXP_HEIGHT_FOG)
 #		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
 #	endif
-
-#	define LinearSampler SampBaseSampler
-
-#	include "Common/ShadowSampling.hlsli"
 
 #	ifdef GRASS_LIGHTING
 #		if defined(TRUE_PBR)
@@ -523,11 +527,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirDetailedShadow = 1.0;
 
-	if (!SharedData::InInterior)
-		dirDetailedShadow *= shadowColor.x;
+	// HasDirectionalShadows() admits Interior Sun cells; mirrors the
+	// same swap in Lighting.hlsl / Particle.hlsl. Under SLF the engine's
+	// screen-space shadow mask is a no-op, so route through the shared
+	// SLF-vs-vanilla helper (LLF cascades under SLF, else the engine mask).
+	if (ShadowSampling::HasDirectionalShadows()) {
+		float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+		dirDetailedShadow *= DirectionalShadow::GetSceneDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, 0, screenNoise, shadowColor.x);
+	}
 
 #			if defined(SCREEN_SPACE_SHADOWS)
-	if (!SharedData::InInterior && dirLightAngle >= 0.0)
+	if (ShadowSampling::HasDirectionalShadows() && dirLightAngle >= 0.0)
 		dirDetailedShadow *= ScreenSpaceShadows::GetScreenSpaceShadow(input.HPosition.xyz, screenUV, screenNoise);
 #			endif  // SCREEN_SPACE_SHADOWS
 
@@ -585,7 +595,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
 				LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 
-				float3 lightDirection = light.positionWS.xyz - input.WorldPosition.xyz;
+				float3 lightDirection = light.positionWS[0].xyz - input.WorldPosition.xyz;
 				float lightDist = length(lightDirection);
 
 #				if defined(ISL)
@@ -604,8 +614,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				float lightShadow = 1.0;
 
 				float shadowComponent = 1.0;
+				bool shadowCoverage = false;
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
-					shadowComponent = shadowColor[light.shadowLightIndex];
+					// Per-pixel PCF rotation + world-space position for the SLF shadow API.
+					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path which
+					// bypassed the SLF shadow infrastructure.
+					float2 rotation;
+					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
+					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
+					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
 
@@ -743,11 +761,17 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float dirDetailedShadow = 1.0;
 
-	if (!SharedData::InInterior)
-		dirDetailedShadow = shadowColor.x;
+	// HasDirectionalShadows() admits Interior Sun cells; mirrors the
+	// same swap in Lighting.hlsl / Particle.hlsl. Under SLF the engine's
+	// screen-space shadow mask is a no-op, so route through the shared
+	// SLF-vs-vanilla helper (LLF cascades under SLF, else the engine mask).
+	if (ShadowSampling::HasDirectionalShadows()) {
+		float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+		dirDetailedShadow = DirectionalShadow::GetSceneDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, 0, screenNoise, shadowColor.x);
+	}
 
 #			if defined(SCREEN_SPACE_SHADOWS)
-	if (!SharedData::InInterior)
+	if (ShadowSampling::HasDirectionalShadows())
 		dirDetailedShadow *= ScreenSpaceShadows::GetScreenSpaceShadow(input.HPosition.xyz, screenUV, screenNoise);
 #			endif  // SCREEN_SPACE_SHADOWS
 
@@ -767,7 +791,7 @@ PS_OUTPUT main(PS_INPUT input)
 				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
 				LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 
-				float3 lightDirection = light.positionWS.xyz - input.WorldPosition.xyz;
+				float3 lightDirection = light.positionWS[0].xyz - input.WorldPosition.xyz;
 				float lightDist = length(lightDirection);
 
 #				if defined(ISL)
@@ -788,8 +812,15 @@ PS_OUTPUT main(PS_INPUT input)
 				float lightShadow = 1.0;
 
 				float shadowComponent = 1.0;
+				bool shadowCoverage = false;
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
-					shadowComponent = shadowColor[light.shadowLightIndex];
+					// Per-pixel PCF rotation + world-space position for the SLF shadow API.
+					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path.
+					float2 rotation;
+					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
+					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
+					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
 

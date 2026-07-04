@@ -831,7 +831,6 @@
     "feature.light_editor.size": "Размер",
     "feature.light_editor.total_lights": "Всего источников света: %u",
     "feature.light_limit_fix.debug": "Отладка",
-    "feature.light_limit_fix.debug_feature_enabled": "ОТЛАДОЧНАЯ ФУНКЦИЯ — ВИЗУАЛИЗАЦИЯ ЛИМИТА ИСТОЧНИКОВ СВЕТА ВКЛЮЧЕНА",
     "feature.light_limit_fix.description": "Light Limit Fix снимает ванильный лимит игры в 4 источника света, позволяя неограниченное количество динамических источников в сценах.\nЭто значительно улучшает качество освещения и открывает возможности для более реалистичных сценариев освещения.",
     "feature.light_limit_fix.enable_lights_vis": "Включить визуализацию источников света",
     "feature.light_limit_fix.enable_lights_vis_tooltip": "Включает визуализацию лимита источников света\n",
@@ -2060,5 +2059,6 @@
     "ui.copy": "Копировать",
     "ui.dont_ask_again": "Больше не спрашивать",
     "ui.search": "Поиск...",
-    "ui.search_features": "Поиск функций..."
+    "ui.search_features": "Поиск функций...",
+    "feature.light_limit_fix.debug_feature_enabled": "ОТЛАДОЧНАЯ ФУНКЦИЯ — ВИЗУАЛИЗАЦИЯ ЛИМИТА ИСТОЧНИКОВ СВЕТА ВКЛЮЧЕНА"
 }

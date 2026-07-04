@@ -98,6 +98,8 @@ namespace globals
 
 		namespace llf
 		{
+			void** normalDepthBuffer = nullptr;
+			void** readOnlyDepthBuffer = nullptr;
 		}
 	}
 
@@ -108,6 +110,7 @@ namespace globals
 		RE::BSGraphics::Renderer* renderer = nullptr;
 		RE::BSShaderManager::State* smState = nullptr;
 		RE::TES* tes = nullptr;
+		bool isVR = false;
 		RE::MemoryManager* memoryManager = nullptr;
 		RE::INISettingCollection* iniSettingCollection = nullptr;
 		RE::INIPrefSettingCollection* iniPrefSettingCollection = nullptr;
@@ -137,6 +140,11 @@ namespace globals
 
 		D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer = nullptr;
 		FrameBufferCache frameBufferCached{};
+
+		int32_t* frameCounter = nullptr;
+		int* viewWidth = nullptr;
+		int* viewHeight = nullptr;
+		bool* drawStereo = nullptr;
 	}
 
 	static void RefreshTES()
@@ -182,6 +190,7 @@ namespace globals
 			graphicsState = RE::BSGraphics::State::GetSingleton();
 			renderer = RE::BSGraphics::Renderer::GetSingleton();
 			smState = &RE::BSShaderManager::State::GetSingleton();
+			isVR = REL::Module::IsVR();  // Init source of truth for globals::game::isVR
 			iniSettingCollection = RE::INISettingCollection::GetSingleton();
 			iniPrefSettingCollection = RE::INIPrefSettingCollection::GetSingleton();
 			gameSettingCollection = RE::GameSettingCollection::GetSingleton();
@@ -199,6 +208,12 @@ namespace globals
 			perFrame = { REL::RelocationID(524768, 411384) };
 
 			currentAccumulator = { REL::RelocationID(527650, 414600) };
+
+			frameCounter = reinterpret_cast<int32_t*>(REL::RelocationID(525008, 411489).address());
+			viewWidth = reinterpret_cast<int*>(REL::RelocationID(524978, 411459).address());
+			viewHeight = reinterpret_cast<int*>(REL::RelocationID(524979, 411460).address());
+			if (globals::game::isVR)
+				drawStereo = reinterpret_cast<bool*>(REL::RelocationID(524907, 411393).address() + sizeof(void*));
 		}
 
 		{

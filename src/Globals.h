@@ -129,6 +129,11 @@ namespace globals
 		extern TruePBR truePBR;
 		extern Skin skin;
 
+		namespace llf
+		{
+			extern void** normalDepthBuffer;
+			extern void** readOnlyDepthBuffer;
+		}
 	}
 
 	/** @brief GPU constant buffer layout matching Skyrim's per-frame camera data. */
@@ -195,6 +200,7 @@ namespace globals
 		extern RE::BSGraphics::Renderer* renderer;
 		extern RE::BSShaderManager::State* smState;
 		extern RE::TES* tes;
+		extern bool isVR;
 		extern RE::MemoryManager* memoryManager;
 		extern RE::INISettingCollection* iniSettingCollection;
 		extern RE::INIPrefSettingCollection* iniPrefSettingCollection;
@@ -223,6 +229,11 @@ namespace globals
 
 		extern D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer;
 		extern FrameBufferCache frameBufferCached;
+
+		extern int32_t* frameCounter;
+		extern int* viewWidth;
+		extern int* viewHeight;
+		extern bool* drawStereo;
 	}
 
 	namespace rtti

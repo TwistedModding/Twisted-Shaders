@@ -4,6 +4,7 @@
 
 #include "Buffer.h"
 #include "RE/B/BSShadowDirectionalLight.h"
+#include "RE/B/BSShadowLight.h"
 
 #define ALBEDO RE::RENDER_TARGETS::kINDIRECT
 #define SPECULAR RE::RENDER_TARGETS::kINDIRECT_DOWNSCALED
@@ -28,8 +29,34 @@ public:
 		float4x4 InvShadowProj[2];
 		float2 EndSplitDistances;
 		float2 StartSplitDistances;
+		// Focus shadow projection matrices, written by SCM each frame for the
+		// active FocusShadowActors (player + tracked NPCs, max 4). Each matrix
+		// projects world-space to the focus shadow's clip space; HLSL samples
+		// kSHADOWMAPS slice (4 + i) for matrix i to get the per-actor high-res
+		// shadow. FocusShadowCount in [0..4]; entries beyond it are ignored.
+		float4x4 FocusShadowProj[4];
+		uint FocusShadowCount;
+		uint pad0[3];
 	};
 	STATIC_ASSERT_ALIGNAS_16(DirectionalShadowLightData);
+	// Size guard catches silent layout drift between this and the HLSL mirror
+	// in ShadowSampling.hlsli; any size change here corrupts every uploaded
+	// directional shadow record so we want it to fail at compile time.
+	// 8 float4x4 (Shadow + Inv + Focus) + 2 float4 (splits + FocusCount/pad).
+	static_assert(sizeof(DirectionalShadowLightData) == 8 * sizeof(float4x4) + 2 * sizeof(float4),
+		"DirectionalShadowLightData layout drifted from ShadowSampling.hlsli mirror");
+
+	struct alignas(16) ShadowLightData
+	{
+		float4x4 ShadowProj;
+		float4x4 InvShadowProj;
+		float4 ShadowParam;
+	};
+
+	STATIC_ASSERT_ALIGNAS_16(ShadowLightData);
+	// Same guard for the per-slot point/spot shadow record (LightLimitFix.hlsli).
+	static_assert(sizeof(ShadowLightData) == 2 * sizeof(float4x4) + sizeof(float4),
+		"ShadowLightData layout drifted from LightLimitFix.hlsli mirror");
 
 	/** @brief Creates render targets, samplers, and the directional shadow structured buffer. */
 	void SetupResources();
@@ -151,13 +178,14 @@ public:
 		{
 			stl::write_vfunc<0x35, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
 
-			stl::write_thunk_call<Main_RenderShadowMaps>(REL::RelocationID(35560, 36559).address() + REL::Relocate(0x2EC, 0x2EC));
+			stl::write_thunk_call<Main_RenderShadowMaps>(REL::RelocationID(35560, 36559).address() + REL::Relocate(0x2EC, 0x2EC, 0x248));
 
-			stl::write_thunk_call<Main_RenderWorld>(REL::RelocationID(35560, 36559).address() + REL::Relocate(0x831, 0x841));
+			stl::write_thunk_call<Main_RenderWorld>(REL::RelocationID(35560, 36559).address() + REL::Relocate(0x831, 0x841, 0x791));
 			stl::write_thunk_call<Main_RenderWorld_Start>(REL::RelocationID(99938, 106583).address() + REL::Relocate(0x8E, 0x84));
-			stl::write_thunk_call<Main_RenderWorld_BlendedDecals>(REL::RelocationID(99938, 106583).address() + REL::Relocate(0x319, 0x308));
+			stl::write_thunk_call<Main_RenderWorld_BlendedDecals>(REL::RelocationID(99938, 106583).address() + REL::Relocate(0x319, 0x308, 0x321));
 
-			stl::write_thunk_call<Main_RenderFirstPersonView>(REL::RelocationID(35560, 36559).address() + REL::Relocate(0x944, 0x954));
+			if (!globals::game::isVR)
+				stl::write_thunk_call<Main_RenderFirstPersonView>(REL::RelocationID(35560, 36559).address() + REL::Relocate(0x944, 0x954));
 
 			stl::detour_thunk<Renderer_ResetState>(REL::RelocationID(75570, 77371));
 

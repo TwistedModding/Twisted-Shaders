@@ -207,14 +207,6 @@ struct PS_OUTPUT
 
 #ifdef PSHADER
 
-#	if defined(LIGHT_LIMIT_FIX)
-#		include "LightLimitFix/LightLimitFix.hlsli"
-#	endif
-
-#	if defined(ISL) && defined(LIGHT_LIMIT_FIX)
-#		include "InverseSquareLighting/InverseSquareLighting.hlsli"
-#	endif
-
 SamplerState SampSourceTexture : register(s0);
 #	if defined(GRAYSCALE_TO_COLOR) || defined(GRAYSCALE_TO_ALPHA)
 SamplerState SampGrayscaleTexture : register(s1);
@@ -244,6 +236,18 @@ cbuffer PerGeometry : register(b2)
 
 #	define LinearSampler SampSourceTexture
 #	include "Common/ShadowSampling.hlsli"
+
+// LightLimitFix.hlsli references DirectionalShadowLightData / the t98-t99 shadow
+// resources declared via ShadowSampling.hlsli, so it must be included after it.
+#	if defined(LIGHT_LIMIT_FIX)
+#		include "LightLimitFix/LightLimitFix.hlsli"
+#	endif
+
+#	if defined(ISL) && defined(LIGHT_LIMIT_FIX)
+#		include "InverseSquareLighting/InverseSquareLighting.hlsli"
+#	endif
+
+#	include "Common/DirectionalShadow.hlsli"
 
 #	if defined(IBL)
 #		include "IBL/IBL.hlsli"
@@ -337,8 +341,27 @@ if (SharedData::enbSettings.EnableRain) {
 
 	float3 viewPosition = FrameBuffer::WorldToView(positionWS.xyz, true);
 
-	float unusedDetailedShadow;
-	float3 dirLightColor = SharedData::DirLightColor.xyz * ShadowSampling::GetLightingShadow(positionWS.xyz, unusedDetailedShadow);
+	float screenNoise = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
+
+	float3 worldPositionWS = positionWS.xyz + FrameBuffer::CameraPosAdjust.xyz;
+
+	float dirSoftShadow = 1.0;
+	float dirDetailedShadow = 1.0;
+
+	float3 dirLightColor = SharedData::DirLightColor.xyz;
+
+	// HasDirectionalShadows() admits Interior Sun cells to the directional shadow
+	// sampling path (matching Lighting.hlsl). Under SLF the engine's screen-space
+	// shadow mask is a no-op, so route through the shared SLF-vs-vanilla helper
+	// (LLF cascades under SLF, else lit).
+	if (ShadowSampling::HasDirectionalShadows()) {
+#	if defined(VOLUMETRIC_SHADOWS)
+		dirSoftShadow = VolumetricShadows::GetVSMShadow2D(positionWS.xyz, dirDetailedShadow);
+#	else
+		dirDetailedShadow = DirectionalShadow::GetSceneDirectionalShadow(positionWS.xyz, worldPositionWS, 0, screenNoise, 1.0);
+#	endif
+	}
+
 	float3 ambientColor = max(0, SharedData::GetAmbient(float3(0, 0, 1)));
 #	if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
@@ -346,7 +369,9 @@ if (SharedData::enbSettings.EnableRain) {
 	}
 #	endif
 
-	propertyColor += dirLightColor;
+	// Exactly one of dirSoftShadow / dirDetailedShadow is < 1.0 (the two paths
+	// above are mutually exclusive); the other stays at its default 1.0.
+	propertyColor += dirLightColor * dirSoftShadow * dirDetailedShadow;
 	propertyColor += ambientColor;
 
 #	if defined(LIGHT_LIMIT_FIX)
@@ -366,7 +391,7 @@ if (SharedData::enbSettings.EnableRain) {
 				if (LightLimitFix::IsLightIgnored(light) || light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					continue;
 				}
-				float3 lightDirection = light.positionWS.xyz - positionWS.xyz;
+				float3 lightDirection = light.positionWS[0].xyz - positionWS.xyz;
 				float lightDist = length(lightDirection);
 
 #		if defined(ISL)
