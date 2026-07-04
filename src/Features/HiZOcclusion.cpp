@@ -1610,9 +1610,17 @@ bool HiZOcclusion::IsLODGeometry(RE::BSGeometry* geometry)
     if (!shaderProperty) {
         return false;
     }
-    
+
     using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-    return shaderProperty->flags.any(Flag::kLODObjects, Flag::kHDLODObjects, Flag::kLODLandscape);
+    if (shaderProperty->flags.any(Flag::kLODObjects, Flag::kHDLODObjects, Flag::kLODLandscape))
+        return true;
+
+    // Tree LODs render through BSDistantTreeShaderProperty and do NOT carry the
+    // lighting-shader LOD flags above, so without this check they bypass the
+    // CullLODObjects=false gate and get Hi-Z culled (visible tree LOD pop-out).
+    // Cached RTTI pointer compare keeps this O(1) on the culling hot path.
+    static const auto* distantTreeRtti = REL::Relocation<const RE::NiRTTI*>{ RE::NiRTTI_BSDistantTreeShaderProperty }.get();
+    return shaderProperty->GetRTTI() == distantTreeRtti;
 }
 
 void HiZOcclusion::MarkGeometryOccluded(RE::BSGeometry* geometry)
