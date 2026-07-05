@@ -339,6 +339,11 @@ struct HiZOcclusion : OverlayFeature
     std::atomic<uint32_t> occludedCount{ 0 };
 
     [[nodiscard]] static bool IsGeometryOccluded(RE::BSGeometry* geometry);
+    // True for the player's own geometry, gear attached to either player skeleton,
+    // and the currently grabbed object. Culling the local player (or their shadow
+    // passes) is never acceptable; call this only on the rare about-to-cull path -
+    // it walks the geometry's parent chain. (After InTheBottle's exclude-player fix.)
+    [[nodiscard]] static bool IsPlayerAttachedGeometry(RE::BSGeometry* geometry);
     void MarkGeometryOccluded(RE::BSGeometry* geometry);
     void MarkGeometryVisible(RE::BSGeometry* geometry);
     void ClearOcclusionState();

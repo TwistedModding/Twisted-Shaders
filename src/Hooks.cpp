@@ -957,7 +957,8 @@ namespace Hooks
 					!globals::state->activeReflections) {
 					if (!hiz.settings.cullLODObjects && HiZOcclusion::IsLODGeometry(&geometry)) {
 						hiz.stats.lodSkippedCount++;
-					} else if (HiZOcclusion::IsGeometryOccluded(&geometry)) {
+					} else if (HiZOcclusion::IsGeometryOccluded(&geometry) &&
+							   !HiZOcclusion::IsPlayerAttachedGeometry(&geometry)) {
 						hiz.stats.earlyCulledCount++;
 						return;
 					}
@@ -983,7 +984,8 @@ namespace Hooks
 					!globals::state->activeReflections) {
 					if (!hiz.settings.cullLODObjects && HiZOcclusion::IsLODGeometry(&geometry)) {
 						hiz.stats.lodSkippedCount++;
-					} else if (HiZOcclusion::IsGeometryOccluded(&geometry)) {
+					} else if (HiZOcclusion::IsGeometryOccluded(&geometry) &&
+							   !HiZOcclusion::IsPlayerAttachedGeometry(&geometry)) {
 						hiz.stats.earlyCulledCount++;
 						return;
 					}
@@ -1008,7 +1010,8 @@ namespace Hooks
 					!globals::state->activeReflections) {
 					if (!hiz.settings.cullLODObjects && HiZOcclusion::IsLODGeometry(&geometry)) {
 						hiz.stats.lodSkippedCount++;
-					} else if (HiZOcclusion::IsGeometryOccluded(&geometry)) {
+					} else if (HiZOcclusion::IsGeometryOccluded(&geometry) &&
+							   !HiZOcclusion::IsPlayerAttachedGeometry(&geometry)) {
 						hiz.stats.earlyCulledCount++;
 						return;
 					}
@@ -1064,19 +1067,22 @@ namespace Hooks
 				case RE::BSShader::Type::Water:
 					break;  // Never cull: batched/infinite/reflections
 				case RE::BSShader::Type::Utility:
-					if (hiz.ShouldCullUtilityShader(pass, technique))
+					if (hiz.ShouldCullUtilityShader(pass, technique) &&
+						!HiZOcclusion::IsPlayerAttachedGeometry(pass->geometry))
 						return;
 					break;
 				case RE::BSShader::Type::Particle:
 				case RE::BSShader::Type::Effect:
-					if (hiz.ShouldCullParticleShader(pass))
+					if (hiz.ShouldCullParticleShader(pass) &&
+						!HiZOcclusion::IsPlayerAttachedGeometry(pass->geometry))
 						return;
 					break;
 				default:  // Lighting, DistantTree, BloodSplatter
 					hiz.stats.otherCallsTotal++;
 					if (!hiz.settings.cullLODObjects && HiZOcclusion::IsLODGeometry(pass->geometry)) {
 						// LOD culling disabled, skip
-					} else if (HiZOcclusion::IsGeometryOccluded(pass->geometry)) {
+					} else if (HiZOcclusion::IsGeometryOccluded(pass->geometry) &&
+							   !HiZOcclusion::IsPlayerAttachedGeometry(pass->geometry)) {
 						hiz.stats.otherCallsCulled++;
 						return;
 					}

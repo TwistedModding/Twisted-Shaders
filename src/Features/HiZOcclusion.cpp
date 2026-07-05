@@ -1600,6 +1600,41 @@ bool HiZOcclusion::IsGeometryOccluded(RE::BSGeometry* geometry)
     return hiz.occludedGeometry.contains(geometry);
 }
 
+bool HiZOcclusion::IsPlayerAttachedGeometry(RE::BSGeometry* geometry)
+{
+    if (!geometry)
+        return false;
+
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player)
+        return false;
+
+    // Player body and skeleton-attached gear carry the player as user data.
+    auto* refr = geometry->GetUserData();
+    if (refr == player)
+        return true;
+
+    // Objects the player is telekinesis-/Z-key-grabbing hover right in front of
+    // the camera; culling them mid-grab is jarring.
+    if (refr) {
+        const auto& grabbed = player->GetPlayerRuntimeData().grabData.grabbedObject;
+        if (grabbed && refr->GetHandle() == grabbed)
+            return true;
+    }
+
+    // Catch attachments whose user data is not the player (weapon/shield nodes,
+    // magic effect art) by walking up to either player skeleton root.
+    auto* root1st = player->Get3D(true);
+    auto* root3rd = player->Get3D(false);
+    if (!root1st && !root3rd)
+        return false;
+    for (RE::NiNode* parent = geometry->parent; parent; parent = parent->parent) {
+        if (parent == root1st || parent == root3rd)
+            return true;
+    }
+    return false;
+}
+
 bool HiZOcclusion::IsLODGeometry(RE::BSGeometry* geometry)
 {
     if (!geometry) {
