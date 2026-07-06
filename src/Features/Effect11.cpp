@@ -492,8 +492,13 @@ void Effect11::CheckCommonData()
 
 		auto& settingManager = SettingManager::GetSingleton();
 		auto ui = globals::game::ui;
-		bool isMenuOpen = ui->IsMenuOpen(RE::MapMenu::MENU_NAME);
-		enableEffect = !isMenuOpen && settingManager.GetValue<bool>("UseEffect", "GLOBAL");
+		bool isMapMenuOpen = ui->IsMenuOpen(RE::MapMenu::MENU_NAME);
+		// The perk menu (StatsMenu) renders its own nebula scene; presets grade
+		// it with the world context it was opened from, so bypass all effect
+		// processing and let it render with original post-processing, like the map.
+		bool isStatsMenuOpen = ui->IsMenuOpen(RE::StatsMenu::MENU_NAME);
+		enableEffect = !isMapMenuOpen && !isStatsMenuOpen && !globals::state->IsMainOrLoadingMenuOpen() &&
+		               settingManager.GetValue<bool>("UseEffect", "GLOBAL");
 
 		auto& effectManager = EffectManager::GetSingleton();
 		auto& weatherManager = WeatherManager::GetSingleton();
