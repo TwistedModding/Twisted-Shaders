@@ -324,6 +324,10 @@ namespace SharedData
 		float RainMotionStretch;
 		float RainMotionTransparency;
 		uint pad0;
+
+		float FireIntensity;
+		float FireCurve;
+		float2 EnbPadding;
 	};
 	struct TerrainBlendingSettings
 	{
