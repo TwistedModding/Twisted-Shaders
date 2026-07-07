@@ -352,9 +352,11 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport)
 	auto& upscaling = globals::features::upscaling;
 	auto jitter = upscaling.jitter;
 	slConstants.jitterOffset = { -jitter.x, -jitter.y };
-	// Main/loading menus never write motion vectors, but the menu scene still changes every
-	// frame — accumulating history against zero MVs ghosts. Reset every menu frame.
-	slConstants.reset = globals::state->IsMainOrLoadingMenuOpen() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+	// Menus render no motion vectors; camera-derived MVs restore valid reprojection there.
+	// Reset only when that fill couldn't run — accumulating against zero MVs ghosts.
+	slConstants.reset = (globals::state->IsMainOrLoadingMenuOpen() && !upscaling.menuCameraMVsValid) ?
+	                        sl::Boolean::eTrue :
+	                        sl::Boolean::eFalse;
 
 	slConstants.mvecScale = { 1.0f, 1.0f };
 	slConstants.motionVectors3D = sl::Boolean::eFalse;

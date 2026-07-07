@@ -2,6 +2,7 @@
 
 #include "../I18n/I18n.h"
 #include "Deferred.h"
+#include "Effect11/D3D11StateBackup.h"
 #include "HDRDisplay.h"
 #include "Hooks.h"
 #include "State.h"
@@ -794,6 +795,16 @@ ID3D11PixelShader* Upscaling::GetUnderwaterMaskUpscalePS()
 	return underwaterMaskUpscalePS.get();
 }
 
+ID3D11PixelShader* Upscaling::GetCameraMotionVectorsPS()
+{
+	if (!cameraMotionVectorsPS) {
+		logger::debug("Compiling CameraMotionVectorsPS.hlsl");
+		cameraMotionVectorsPS.attach((ID3D11PixelShader*)Util::CompileShader(L"Data/Shaders/Upscaling/CameraMotionVectorsPS.hlsl", { { "PSHADER", "" } }, "ps_5_0"));
+	}
+
+	return cameraMotionVectorsPS.get();
+}
+
 ID3D11VertexShader* Upscaling::GetUpscaleVS()
 {
 	if (!upscaleVS) {
@@ -912,6 +923,9 @@ void Upscaling::ConfigureUpscaling(RE::BSGraphics::State* a_viewport)
 		auto phaseCount = GetJitterPhaseCount(renderWidth, screenWidth);
 
 		GetJitterOffset(&jitter.x, &jitter.y, state->frameCount, phaseCount);
+		// Loading screens reset the upscaler every frame; unintegrated jitter only wobbles the image.
+		if (globals::state->isLoadingMenuOpen)
+			jitter = { 0.0f, 0.0f };
 
 		a_viewport->projectionPosScaleX = -2.0f * jitter.x / renderWidth;
 
@@ -974,6 +988,9 @@ void Upscaling::SetupResources()
 	// Create upscaling data constant buffer for encode textures compute shader
 	upscalingDataCB = new ConstantBuffer(ConstantBufferDesc<UpscalingDataCB>());
 
+	// Create camera reprojection matrices constant buffer for menu motion vectors
+	cameraMotionVectorsCB = new ConstantBuffer(ConstantBufferDesc<CameraMotionVectorsCB>(), "Upscaling::CameraMotionVectorsCB");
+
 	// Create blend state for depth upscaling
 	D3D11_BLEND_DESC blendDesc = {};
 	blendDesc.AlphaToCoverageEnable = false;
@@ -1019,6 +1036,7 @@ void Upscaling::ClearShaderCache()
 
 	depthRefractionUpscalePS = nullptr;  // com_ptr automatically releases
 	underwaterMaskUpscalePS = nullptr;   // com_ptr automatically releases
+	cameraMotionVectorsPS = nullptr;     // com_ptr automatically releases
 	upscaleVS = nullptr;                 // com_ptr automatically releases
 }
 
@@ -1354,6 +1372,79 @@ Upscaling::BlurResources Upscaling::GetBlurResources() const
 	return {};
 }
 
+void Upscaling::FillMenuCameraMotionVectors()
+{
+	menuCameraMVsValid = false;
+
+	auto renderer = globals::game::renderer;
+	auto context = globals::d3d::context;
+	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
+	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+
+	auto* pixelShader = GetCameraMotionVectorsPS();
+	auto* vertexShader = GetUpscaleVS();
+	if (!pixelShader || !vertexShader || !cameraMotionVectorsCB ||
+		!motionVector.RTV || !motionVector.texture || !depth.depthSRV)
+		return;
+
+	globals::profiler->BeginPass("Upscaling::MenuCameraMotionVectors");
+	globals::state->BeginPerfEvent("Menu Camera Motion Vectors");
+
+	CameraMotionVectorsCB cbData{};
+	// Inversion is convention-safe on the raw cb12 bytes; composition with the previous
+	// view-proj stays in the shader so the mul() convention matches FrameBuffer usage.
+	cbData.curViewProjUnjitteredInverse =
+		globals::game::frameBufferCached.GetCameraViewProjUnjittered().Invert();
+	cbData.prevViewProjUnjittered =
+		globals::game::frameBufferCached.GetCameraPreviousViewProjUnjittered();
+	cameraMotionVectorsCB->Update(cbData);
+
+	{
+		D3D11FullStateBackup stateScope;
+		stateScope.Save(context);
+
+		context->IASetInputLayout(nullptr);
+		context->IASetVertexBuffers(0, 0, nullptr, nullptr, nullptr);
+		context->IASetIndexBuffer(nullptr, DXGI_FORMAT_UNKNOWN, 0);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+		context->VSSetShader(vertexShader, nullptr, 0);
+		context->PSSetShader(pixelShader, nullptr, 0);
+		context->GSSetShader(nullptr, nullptr, 0);
+		context->HSSetShader(nullptr, nullptr, 0);
+		context->DSSetShader(nullptr, nullptr, 0);
+
+		ID3D11ShaderResourceView* srvs[] = { depth.depthSRV };
+		context->PSSetShaderResources(0, 1, srvs);
+		auto* constantBuffer = cameraMotionVectorsCB->CB();
+		context->PSSetConstantBuffers(1, 1, &constantBuffer);
+
+		context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+		context->OMSetDepthStencilState(nullptr, 0);
+		context->RSSetState(nullptr);
+
+		D3D11_TEXTURE2D_DESC mvDesc{};
+		static_cast<ID3D11Texture2D*>(motionVector.texture)->GetDesc(&mvDesc);
+		D3D11_VIEWPORT viewport = {};
+		viewport.Width = static_cast<float>(mvDesc.Width);
+		viewport.Height = static_cast<float>(mvDesc.Height);
+		viewport.MaxDepth = 1.0f;
+		context->RSSetViewports(1, &viewport);
+
+		ID3D11RenderTargetView* rtv = motionVector.RTV;
+		context->OMSetRenderTargets(1, &rtv, nullptr);
+		context->Draw(3, 0);
+
+		stateScope.Restore(context);
+		stateScope.Release();
+	}
+
+	globals::state->EndPerfEvent();
+	globals::profiler->EndPass();
+
+	menuCameraMVsValid = true;
+}
+
 void Upscaling::Upscale()
 {
 	ZoneScoped;
@@ -1367,6 +1458,14 @@ void Upscaling::Upscale()
 
 	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
+
+	// The main menu's only motion is the camera, so synthesized camera MVs give the upscalers
+	// valid reprojection there. Loading screens animate geometry (the rotating model) that
+	// camera-derived MVs cannot represent — those keep the per-frame reset instead.
+	if (globals::state->isMainMenuOpen && !globals::state->isLoadingMenuOpen)
+		FillMenuCameraMotionVectors();
+	else
+		menuCameraMVsValid = false;
 
 	{
 		globals::profiler->BeginPass("Upscaling::EncodeTextures");
