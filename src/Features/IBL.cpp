@@ -31,6 +31,20 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	DisableInWorldMap,
 	DisableInLoadingScreen)
 
+namespace
+{
+	// DALC modes 2/3 multiply the env contribution by DALCAmount; with the amount
+	// at zero they render no env IBL at all. Fall back to Luminance Ratio so a
+	// zeroed slider degrades gracefully instead of blacking out reflections.
+	uint GetEffectiveDALCMode(const IBL::Settings& settings)
+	{
+		if (settings.DALCAmount <= 0.0f && settings.DALCMode >= 2)
+			return 0;
+
+		return settings.DALCMode;
+	}
+}
+
 void IBL::DrawSettings()
 {
 	if (globals::features::effect11.loaded) {
@@ -164,7 +178,7 @@ void IBL::RegisterWeatherVariables()
 		"Env IBL Scale",
 		"Intensity of environment IBL from the Dynamic Cubemaps environment cubemap",
 		&settings.EnvIBLScale,
-		1.0f,
+		0.75f,
 		0.0f, 10.0f));
 
 	// Intensity of sky IBL (from the game's native reflections cubemap)
@@ -173,7 +187,7 @@ void IBL::RegisterWeatherVariables()
 		"Sky IBL Scale",
 		"Intensity of sky IBL from the game's native reflections cubemap",
 		&settings.SkyIBLScale,
-		1.0f,
+		1.5f,
 		0.0f, 10.0f));
 
 	// Color saturation of environment IBL
@@ -200,7 +214,7 @@ void IBL::RegisterWeatherVariables()
 		"DALC Amount",
 		"Blend factor toward vanilla ambient brightness (0 = pure IBL, 1 = fully matched to DALC)",
 		&settings.DALCAmount,
-		1.0f,
+		0.0f,
 		0.0f, 1.0f));
 
 	// Fog color blending toward IBL ambient color
@@ -225,7 +239,7 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		.EnvIBLSaturation = settings.EnvIBLSaturation,
 		.SkyIBLSaturation = settings.SkyIBLSaturation,
 		.FogAmount = settings.FogAmount,
-		.DALCMode = settings.DALCMode
+		.DALCMode = GetEffectiveDALCMode(settings)
 	};
 
 	if (globals::features::effect11.loaded) {
