@@ -72,7 +72,7 @@ bool OrderIndependentTransparency::UpdateShaderDefines()
 	return false;
 }
 
-bool OrderIndependentTransparency::HasShaderDefine(RE::BSShader::Type shaderType)
+bool OrderIndependentTransparency::HasShaderDefine(RE::BSShader::Type)
 {
 	return false;
 	// return shaderType == RE::BSShader::Type::Lighting
@@ -725,8 +725,8 @@ void OrderIndependentTransparency::PreSetStateDirty()
 
 	// Force depth to test only (not write)
 	auto shadowState = globals::game::shadowState;
-	GET_INSTANCE_MEMBER(depthStencil, shadowState);
-	GET_INSTANCE_MEMBER(depthStencilDepthMode, shadowState);
+	auto& depthStencil = shadowState->GetRuntimeData().depthStencil;
+	auto& depthStencilDepthMode = shadowState->GetRuntimeData().depthStencilDepthMode;
 
 	// Setup depth write descriptor, depth write will be skipped in capture pass
 	//using enum RE::BSGraphics::DepthStencilDepthMode;
@@ -759,8 +759,8 @@ void OrderIndependentTransparency::PreDrawHack()
 	// Disabling OIT here makes translucent objects bypass capture and show up as overlays in water refraction.
 
 	auto shadowState = globals::game::shadowState;
-	GET_INSTANCE_MEMBER(alphaBlendMode, shadowState);
-	GET_INSTANCE_MEMBER(depthStencilDepthMode, shadowState);
+	auto& alphaBlendMode = shadowState->GetRuntimeData().alphaBlendMode;
+	auto& depthStencilDepthMode = shadowState->GetRuntimeData().depthStencilDepthMode;
 
 	if (alphaBlendMode > 4) [[unlikely]] {
 		winrt::com_ptr<ID3D11BlendState> blend = nullptr;
@@ -849,7 +849,7 @@ void OrderIndependentTransparency::BeginAlphaGroup()
 {
 	EndWater();
 
-	cameraPos = Util::GetAverageEyePosition();
+	cameraPos = Util::GetEyePosition();
 	auto cameraWorld = RE::PlayerCamera::GetSingleton()->cameraRoot->world;
 	cameraWorldInverse = cameraWorld.Invert();
 	inAlphaPass = true;
@@ -1044,7 +1044,7 @@ void OrderIndependentTransparency::EndAlphaGroup()
 		}
 
 		// Set up viewport for fullscreen rendering
-		auto screenSize = globals::state->screenSize;
+		float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
 
 		D3D11_VIEWPORT viewport = {};
 		viewport.TopLeftX = 0.0f;
