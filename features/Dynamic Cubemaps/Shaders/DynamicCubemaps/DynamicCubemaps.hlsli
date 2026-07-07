@@ -47,43 +47,30 @@ namespace DynamicCubemaps
 #		endif
 
 		if (!useStaticIBL) {
+#		if defined(IBL) || defined(SKYLIGHTING)
+			float skylightingSpecular = 1.0;
+#		endif
 #		if defined(SKYLIGHTING)
-		float skylightingSpecular = 0.0;
-		if (!SharedData::InInterior) {
-			skylightingSpecular = Skylighting::EvaluateSpecular(skylighting, SphericalHarmonics::FauxSpecularLobe(N, V, roughness));
-		}
+			if (!SharedData::InInterior) {
+				skylightingSpecular = Skylighting::EvaluateSpecular(skylighting, SphericalHarmonics::FauxSpecularLobe(N, V, roughness));
+			}
 #		endif
 
 #		if defined(IBL)
-		if (SharedData::iblSettings.EnableIBL) {
-			float3 envSample = EnvTexture.SampleLevel(SampColorSampler, R, level);
-			float3 fullSample = EnvReflectionsTexture.SampleLevel(SampColorSampler, R, level);
-			float3 envSpecular = 0.0;
-			float3 skySpecular = 0.0;
-
-			if (SharedData::iblSettings.DALCMode == 2) {
-				// Mode 2: DALC-normalized env scaled by DALCAmount + sky overlay
-				float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(SampColorSampler, R, 15));
-				envSpecular = Color::IrradianceToLinear((envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular) * SharedData::iblSettings.DALCAmount;
-				skySpecular = Color::IrradianceToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkyIBLScale;
-#			if defined(SKYLIGHTING)
-				skySpecular *= skylightingSpecular;
-#			endif
-			} else {
-				// Mode 0/1: IBL ratio-based
-				float3 ratio = ImageBasedLighting::GetIBLRatio();
-				envSpecular = Color::IrradianceToLinear(envSample * ratio) * SharedData::iblSettings.EnvIBLScale;
-				skySpecular = Color::IrradianceToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkyIBLScale;
-#			if defined(SKYLIGHTING)
-				skySpecular *= skylightingSpecular;
-#			endif
-			}
-			if (SharedData::InInterior) {
-				skySpecular = 0;
-			}
-
-			finalIrradiance = envSpecular + skySpecular;
-		} else
+			if (SharedData::iblSettings.EnableIBL) {
+				float3 envSpecular, skySpecular;
+				ImageBasedLighting::ComputeSpecularIBL(
+					EnvTexture,
+					EnvReflectionsTexture,
+					SampColorSampler,
+					R,
+					level,
+					directionalAmbientColorSpecular,
+					skylightingSpecular,
+					envSpecular,
+					skySpecular);
+				finalIrradiance = envSpecular + skySpecular;
+			} else
 #		endif
 		{
 			// Fallback without IBL: normalize-by-luminance with DALC
@@ -157,8 +144,10 @@ namespace DynamicCubemaps
 		}
 #		endif
 
+#		if defined(IBL) || defined(SKYLIGHTING)
+		float skylightingSpecular = 1.0;
+#		endif
 #		if defined(SKYLIGHTING)
-		float skylightingSpecular = 0.0;
 		if (!SharedData::InInterior) {
 			skylightingSpecular = Skylighting::EvaluateSpecular(skylighting, SphericalHarmonics::FauxSpecularLobe(N, V, roughness));
 		}
@@ -166,32 +155,17 @@ namespace DynamicCubemaps
 
 #		if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
-			float3 envSample = EnvTexture.SampleLevel(SampColorSampler, R, level);
-			float3 fullSample = EnvReflectionsTexture.SampleLevel(SampColorSampler, R, level);
-			float3 envSpecular = 0.0;
-			float3 skySpecular = 0.0;
-
-			if (SharedData::iblSettings.DALCMode == 2) {
-				// Mode 2: DALC-normalized env scaled by DALCAmount + sky overlay
-				float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(SampColorSampler, R, 15));
-				envSpecular = Color::IrradianceToLinear((envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular) * SharedData::iblSettings.DALCAmount;
-				skySpecular = Color::IrradianceToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkyIBLScale;
-#			if defined(SKYLIGHTING)
-				skySpecular *= skylightingSpecular;
-#			endif
-			} else {
-				// Mode 0/1: IBL ratio-based
-				float3 ratio = ImageBasedLighting::GetIBLRatio();
-				envSpecular = Color::IrradianceToLinear(envSample * ratio) * SharedData::iblSettings.EnvIBLScale;
-				skySpecular = Color::IrradianceToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkyIBLScale;
-#			if defined(SKYLIGHTING)
-				skySpecular *= skylightingSpecular;
-#			endif
-			}
-			if (SharedData::InInterior) {
-				skySpecular = 0;
-			}
-
+			float3 envSpecular, skySpecular;
+			ImageBasedLighting::ComputeSpecularIBL(
+				EnvTexture,
+				EnvReflectionsTexture,
+				SampColorSampler,
+				R,
+				level,
+				directionalAmbientColorSpecular,
+				skylightingSpecular,
+				envSpecular,
+				skySpecular);
 			finalIrradiance = envSpecular + skySpecular;
 		} else
 #		endif
