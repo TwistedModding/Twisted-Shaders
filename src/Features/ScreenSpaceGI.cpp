@@ -5,6 +5,7 @@
 #include "../I18n/I18n.h"
 #include "Deferred.h"
 #include "State.h"
+#include "TerrainBlending.h"
 #include "Util.h"
 
 #define I18N_KEY_PREFIX "feature.screen_space_gi."
@@ -763,7 +764,15 @@ void ScreenSpaceGI::DrawSSGI()
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "SSGI - Prefilter Depths");
 
-		srvs.at(0) = Util::GetCurrentSceneDepthSRV();
+		// With Terrain Blending active, prefilter from the raw prepass depth: the blended
+		// depth's soft transition band at terrain/object seams reads as phantom surfaces
+		// and bleeds GI across silhouettes. Read TB's saved SRV directly rather than
+		// repointing the shared kPOST_ZPREPASS_COPY entry mid-frame (see 2752aaf7a).
+		auto& terrainBlending = globals::features::terrainBlending;
+		if (terrainBlending.loaded && terrainBlending.settings.Enabled && terrainBlending.prepassSRVBackup)
+			srvs.at(0) = terrainBlending.prepassSRVBackup;
+		else
+			srvs.at(0) = Util::GetCurrentSceneDepthSRV();
 		for (int i = 0; i < 5; ++i)
 			uavs.at(i) = uavWorkingDepth[i].get();
 
