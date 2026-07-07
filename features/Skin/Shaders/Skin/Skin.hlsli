@@ -14,7 +14,12 @@ namespace Skin
 	{
 		const float3 dNdx = ddx(N);
 		const float3 dNdy = ddy(N);
-		return length(float2(dot(dNdx, dNdx), dot(dNdy, dNdy)));
+		float curvature = length(float2(dot(dNdx, dNdx), dot(dNdy, dNdy)));
+		// ddx/ddy are undefined across silhouettes (the 2x2 quad straddles the background
+		// or an unrelated surface), which spikes curvature and blacks out specular in a
+		// pixel-wide rim at body edges. Genuine skin curvature stays well below this
+		// range, so fade the spikes out and treat those pixels as flat instead.
+		return curvature * (1.0 - smoothstep(0.25, 1.0, curvature));
 	}
 
 #if defined(PSHADER)
