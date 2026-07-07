@@ -39,6 +39,7 @@ struct ExponentialHeightFog;
 struct HDRDisplay;
 struct ScreenshotFeature;
 struct Skin;
+struct OrderIndependentTransparency;
 
 class State;
 class Deferred;
@@ -132,6 +133,7 @@ namespace globals
 		extern TruePBR truePBR;
 		extern Skin skin;
 		extern HiZOcclusion hiZOcclusion;
+		extern OrderIndependentTransparency orderIndependentTransparency;
 
 		namespace llf
 		{

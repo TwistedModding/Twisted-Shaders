@@ -19,6 +19,7 @@
 #include "Features/LODBlending.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/OrderIndependentTransparency.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
@@ -99,6 +100,7 @@ namespace globals
 		TruePBR truePBR{};
 		Skin skin{};
 		HiZOcclusion hiZOcclusion{};
+		OrderIndependentTransparency orderIndependentTransparency{};
 
 		namespace llf
 		{
