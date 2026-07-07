@@ -492,7 +492,20 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     # timestamps for unchanged files and prevents downstream incremental
     # deploys from copying everything every build.
     set(_prepare_aio_cmds)
-    string(REPLACE ";" "\\;" _feature_paths_arg "${FEATURE_PATHS}")
+
+    # Pass the feature-path list to CleanupStaleEntries.cmake via a response
+    # file. Embedding the semicolon-joined list in a -D argument does not
+    # survive the VS generator's command-line escaping: the semicolons were
+    # emitted as spaces, the script then saw no valid feature paths, and every
+    # feature-sourced file in the AIO was deleted as stale on each DLL relink.
+    set(_aio_feature_paths_file "${CMAKE_CURRENT_BINARY_DIR}/aio_feature_paths.txt")
+    string(REPLACE ";" "\n" _feature_paths_lines "${FEATURE_PATHS}")
+    file(
+        CONFIGURE
+        OUTPUT "${_aio_feature_paths_file}"
+        CONTENT "${_feature_paths_lines}\n"
+        @ONLY
+    )
 
     # Ensure SKSE/Plugins dir exists
     # Note: DLL and PDB are copied via POST_BUILD command to avoid race conditions
@@ -511,7 +524,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
         -DMODE=AIO
         -DAIO_DIR="${AIO_DIR}"
         -DSOURCE_DIR="${CMAKE_SOURCE_DIR}"
-        -DFEATURE_PATHS="${_feature_paths_arg}"
+        -DFEATURE_PATHS_FILE="${_aio_feature_paths_file}"
         -P
         "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
     )
@@ -569,6 +582,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
             ${_AIO_PACKAGE_FILES}
             ${PROJECT_NAME}
             ${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake
+            ${_aio_feature_paths_file}
     )
 
     # If AIO was manually (or programmatically) deleted, the stamp is stale â€”
@@ -622,11 +636,15 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
             list(APPEND _feature_shader_paths "${_fpath}/Shaders")
         endif()
     endforeach()
-    string(
-        REPLACE ";"
-        "\\;"
-        _feature_shader_paths_arg
-        "${_feature_shader_paths}"
+    # Same response-file mechanism as the AIO cleanup above: a semicolon-joined
+    # -D list argument does not survive generator command-line escaping.
+    set(_aio_feature_shader_paths_file "${CMAKE_CURRENT_BINARY_DIR}/aio_feature_shader_paths.txt")
+    string(REPLACE ";" "\n" _feature_shader_paths_lines "${_feature_shader_paths}")
+    file(
+        CONFIGURE
+        OUTPUT "${_aio_feature_shader_paths_file}"
+        CONTENT "${_feature_shader_paths_lines}\n"
+        @ONLY
     )
 
     list(
@@ -636,7 +654,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
         -DMODE=SHADERS
         -DAIO_DIR="${AIO_DIR}"
         -DSOURCE_DIR="${CMAKE_SOURCE_DIR}"
-        -DFEATURE_SHADER_PATHS="${_feature_shader_paths_arg}"
+        -DFEATURE_SHADER_PATHS_FILE="${_aio_feature_shader_paths_file}"
         -P
         "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
     )
@@ -665,6 +683,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
         DEPENDS
             ${HLSL_FILES}
             ${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake
+            ${_aio_feature_shader_paths_file}
         COMMENT "Copying changed shaders into AIO/Shaders"
     )
 

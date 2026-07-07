@@ -11,8 +11,28 @@ if(NOT DEFINED SOURCE_DIR)
 endif()
 
 if(MODE STREQUAL "AIO")
+    if(DEFINED FEATURE_PATHS_FILE)
+        file(STRINGS "${FEATURE_PATHS_FILE}" FEATURE_PATHS)
+    endif()
     if(NOT DEFINED FEATURE_PATHS)
         set(FEATURE_PATHS "")
+    endif()
+
+    # Fail-safe: with no valid feature path, every feature-sourced file in the
+    # AIO would be classified stale and deleted (this happened when the list
+    # was passed as a -D argument and mangled by generator escaping). Refuse
+    # to delete anything instead.
+    set(_valid_feature_paths 0)
+    foreach(_fpath IN LISTS FEATURE_PATHS)
+        if(EXISTS "${_fpath}")
+            math(EXPR _valid_feature_paths "${_valid_feature_paths} + 1")
+        endif()
+    endforeach()
+    if(_valid_feature_paths EQUAL 0)
+        message(
+            FATAL_ERROR
+            "CleanupStaleEntries(AIO): no valid feature paths (got '${FEATURE_PATHS}') - refusing to treat all feature-sourced AIO files as stale"
+        )
     endif()
 
     file(GLOB_RECURSE _current_aio_sources LIST_DIRECTORIES FALSE "${SOURCE_DIR}/package/*")
@@ -61,8 +81,26 @@ if(MODE STREQUAL "AIO")
     endforeach()
 
 elseif(MODE STREQUAL "SHADERS")
+    if(DEFINED FEATURE_SHADER_PATHS_FILE)
+        file(STRINGS "${FEATURE_SHADER_PATHS_FILE}" FEATURE_SHADER_PATHS)
+    endif()
     if(NOT DEFINED FEATURE_SHADER_PATHS)
         set(FEATURE_SHADER_PATHS "")
+    endif()
+
+    # Same fail-safe as AIO mode: an empty/invalid list would mass-delete all
+    # feature shaders from the AIO.
+    set(_valid_shader_paths 0)
+    foreach(_spath IN LISTS FEATURE_SHADER_PATHS)
+        if(EXISTS "${_spath}")
+            math(EXPR _valid_shader_paths "${_valid_shader_paths} + 1")
+        endif()
+    endforeach()
+    if(_valid_shader_paths EQUAL 0)
+        message(
+            FATAL_ERROR
+            "CleanupStaleEntries(SHADERS): no valid feature shader paths (got '${FEATURE_SHADER_PATHS}') - refusing to treat all feature shaders as stale"
+        )
     endif()
 
     file(GLOB_RECURSE _package_shaders LIST_DIRECTORIES FALSE "${SOURCE_DIR}/package/Shaders/*")

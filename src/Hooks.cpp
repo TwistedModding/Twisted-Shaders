@@ -11,11 +11,6 @@
 #include "Util.h"
 
 #include "Features/Effect11.h"
-#include "Features/HiZOcclusion.h"
-
-#include <RE/B/BSCullingProcess.h>
-#include <RE/B/BSFadeNodeCuller.h>
-#include <RE/N/NiCullingProcess.h>
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
 #include "Features/ScreenshotFeature.h"
@@ -941,174 +936,6 @@ namespace Hooks
 	 * Sets up function hooks and virtual method overrides for shader management, input polling, rendering pipeline stages, compute shader dispatch, material setup, batch rendering, and window procedure handling. Applies memory patches to adjust render pass cache sizes and offsets. Installs additional update hooks for frame timing and Reflex frame pacing where applicable.
 	 */
 
-	// ─── Hi-Z occlusion culling hooks (ported from scrapped upstream PR #1915) ──
-	// Hook the culling processes' AppendVirtual to reject geometry EARLY during
-	// scene traversal, before any downstream CPU work (batching, shader setup,
-	// state changes). Shadow-map, depth-prepass and reflection rendering are
-	// excluded: their culling decisions use different cameras.
-
-	struct BSCullingProcess_AppendVirtual
-	{
-		static void thunk(RE::BSCullingProcess* cullingProcess, RE::BSGeometry& geometry, uint32_t a_arg2)
-		{
-			if (globals::state->inWorld) {
-				auto& hiz = globals::features::hiZOcclusion;
-				if (hiz.loaded &&
-					hiz.settings.enableHiZCulling &&
-					!globals::state->renderingShadowmaps &&
-					!globals::state->activeReflections) {
-					if (!hiz.settings.cullLODObjects && HiZOcclusion::IsLODGeometry(&geometry)) {
-						hiz.stats.lodSkippedCount++;
-					} else if (HiZOcclusion::IsGeometryOccluded(&geometry) &&
-							   !HiZOcclusion::IsPlayerAttachedGeometry(&geometry)) {
-						hiz.stats.earlyCulledCount++;
-						return;
-					}
-				}
-			}
-
-			func(cullingProcess, geometry, a_arg2);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	// BSFadeNodeCuller is the MAIN culling path for most world geometry; it
-	// inherits from NiCullingProcess (not BSCullingProcess) so needs its own hook.
-	struct BSFadeNodeCuller_AppendVirtual
-	{
-		static void thunk(RE::BSFadeNodeCuller* culler, RE::BSGeometry& geometry, uint32_t a_arg2)
-		{
-			if (globals::state->inWorld) {
-				auto& hiz = globals::features::hiZOcclusion;
-				if (hiz.loaded &&
-					hiz.settings.enableHiZCulling &&
-					!globals::state->renderingShadowmaps &&
-					!globals::state->activeReflections) {
-					if (!hiz.settings.cullLODObjects && HiZOcclusion::IsLODGeometry(&geometry)) {
-						hiz.stats.lodSkippedCount++;
-					} else if (HiZOcclusion::IsGeometryOccluded(&geometry) &&
-							   !HiZOcclusion::IsPlayerAttachedGeometry(&geometry)) {
-						hiz.stats.earlyCulledCount++;
-						return;
-					}
-				}
-			}
-
-			func(culler, geometry, a_arg2);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	// NiCullingProcess base-class fallback for any other culling paths.
-	struct NiCullingProcess_AppendVirtual
-	{
-		static void thunk(RE::NiCullingProcess* cullingProcess, RE::BSGeometry& geometry, uint32_t a_arg2)
-		{
-			if (globals::state->inWorld) {
-				auto& hiz = globals::features::hiZOcclusion;
-				if (hiz.loaded &&
-					hiz.settings.enableHiZCulling &&
-					!globals::state->renderingShadowmaps &&
-					!globals::state->activeReflections) {
-					if (!hiz.settings.cullLODObjects && HiZOcclusion::IsLODGeometry(&geometry)) {
-						hiz.stats.lodSkippedCount++;
-					} else if (HiZOcclusion::IsGeometryOccluded(&geometry) &&
-							   !HiZOcclusion::IsPlayerAttachedGeometry(&geometry)) {
-						hiz.stats.earlyCulledCount++;
-						return;
-					}
-				}
-			}
-
-			func(cullingProcess, geometry, a_arg2);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	// Second-level Hi-Z hook at render-pass submission: collects the geometry
-	// pool for next frame's occlusion tests and skips passes whose geometry is
-	// already known-occluded. Chained behind InteriorSun's and TerrainBlending's
-	// thunks at the same call site (write_thunk_call chains; ours installs last
-	// so the early-out also skips their per-pass work for culled passes).
-	struct HiZ_BSBatchRenderer_RenderPassImmediately
-	{
-		static void thunk(RE::BSRenderPass* pass, uint32_t technique, bool alphaTest, uint32_t renderFlags)
-		{
-			static bool s_loggedFirst = false;
-			if (!s_loggedFirst) {
-				s_loggedFirst = true;
-				logger::info("[HiZ] RenderPassImmediately thunk first entry");
-			}
-			// Collect valid geometry for next frame's testing. Skip collection
-			// during shadow map, depth prepass, and reflection rendering to
-			// avoid false positives.
-			if (!globals::state->renderingShadowmaps &&
-				!globals::state->renderingDepthPrepass &&
-				!globals::state->activeReflections &&
-				globals::features::hiZOcclusion.settings.enableHiZCulling &&
-				pass->geometry &&
-				pass->geometry->worldBound.radius > 0.0f) {
-				std::lock_guard<std::mutex> lock(globals::features::hiZOcclusion.pendingGeometryMutex);
-				if (globals::features::hiZOcclusion.pendingGeometrySet.insert(pass->geometry).second) {
-					auto* rawGeometry = pass->geometry;
-					globals::features::hiZOcclusion.pendingGeometry.emplace_back(rawGeometry);
-				}
-			}
-
-			// Skip rendering geometry that has been determined to be occluded.
-			// Never cull during reflection rendering - reflections need all visible geometry.
-			if (globals::features::hiZOcclusion.loaded &&
-				globals::features::hiZOcclusion.settings.enableHiZCulling &&
-				!globals::state->activeReflections &&
-				pass->shader &&
-				pass->geometry) {
-				auto& hiz = globals::features::hiZOcclusion;
-				switch (pass->shader->shaderType.get()) {
-				case RE::BSShader::Type::Grass:
-				case RE::BSShader::Type::Sky:
-				case RE::BSShader::Type::Water:
-					break;  // Never cull: batched/infinite/reflections
-				case RE::BSShader::Type::Utility:
-					if (hiz.ShouldCullUtilityShader(pass, technique) &&
-						!HiZOcclusion::IsPlayerAttachedGeometry(pass->geometry))
-						return;
-					break;
-				case RE::BSShader::Type::Particle:
-				case RE::BSShader::Type::Effect:
-					if (hiz.ShouldCullParticleShader(pass) &&
-						!HiZOcclusion::IsPlayerAttachedGeometry(pass->geometry))
-						return;
-					break;
-				default:  // Lighting, DistantTree, BloodSplatter
-					hiz.stats.otherCallsTotal++;
-					if (!hiz.settings.cullLODObjects && HiZOcclusion::IsLODGeometry(pass->geometry)) {
-						// LOD culling disabled, skip
-					} else if (HiZOcclusion::IsGeometryOccluded(pass->geometry) &&
-							   !HiZOcclusion::IsPlayerAttachedGeometry(pass->geometry)) {
-						hiz.stats.otherCallsCulled++;
-						return;
-					}
-					break;
-				}
-			}
-
-			func(pass, technique, alphaTest, renderFlags);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	// Depth-prepass phase flag (AE only - the SE address is not available).
-	struct RenderWorldDepthPrepass
-	{
-		static void thunk(char a1, bool a2)
-		{
-			globals::state->renderingDepthPrepass = true;
-			func(a1, a2);
-			globals::state->renderingDepthPrepass = false;
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
 	void Install()
 	{
 		logger::info("Hooking BSImageSpace::Init::IBLF");
@@ -1214,21 +1041,6 @@ namespace Hooks
 
 		stl::write_thunk_call<BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights>(REL::RelocationID(100565, 107300).address() + REL::Relocate(0x523, 0xB0E));
 
-		// Hi-Z occlusion culling (ported from scrapped upstream PR #1915).
-		logger::info("Hooking BSBatchRenderer::RenderPassImmediately for Hi-Z culling");
-		stl::write_thunk_call<HiZ_BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-
-		// Hook the culling processes' AppendVirtual (vfunc 0x18) for early geometry culling.
-		logger::info("Hooking culling processes for early Hi-Z culling (BSCullingProcess, BSFadeNodeCuller, NiCullingProcess)");
-		stl::write_vfunc<0x18, BSCullingProcess_AppendVirtual>(RE::VTABLE_BSCullingProcess[0]);
-		stl::write_vfunc<0x18, BSFadeNodeCuller_AppendVirtual>(RE::VTABLE_BSFadeNodeCuller[0]);
-		stl::write_vfunc<0x18, NiCullingProcess_AppendVirtual>(RE::VTABLE_NiCullingProcess[0]);
-
-		// Depth-prepass phase flag for Hi-Z geometry collection (AE only).
-		if (REL::Module::IsAE()) {
-			logger::info("Hooking RenderWorldDepthPrepass for Hi-Z culling state tracking");
-			stl::write_thunk_call<RenderWorldDepthPrepass>(REL::RelocationID(0, 36559).address() + 0x395);
-		}
 	}
 
 	void InstallEarlyHooks()
