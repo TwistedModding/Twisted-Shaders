@@ -172,6 +172,20 @@ namespace ImageBasedLighting
 		}
 	}
 
+	// ============================================================================
+	// Convenience: combined IBL (for simple contexts)
+	// ============================================================================
+
+	float3 GetIBLColor(float3 rayDir)
+	{
+		return GetEnvIBLColor(rayDir) + GetSkyIBLColor(rayDir);
+	}
+
+	float3 GetIBLColorOccluded(float3 rayDir, float visibility)
+	{
+		return GetEnvIBLColor(rayDir) + GetSkyIBLColor(rayDir) * visibility;
+	}
+
 #if defined(LIGHTING)
 	float3 GetStaticDiffuseIBL(float3 N, SamplerState samp)
 	{
