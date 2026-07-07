@@ -1400,7 +1400,7 @@ void Upscaling::FillMenuCameraMotionVectors()
 	cameraMotionVectorsCB->Update(cbData);
 
 	{
-		D3D11FullStateBackup stateScope;
+		Effect11Util::D3D11FullStateBackup stateScope;
 		stateScope.Save(context);
 
 		context->IASetInputLayout(nullptr);
