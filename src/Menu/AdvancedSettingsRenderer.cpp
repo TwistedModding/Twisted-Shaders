@@ -129,6 +129,16 @@ void AdvancedSettingsRenderer::RenderLoggingSection()
 							  "Higher values finish compilation faster but may cause stuttering."));
 	}
 
+	// Persisted in Menu::Settings (not ShaderCache); applied to backgroundCompilation at boot in Menu::Load.
+	auto& menuSettings = globals::menu->GetSettings();
+	ImGui::Checkbox(T("menu.advanced.background_compile_on_boot", "Background Compile on Boot"), &menuSettings.BackgroundShaderCompilationOnBoot);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T("menu.advanced.background_compile_on_boot_tooltip",
+							  "Load the menu immediately and compile shaders in the background on boot "
+							  "(same as the Skip Compilation key). Shaders still compile - only the startup wait "
+							  "is skipped. Takes effect on the next launch. Default off."));
+	}
+
 	ImGui::Columns(2, nullptr, false);
 
 	// Dump Ini Settings button
