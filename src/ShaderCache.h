@@ -4,6 +4,7 @@
 #include <efsw/efsw.hpp>
 #include <vector>
 
+#include "Utils/CacheInvalidation.h"
 #include "Utils/WinApi.h"
 
 using namespace std::chrono;
@@ -370,6 +371,27 @@ namespace SIE
 		void ValidateDiskCache();
 		/** @brief Writes cache metadata (version, feature list) to the disk cache directory. */
 		void WriteDiskCacheInfo();
+
+		/// One disk-cache/runtime state divergence found by ValidateDiskCache.
+		/// (Logic lives in Utils/CacheInvalidation.h.)
+		using CacheMismatch = Util::CacheInvalidation::CacheMismatch;
+
+		/// Mismatches found at boot (empty when the disk cache validated clean).
+		const std::vector<CacheMismatch>& GetCacheMismatches() const { return cacheMismatches; }
+
+		/// True while an enabled-flip mismatch holds the disk cache: blobs preserved on
+		/// disk, this session compiles memory-only, and the menu offers rebuild vs
+		/// fix-setup-and-restart (after a fix the cache revalidates untouched).
+		bool IsDiskCacheHeld() const { return diskCacheHeld; }
+
+		/// Disk-cache IO gate: user setting AND not held. The hold must not flip
+		/// isDiskCache itself -- that value persists as "Enable Disk Cache" in user
+		/// settings, so a save during a held session would disable the cache forever.
+		bool IsDiskCacheActive() const { return isDiskCache && !diskCacheHeld; }
+
+		/// User accepted the new feature state: wipe the held cache and rebuild to disk.
+		void AcceptCacheRebuild();
+
 		/** Gets whether unchanged shaders are skipped during recompilation. */
 		bool IsSkipUnchangedShaders() const;
 		/** Sets whether unchanged shaders are skipped during recompilation. */
@@ -790,6 +812,9 @@ namespace SIE
 
 		bool isEnabled = true;
 		bool isDiskCache = true;
+		bool diskCacheHeld = false;
+		std::vector<CacheMismatch> cacheMismatches;
+		std::vector<std::string> heldMismatchDefines;
 		bool isSkipUnchangedShaders = true;  ///< when true, recompile a disk-cached shader only if its source is newer
 		bool isAsync = true;
 		bool isDump = false;
