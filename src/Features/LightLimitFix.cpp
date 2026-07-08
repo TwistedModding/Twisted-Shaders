@@ -1,5 +1,6 @@
 #include "LightLimitFix.h"
 #include "Effect11.h"
+#include "Features/InverseSquareLighting/Common.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Globals.h"
@@ -21,6 +22,53 @@
 
 namespace
 {
+	constexpr float kParticleLightsSaturationMin = 1.0f;
+	constexpr float kParticleLightsSaturationMax = 2.0f;
+	constexpr float kParticleBrightnessMin = 0.0f;
+	constexpr float kParticleBrightnessMax = 10.0f;
+	constexpr float kParticleRadiusMin = 0.0f;
+	constexpr float kParticleRadiusMax = 10.0f;
+	constexpr float kBillboardBrightnessMin = 0.0f;
+	constexpr float kBillboardBrightnessMax = 10.0f;
+	constexpr float kBillboardRadiusMin = 0.0f;
+	constexpr float kBillboardRadiusMax = 10.0f;
+	constexpr float kParticleClusterThresholdMin = 8.0f;
+	constexpr float kParticleClusterThresholdMax = 128.0f;
+	constexpr int kMaxParticlesPerEmitterMin = 32;
+	constexpr int kMaxParticlesPerEmitterMax = 2048;
+	constexpr float kMaxParticleDistanceMin = 0.0f;
+	constexpr float kMaxParticleDistanceMax = 20000.0f;
+	constexpr float kJsonPlacedLightIntensityMin = 0.0f;
+	constexpr float kJsonPlacedLightIntensityMax = 8.0f;
+
+	float ClampFiniteOrDefault(float a_value, float a_min, float a_max, float a_default)
+	{
+		if (!std::isfinite(a_value))
+			return a_default;
+		return std::clamp(a_value, a_min, a_max);
+	}
+
+	void SanitizeSettings(LightLimitFix::Settings& a_settings)
+	{
+		a_settings.ParticleLightsSaturation =
+			ClampFiniteOrDefault(a_settings.ParticleLightsSaturation, kParticleLightsSaturationMin, kParticleLightsSaturationMax, 1.0f);
+		a_settings.ParticleBrightness =
+			ClampFiniteOrDefault(a_settings.ParticleBrightness, kParticleBrightnessMin, kParticleBrightnessMax, 1.0f);
+		a_settings.ParticleRadius =
+			ClampFiniteOrDefault(a_settings.ParticleRadius, kParticleRadiusMin, kParticleRadiusMax, 1.0f);
+		a_settings.BillboardBrightness =
+			ClampFiniteOrDefault(a_settings.BillboardBrightness, kBillboardBrightnessMin, kBillboardBrightnessMax, 1.0f);
+		a_settings.BillboardRadius =
+			ClampFiniteOrDefault(a_settings.BillboardRadius, kBillboardRadiusMin, kBillboardRadiusMax, 1.0f);
+		a_settings.ParticleClusterThreshold =
+			ClampFiniteOrDefault(a_settings.ParticleClusterThreshold, kParticleClusterThresholdMin, kParticleClusterThresholdMax, 32.0f);
+		a_settings.MaxParticlesPerEmitter = std::clamp(a_settings.MaxParticlesPerEmitter, kMaxParticlesPerEmitterMin, kMaxParticlesPerEmitterMax);
+		a_settings.MaxParticleDistance =
+			ClampFiniteOrDefault(a_settings.MaxParticleDistance, kMaxParticleDistanceMin, kMaxParticleDistanceMax, 6000.0f);
+		a_settings.JsonPlacedLightIntensity =
+			ClampFiniteOrDefault(a_settings.JsonPlacedLightIntensity, kJsonPlacedLightIntensityMin, kJsonPlacedLightIntensityMax, 1.0f);
+	}
+
 	void ClearStrictLightData(LightLimitFix::StrictLightDataCB& a_data, bool a_resetRoomIndex) noexcept
 	{
 		a_data.NumStrictLights = 0;
@@ -51,7 +99,22 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ContactShadowMinIntensity,
 	ShowShadowOverlay,
 	ShadowSettings,
-	EnableParticleContactShadows)
+	EnableParticleContactShadows,
+	EnableParticleLights,
+	EnableParticleLightsCulling,
+	EnableParticleLightsDetection,
+	EnableParticleLightsOptimization,
+	ParticleLightsSaturation,
+	ParticleBrightness,
+	ParticleRadius,
+	BillboardBrightness,
+	BillboardRadius,
+	ParticleClusterThreshold,
+	MaxParticlesPerEmitter,
+	MaxParticleDistance,
+	JsonPlacedLightIntensity,
+	JsonPlacedLightsInteriorsOnly,
+	JsonPlacedLightsPortalStrictOnly)
 
 void LightLimitFix::DrawSettings()
 {
@@ -61,6 +124,8 @@ void LightLimitFix::DrawSettings()
 
 	if (ImGui::TreeNodeEx(T("feature.light_limit_fix.statistics", "Statistics"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::Text(std::vformat(T("feature.light_limit_fix.stat_clustered_light_count", "Clustered Light Count : {}"), std::make_format_args(lightCount)).c_str());
+		auto particleLightCount = currentParticleLights.size();
+		ImGui::Text(std::vformat(T("feature.light_limit_fix.stat_particle_lights_count", "Particle Lights Count : {}"), std::make_format_args(particleLightCount)).c_str());
 		ImGui::TreePop();
 	}
 
@@ -146,9 +211,127 @@ void LightLimitFix::DrawSettings()
 	ImGui::BeginDisabled(!settings.EnableContactShadows);
 	ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_contact_shadows", "Enable Particle Contact Shadows"), &settings.EnableParticleContactShadows);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T("feature.light_limit_fix.enable_particle_contact_shadows_tooltip", "Also cast contact shadows on particle and effect geometry. Larger performance impact in fire/magic-heavy scenes."));
+		ImGui::Text("%s", T("feature.light_limit_fix.enable_particle_contact_shadows_tooltip", "Also cast contact shadows from particle lights. Larger performance impact in fire/magic-heavy scenes."));
 	}
 	ImGui::EndDisabled();
+
+	ImGui::SeparatorText(T("feature.light_limit_fix.particle_lights_header", "Particle Lights"));
+
+	ImGui::TextWrapped("%s",
+		T("feature.light_limit_fix.particle_lights_intro",
+			"Turns configured particle effects (candles, braziers, torches, magic) into dynamic lights. "
+			"Requires a particle-light config pack shipping Data\\ParticleLights\\*.ini (e.g. Embers HD, "
+			"Lanterns of Skyrim); with no pack installed this section has no effect."));
+	ImGui::TextWrapped("%s",
+		T("feature.light_limit_fix.particle_lights_additive_note",
+			"Particle lights are additive emitters and do NOT cast shadow-map shadows, so they never appear "
+			"in the shadow caster table above. Turn on \"Enable Particle Contact Shadows\" in the Contact "
+			"Shadows section for short screen-space contact shadows."));
+	ImGui::Spacing();
+
+	ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_lights", "Enable Particle Lights"), &settings.EnableParticleLights);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T("feature.light_limit_fix.enable_particle_lights_tooltip", "Master toggle for the particle-light feature."));
+	}
+
+	if (ImGui::TreeNode(T("feature.light_limit_fix.particle_performance", "Performance##particles"))) {
+		ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_culling", "Enable Culling"), &settings.EnableParticleLightsCulling);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.enable_particle_culling_tooltip", "Significantly improves performance by not rendering empty textures. Only disable if you are encountering issues."));
+		}
+
+		ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_detection", "Enable Detection"), &settings.EnableParticleLightsDetection);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.enable_particle_detection_tooltip", "Adds particle lights to the player light level so that NPCs detect them for stealth and gameplay."));
+		}
+
+		ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_optimization", "Enable Optimization"), &settings.EnableParticleLightsOptimization);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.enable_particle_optimization_tooltip", "Merges vertices which are close enough to each other to improve performance."));
+		}
+
+		ImGui::SliderFloat(T("feature.light_limit_fix.particle_cluster_threshold", "Cluster Threshold"), &settings.ParticleClusterThreshold, kParticleClusterThresholdMin, kParticleClusterThresholdMax, "%.1f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s",
+				T("feature.light_limit_fix.particle_cluster_threshold_tooltip",
+					"Distance+radius similarity threshold for merging particles into one light.\n"
+					"Higher = more merging, better performance, blurrier lights.\n"
+					"Lower = less merging, more precise, more expensive."));
+		}
+
+		ImGui::SliderInt(T("feature.light_limit_fix.max_particles_per_emitter", "Max Particles per Emitter"), &settings.MaxParticlesPerEmitter, kMaxParticlesPerEmitterMin, kMaxParticlesPerEmitterMax);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s",
+				T("feature.light_limit_fix.max_particles_per_emitter_tooltip",
+					"Maximum number of particles sampled per emitter per frame.\n"
+					"Higher = closer to the real particle system but more CPU work.\n"
+					"Lower = faster, especially for very dense effects."));
+		}
+
+		ImGui::SliderFloat(T("feature.light_limit_fix.max_particle_distance", "Max Particle Distance"), &settings.MaxParticleDistance, 1000.0f, kMaxParticleDistanceMax, "%.0f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s",
+				T("feature.light_limit_fix.max_particle_distance_tooltip",
+					"Particle lights beyond this distance from the camera are skipped entirely.\n"
+					"Lower = better performance, but distant effects won't contribute light.\n"
+					"Higher = more distant particle lighting, but more cost."));
+		}
+
+		ImGui::TreePop();
+	}
+
+	if (ImGui::TreeNode(T("feature.light_limit_fix.particle_appearance", "Appearance##particles"))) {
+		ImGui::SliderFloat(T("feature.light_limit_fix.particle_saturation", "Saturation"), &settings.ParticleLightsSaturation, kParticleLightsSaturationMin, kParticleLightsSaturationMax, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.particle_saturation_tooltip", "Color saturation of particle/billboard lights. 1.0 = source color; higher = more vivid."));
+		}
+		ImGui::SliderFloat(T("feature.light_limit_fix.particle_brightness", "Particle Brightness"), &settings.ParticleBrightness, kParticleBrightnessMin, kParticleBrightnessMax, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.particle_brightness_tooltip", "Intensity multiplier for particle-system emitters (fire, sparks, magic)."));
+		}
+		ImGui::SliderFloat(T("feature.light_limit_fix.particle_radius", "Particle Radius"), &settings.ParticleRadius, kParticleRadiusMin, kParticleRadiusMax, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.particle_radius_tooltip", "Radius multiplier for particle-system emitters. Larger = light reaches further."));
+		}
+		ImGui::SliderFloat(T("feature.light_limit_fix.billboard_brightness", "Billboard Brightness"), &settings.BillboardBrightness, kBillboardBrightnessMin, kBillboardBrightnessMax, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.billboard_brightness_tooltip", "Intensity multiplier for billboard (single-quad) emitters such as candle flames."));
+		}
+		ImGui::SliderFloat(T("feature.light_limit_fix.billboard_radius", "Billboard Radius"), &settings.BillboardRadius, kBillboardRadiusMin, kBillboardRadiusMax, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.billboard_radius_tooltip", "Radius multiplier for billboard emitters. Larger = light reaches further."));
+		}
+
+		ImGui::TreePop();
+	}
+
+	ImGui::SeparatorText(T("feature.light_limit_fix.placed_lights_json_header", "Placed Lights (JSON)"));
+
+	ImGui::TextWrapped("%s",
+		T("feature.light_limit_fix.placed_lights_json_intro",
+			"Scales the intensity of runtime lights attached from Light records by Light Placer-style mods. "
+			"Separate from particle lights; requires Inverse Square Lighting for the runtime metadata."));
+	ImGui::Spacing();
+
+	{
+		const bool jsonPlacedLightsSupported = globals::features::inverseSquareLighting.loaded;
+		ImGui::BeginDisabled(!jsonPlacedLightsSupported);
+		ImGui::SliderFloat(T("feature.light_limit_fix.json_intensity_scale", "Intensity Scale"), &settings.JsonPlacedLightIntensity, kJsonPlacedLightIntensityMin, kJsonPlacedLightIntensityMax, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s",
+				T("feature.light_limit_fix.json_intensity_scale_tooltip",
+					"Scales intensity for attached runtime lights generated from Light records.\n"
+					"Primarily targets Light Placer-style JSON lights.\n"
+					"Requires Inverse Square Lighting runtime metadata."));
+		}
+
+		ImGui::Checkbox(T("feature.light_limit_fix.json_interiors_only", "Interiors Only"), &settings.JsonPlacedLightsInteriorsOnly);
+		ImGui::Checkbox(T("feature.light_limit_fix.json_portal_strict_only", "Portal Strict Only"), &settings.JsonPlacedLightsPortalStrictOnly);
+		ImGui::EndDisabled();
+
+		if (!jsonPlacedLightsSupported)
+			ImGui::TextDisabled("%s", T("feature.light_limit_fix.json_requires_isl", "Requires Inverse Square Lighting to identify JSON-placed runtime lights."));
+	}
 
 	///////////////////////////////
 	ImGui::SeparatorText(T("feature.light_limit_fix.debug", "Debug"));
@@ -336,6 +519,29 @@ void LightLimitFix::SetupResources()
 	}
 }
 
+void LightLimitFix::Reset()
+{
+	std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
+
+	for (auto& particleLight : currentParticleLights) {
+		if (!particleLight.node)
+			continue;
+
+		if (!particleLight.billboard) {
+			if (const auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node)) {
+				if (auto particleData = particleSystem->GetParticlesRuntimeData().particleData.get())
+					particleData->DecRefCount();
+			}
+		}
+		particleLight.node->DecRefCount();
+	}
+	currentParticleLights.clear();
+	std::swap(currentParticleLights, queuedParticleLights);
+	// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
+	particleLightsReferences.clear();
+	jsonPlacedLightCache.clear();
+}
+
 void LightLimitFix::OnSceneTransitionReset(bool opening)
 {
 	// LoadingMenu open: drop the shadow-caster session caches before the engine tears down the old
@@ -348,6 +554,7 @@ void LightLimitFix::OnSceneTransitionReset(bool opening)
 void LightLimitFix::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	SanitizeSettings(settings);
 	// iShadowMapResolution:Display is owned by Skyrim's INI, not our JSON.
 	ShadowCasterManager::LoadINISettings();
 
@@ -358,6 +565,7 @@ void LightLimitFix::LoadSettings(json& o_json)
 
 void LightLimitFix::SaveSettings(json& o_json)
 {
+	SanitizeSettings(settings);
 	o_json = settings;
 	ShadowCasterManager::SaveINISettings();
 }
@@ -365,6 +573,7 @@ void LightLimitFix::SaveSettings(json& o_json)
 void LightLimitFix::RestoreDefaultSettings()
 {
 	settings = {};
+	SanitizeSettings(settings);
 }
 
 RE::NiNode* GetParentRoomNode(RE::NiAVObject* object)
@@ -424,12 +633,14 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	}
 
 	bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+	const bool isInterior = Util::IsInterior();
 
 	constexpr uint32_t kStrictLightCapacity = 15;
 	const uint32_t availableSceneLights = a_pass->numLights > 0 ? (a_pass->numLights - 1) : 0;
 	const uint32_t requestedStrictLights = inWorld ? 0u : availableSceneLights;
 	const uint32_t strictLightCount = std::min(requestedStrictLights, kStrictLightCapacity);
 	const uint32_t strictShadowLightCount = std::min(static_cast<uint32_t>(a_pass->numShadowLights), availableSceneLights);
+	RefreshJsonPlacedLightCacheFrame();
 
 	ClearStrictLightData(strictLightDataTemp, false);
 
@@ -465,6 +676,9 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 			auto& enbpp = globals::features::effect11;
 			if (inWorld && enbpp.enableEffect)
 				enbpp.OverridePointLightColor(light.color);
+
+			const bool isPortalStrict = !IsGlobalLight(bsLight);
+			ApplyJsonPlacedLightIntensityScale(light, bsLight, niLight, isPortalStrict, isInterior);
 
 			SetLightPosition(light, niLight->world.translate, inWorld);
 
@@ -557,6 +771,55 @@ void LightLimitFix::SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPo
 	}
 }
 
+void LightLimitFix::RefreshJsonPlacedLightCacheFrame()
+{
+	if (jsonPlacedLightCacheFrameChecker.IsNewFrame())
+		jsonPlacedLightCache.clear();
+}
+
+bool LightLimitFix::IsJsonPlacedLight(RE::BSLight* a_bsLight, RE::NiLight* a_niLight)
+{
+	if (!a_bsLight || !a_niLight || !a_bsLight->pointLight)
+		return false;
+	if (!globals::features::inverseSquareLighting.loaded)
+		return false;
+	if (const auto it = jsonPlacedLightCache.find(a_niLight); it != jsonPlacedLightCache.end())
+		return it->second;
+
+	bool isJsonPlacedLight = false;
+	if (const auto ownerRef = a_niLight->GetUserData()) {
+		if (const auto ownerBase = ownerRef->GetObjectReference(); ownerBase && ownerBase->GetFormType() != RE::FormType::Light) {
+			const auto runtimeData = ISLCommon::RuntimeLightDataExt::Get(a_niLight);
+			if (runtimeData && runtimeData->lighFormId != 0) {
+				const auto lighForm = RE::TESForm::LookupByID(runtimeData->lighFormId);
+				isJsonPlacedLight = lighForm && lighForm->GetFormType() == RE::FormType::Light;
+			}
+		}
+	}
+
+	jsonPlacedLightCache.insert_or_assign(a_niLight, isJsonPlacedLight);
+	return isJsonPlacedLight;
+}
+
+void LightLimitFix::ApplyJsonPlacedLightIntensityScale(
+	LightData& a_light,
+	RE::BSLight* a_bsLight,
+	RE::NiLight* a_niLight,
+	bool a_isPortalStrict,
+	bool a_isInterior)
+{
+	if (std::abs(settings.JsonPlacedLightIntensity - 1.0f) <= 1e-4f)
+		return;
+	if (settings.JsonPlacedLightsInteriorsOnly && !a_isInterior)
+		return;
+	if (settings.JsonPlacedLightsPortalStrictOnly && !a_isPortalStrict)
+		return;
+	if (!IsJsonPlacedLight(a_bsLight, a_niLight))
+		return;
+
+	a_light.fade *= settings.JsonPlacedLightIntensity;
+}
+
 void LightLimitFix::Prepass()
 {
 	ZoneScoped;
@@ -591,6 +854,7 @@ bool LightLimitFix::IsGlobalLight(RE::BSLight* a_light)
 
 void LightLimitFix::PostPostLoad()
 {
+	particleLights.GetConfigs();
 	Hooks::Install();
 	ShadowCasterManager::Init(settings.ShadowSettings);
 	ShadowCasterManager::Install(settings.ShadowSettings);
@@ -628,13 +892,25 @@ void LightLimitFix::UpdateLights()
 	ZoneScopedN("LLF::UpdateLights");
 
 	auto context = globals::d3d::context;
-	if (!context || !lights || !lights->resource)
+	if (!context || !lights || !lights->resource) {
+		// Drop last frame's particle lights so AddParticleLightLuminance (gameplay
+		// thread) can't keep feeding stale lights into NPC detection on this early-out.
+		std::lock_guard<std::shared_mutex> lk{ cachedParticleLightsMutex };
+		cachedParticleLights.clear();
 		return;
+	}
 
 	auto smState = globals::game::smState;
 	auto& isl = globals::features::inverseSquareLighting;
 	auto clearAndUpdate = [&]() {
 		lightCount = 0;
+		// Drop last frame's particle lights too: AddParticleLightLuminance reads
+		// cachedParticleLights on the gameplay thread, so a bare early-return here
+		// would leave stale lights contributing to NPC light-level detection.
+		{
+			std::lock_guard<std::shared_mutex> lk{ cachedParticleLightsMutex };
+			cachedParticleLights.clear();
+		}
 		UpdateStructure();
 	};
 
@@ -657,6 +933,8 @@ void LightLimitFix::UpdateLights()
 
 	eastl::vector<LightData> lightsData{};
 	lightsData.reserve(MAX_LIGHTS);
+	const bool isInterior = Util::IsInterior();
+	RefreshJsonPlacedLightCacheFrame();
 
 	// Process point lights
 
@@ -734,6 +1012,7 @@ void LightLimitFix::UpdateLights()
 						}
 						light.lightFlags.set(LightFlags::PortalStrict);
 					}
+					ApplyJsonPlacedLightIntensityScale(light, bsLight, niLight, isPortalStrict, isInterior);
 
 					SetLightPosition(light, niLight->world.translate);
 
@@ -886,6 +1165,8 @@ void LightLimitFix::UpdateLights()
 			light->lodDimmer = 1.0f;
 		addLight(RE::NiPointer<RE::BSLight>(asBs));
 	});
+
+	ProcessQueuedParticleLights(lightsData);
 
 	lightCount = std::min((uint)lightsData.size(), MAX_LIGHTS);
 

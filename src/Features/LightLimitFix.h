@@ -1,9 +1,13 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Features/LightLimitFix/ParticleLights.h"
 #include "LightLimitFix/ShadowCasterManager.h"
 #include "OverlayFeature.h"
 #include "Utils/PointLightFlags.h"
+
+#include <mutex>
+#include <shared_mutex>
 
 struct LightLimitFix : OverlayFeature
 {
@@ -31,7 +35,8 @@ public:
 			{ T("feature.light_limit_fix.key_feature_1", "Removes 4-light limit"),
 				T("feature.light_limit_fix.key_feature_2", "Unlimited dynamic lights"),
 				T("feature.light_limit_fix.key_feature_3", "Shadow support for point and spot lights"),
-				T("feature.light_limit_fix.key_feature_4", "Improved lighting quality") }
+				T("feature.light_limit_fix.key_feature_4", "Improved lighting quality"),
+				T("feature.light_limit_fix.key_feature_5", "Particle lights from configurable INI") }
 		};
 	}
 
@@ -136,6 +141,50 @@ public:
 
 	StrictLightDataCB strictLightDataTemp;
 
+	struct CachedParticleLight
+	{
+		float grey;
+		RE::NiPoint3 position;
+		float radius;
+	};
+
+	struct ParticleLightInfo
+	{
+		bool billboard;
+		RE::BSGeometry* node;
+		RE::NiColorA color;
+		float radiusMult = 1.0f;
+	};
+
+	struct ParticleLightReference
+	{
+		bool valid = false;
+		bool billboard = false;
+		// keeps billboard effect-material/emittance tint after detection
+		bool applyEffectMaterialTint = true;
+		ParticleLights::Config config{};
+		bool hasGradientConfig = false;
+		ParticleLights::GradientConfig gradientConfig{};
+		RE::NiColorA baseColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+		std::uint64_t configVersion = 0;
+	};
+
+	// INI-driven particle-light configs (loaded in PostPostLoad). Lives on the feature
+	// rather than in globals since only LightLimitFix code consumes it.
+	ParticleLights particleLights;
+
+	eastl::hash_map<RE::BSGeometry*, ParticleLightReference> particleLightsReferences;
+	eastl::vector<ParticleLightInfo> queuedParticleLights;
+	eastl::vector<ParticleLightInfo> currentParticleLights;
+	std::mutex particleLightsQueueMutex;
+
+	std::shared_mutex cachedParticleLightsMutex;
+	eastl::vector<CachedParticleLight> cachedParticleLights;
+
+	// JSON-placed light cache (rebuilt per frame); paired with InverseSquareLighting metadata.
+	eastl::hash_map<RE::NiLight*, bool> jsonPlacedLightCache;
+	Util::FrameChecker jsonPlacedLightCacheFrameChecker;
+
 	ConstantBuffer* strictLightDataCB = nullptr;
 
 	// Keep raw runtime check for ctor-time default before globals::ReInit().
@@ -190,6 +239,8 @@ public:
 
 	/** @brief Creates GPU buffers, compute shaders, and constant buffers for clustered lighting. */
 	virtual void SetupResources() override;
+	/** @brief Per-frame reset: swaps the particle-light queue and clears transient caches. */
+	virtual void Reset() override;
 	virtual void OnSceneTransitionReset(bool opening) override;
 
 	virtual void LoadSettings(json& o_json) override;
@@ -222,6 +273,25 @@ public:
 	 * @param a_cached Whether to use the cached eye position or recompute it.
 	 */
 	void SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPoint3 a_initialPosition, bool a_cached = true);
+
+	/**
+	 * @brief Calculates the distance from the camera to a light for culling purposes.
+	 * @param a_lightPosition World-space position of the light.
+	 * @param a_radius The light's effective radius.
+	 * @return The effective distance for sorting/culling.
+	 */
+	float CalculateLightDistance(float3 a_lightPosition, float a_radius);
+	void AddCachedParticleLights(eastl::vector<LightData>& lightsData, LightLimitFix::LightData& light);
+
+	void RefreshJsonPlacedLightCacheFrame();
+	bool IsJsonPlacedLight(RE::BSLight* a_bsLight, RE::NiLight* a_niLight);
+	void ApplyJsonPlacedLightIntensityScale(
+		LightData& a_light,
+		RE::BSLight* a_bsLight,
+		RE::NiLight* a_niLight,
+		bool a_isPortalStrict,
+		bool a_isInterior);
+
 	/** @brief Gathers all active scene lights and uploads them to the GPU light buffer. */
 	void UpdateLights();
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
@@ -231,6 +301,26 @@ public:
 	/** @brief Runs the light update and binds clustered light SRVs for the frame. */
 	virtual void Prepass() override;
 	void CopyShadowLightData();
+
+	// Particle-light helpers (implemented in LightLimitFix/Particle.cpp)
+
+	float CalculateLuminance(CachedParticleLight& light, RE::NiPoint3& point);
+	void AddParticleLightLuminance(RE::NiPoint3& targetPosition, int& numHits, float& lightLevel);
+
+	ParticleLightReference GetParticleLightConfigs(RE::BSRenderPass* a_pass);
+	bool AddParticleLight(RE::BSRenderPass* a_pass, ParticleLightReference a_reference);
+	bool CheckParticleLights(RE::BSRenderPass* a_pass, uint32_t a_technique);
+	void ProcessQueuedParticleLights(eastl::vector<LightData>& lightsData);
+
+	/** @brief Adjusts the saturation of an RGB color value. */
+	static inline float3 Saturation(float3 color, float saturation)
+	{
+		const float grey = color.Dot(float3(0.3f, 0.59f, 0.11f));
+		color.x = std::max(std::lerp(grey, color.x, saturation), 0.0f);
+		color.y = std::max(std::lerp(grey, color.y, saturation), 0.0f);
+		color.z = std::max(std::lerp(grey, color.z, saturation), 0.0f);
+		return color;
+	}
 
 	/**
 	 * @brief Checks whether a BSLight is valid (non-null and not hidden).
@@ -273,9 +363,26 @@ public:
 		// Shadow caster scheduling (ShadowCasterManager)
 		ShadowCasterManager::Settings ShadowSettings;
 
-		// Kept for GPU cbuffer parity with the shader-side LightLimitFixSettings;
-		// only relevant to particle/effect geometry contact shadows.
 		bool EnableParticleContactShadows = false;
+
+		// Particle Lights.
+		bool EnableParticleLights = true;
+		bool EnableParticleLightsCulling = true;
+		bool EnableParticleLightsDetection = true;
+		bool EnableParticleLightsOptimization = true;
+		float ParticleLightsSaturation = 1.0f;
+		float ParticleBrightness = 1.0f;
+		float ParticleRadius = 1.0f;
+		float BillboardBrightness = 1.0f;
+		float BillboardRadius = 1.0f;
+		float ParticleClusterThreshold = 32.0f;
+		int MaxParticlesPerEmitter = 256;
+		float MaxParticleDistance = 6000.0f;
+
+		// JSON-placed light intensity (requires Inverse Square Lighting runtime metadata).
+		float JsonPlacedLightIntensity = 1.0f;
+		bool JsonPlacedLightsInteriorsOnly = false;
+		bool JsonPlacedLightsPortalStrictOnly = false;
 	};
 
 	uint clusterSize[3] = { 16 };
@@ -314,6 +421,18 @@ public:
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
+		struct AIProcess_CalculateLightValue_GetLuminance
+		{
+			static float thunk(RE::ShadowSceneNode* shadowSceneNode,
+				RE::NiPoint3& targetPosition,
+				int& numHits,
+				float& sunLightLevel,
+				float& lightLevel,
+				RE::NiLight& refLight,
+				int32_t shadowBitMask);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
 		template <int N>
 		struct ValidLight
 		{
@@ -330,6 +449,8 @@ public:
 
 		static void Install()
 		{
+			stl::write_thunk_call<AIProcess_CalculateLightValue_GetLuminance>(
+				REL::RelocationID(38900, 39946).address() + REL::Relocate(0x1C9, 0x1D3));
 			stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 			stl::write_vfunc<0x6, BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
 			stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
