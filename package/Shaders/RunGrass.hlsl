@@ -336,6 +336,13 @@ cbuffer AlphaTestRefCB : register(b11)
 	float AlphaTestRefRS : packoffset(c0);
 }
 
+// Define SKYLIGHTING_SHADOW_VIS before any feature include that transitively pulls
+// Skylighting.hlsli (e.g. DynamicCubemaps.hlsli), so the include guard latches the
+// shadow-visibility Sample overload rather than the 2-arg one.
+#	if defined(SKYLIGHTING)
+#		define SKYLIGHTING_SHADOW_VIS
+#	endif
+
 #	if defined(SCREEN_SPACE_SHADOWS)
 #		include "ScreenSpaceShadows/ScreenSpaceShadows.hlsli"
 #	endif
@@ -363,7 +370,6 @@ cbuffer AlphaTestRefCB : register(b11)
 #	endif
 
 #	if defined(SKYLIGHTING)
-#		define SKYLIGHTING_SHADOW_VIS
 #		include "Skylighting/Skylighting.hlsli"
 #	endif
 
