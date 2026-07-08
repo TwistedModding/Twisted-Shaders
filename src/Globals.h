@@ -40,6 +40,7 @@ struct ExponentialHeightFog;
 struct HDRDisplay;
 struct ScreenshotFeature;
 struct Skin;
+struct SnowCover;
 struct OrderIndependentTransparency;
 
 class State;
@@ -133,6 +134,7 @@ namespace globals
 		extern ExponentialHeightFog exponentialHeightFog;
 		extern TruePBR truePBR;
 		extern Skin skin;
+		extern SnowCover snowCover;
 		extern OrderIndependentTransparency orderIndependentTransparency;
 
 		namespace llf

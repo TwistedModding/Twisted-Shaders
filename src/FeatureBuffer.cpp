@@ -16,6 +16,7 @@
 #include "Features/LinearLighting.h"
 #include "Features/OrderIndependentTransparency.h"
 #include "Features/Skin.h"
+#include "Features/SnowCover.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
@@ -66,5 +67,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::exponentialHeightFog.GetCommonBufferData(),
 		globals::features::truePBR.settings,
 		globals::features::skin.GetCommonBufferData(),
-		globals::features::vanillaFresnel.settings);
+		globals::features::vanillaFresnel.settings,
+		globals::features::snowCover.GetCommonBufferData());
 }
