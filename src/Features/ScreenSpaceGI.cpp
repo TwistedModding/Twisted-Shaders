@@ -764,15 +764,12 @@ void ScreenSpaceGI::DrawSSGI()
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "SSGI - Prefilter Depths");
 
-		// With Terrain Blending active, prefilter from the raw prepass depth: the blended
-		// depth's soft transition band at terrain/object seams reads as phantom surfaces
-		// and bleeds GI across silhouettes. Read TB's saved SRV directly rather than
-		// repointing the shared kPOST_ZPREPASS_COPY entry mid-frame (see 2752aaf7a).
-		auto& terrainBlending = globals::features::terrainBlending;
-		if (terrainBlending.loaded && terrainBlending.settings.Enabled && terrainBlending.prepassSRVBackup)
-			srvs.at(0) = terrainBlending.prepassSRVBackup;
-		else
-			srvs.at(0) = Util::GetCurrentSceneDepthSRV();
+		// Prefilter from the current scene depth (the blended depth when Terrain Blending
+		// is active). Reading the raw prepass depth here makes terrain-blended object bases
+		// receive GI as distinct surfaces, so they "pop" through the terrain instead of
+		// blending -- the regression reverted in 2752aaf7a; the raw-depth silhouette-bleed
+		// optimization is incompatible with Terrain Blending.
+		srvs.at(0) = Util::GetCurrentSceneDepthSRV();
 		for (int i = 0; i < 5; ++i)
 			uavs.at(i) = uavWorkingDepth[i].get();
 
