@@ -14,6 +14,10 @@ namespace Skylighting
 	Texture3D<sh2> SkylightingProbeArray : register(t50);
 #endif
 
+#if defined(SKYLIGHTING_SHADOW_VIS)
+	Texture3D<float> ShadowVisibilityProbeArray : register(t53);
+#endif
+
 	const static sh2 UNIT_SH = float4(sqrt(4.0 * Math::PI), 0, 0, 0);
 
 	const static uint3 ARRAY_DIM = uint3(256, 256, 128);
@@ -75,9 +79,17 @@ namespace Skylighting
 #endif
 
 #if defined(PSHADER) || defined(SKYLIGHTING_PROBE_REGISTER)
-	sh2 Sample(float3 positionMS, float3 normalWS)
+	sh2 Sample(float3 positionMS, float3 normalWS
+#if defined(SKYLIGHTING_SHADOW_VIS)
+		, out float shadowVisibility
+#endif
+	)
 	{
 		sh2 scaledUnitSH = UNIT_SH / 1e-10;
+
+#if defined(SKYLIGHTING_SHADOW_VIS)
+		shadowVisibility = 1.0;
+#endif
 
 		if (SharedData::InInterior)
 			return scaledUnitSH;
@@ -96,6 +108,10 @@ namespace Skylighting
 
 		sh2 sum = 0;
 		float wsum = 0;
+#if defined(SKYLIGHTING_SHADOW_VIS)
+		float shadowSum = 0;
+		float shadowWsum = 0;
+#endif
 		for (int i = 0; i < 2; i++)
 			for (int j = 0; j < 2; j++)
 				for (int k = 0; k < 2; k++) {
@@ -113,14 +129,27 @@ namespace Skylighting
 					float tangentWeight = dot(normalize(cellCentreMS - positionMSAdjusted), normalWS) * 0.5 + 0.5;
 
 					float3 trilinearWeights = 1 - abs(offset - trilinearPos);
-					float w = trilinearWeights.x * trilinearWeights.y * trilinearWeights.z * tangentWeight;
+					float triW = trilinearWeights.x * trilinearWeights.y * trilinearWeights.z;
+					float w = triW * tangentWeight;
 
 					uint3 cellTexID = (cellID + SharedData::skylightingSettings.ArrayOrigin.xyz) % ARRAY_DIM;
 					sh2 probe = SphericalHarmonics::Scale(SkylightingProbeArray[cellTexID], w);
 
 					sum = SphericalHarmonics::Add(sum, probe);
 					wsum += w;
+
+#if defined(SKYLIGHTING_SHADOW_VIS)
+					// Sun-shadow visibility uses the tangent-free trilinear weight so it
+					// stays a smooth spatial field independent of the receiver normal.
+					shadowSum += ShadowVisibilityProbeArray[cellTexID] * triW;
+					shadowWsum += triW;
+#endif
 				}
+
+#if defined(SKYLIGHTING_SHADOW_VIS)
+		float fadeOut = GetFadeOutFactor(positionMS);
+		shadowVisibility = lerp(1.0, shadowSum / max(shadowWsum, EPSILON_WEIGHT_SUM), fadeOut);
+#endif
 
 		return SphericalHarmonics::Scale(sum, rcp(wsum + EPSILON_WEIGHT_SUM));
 	}

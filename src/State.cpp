@@ -9,6 +9,7 @@
 #include "Features/CSEditor.h"
 #include "Features/CloudShadows.h"
 #include "Features/Effect11.h"
+#include "Features/Skylighting.h"
 #include "Features/Effect11/SettingManager.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/SkySync.h"
@@ -126,6 +127,8 @@ void State::Draw()
 						volumetricShadows.CopyShadowLightData();
 					if (globals::features::exponentialHeightFog.loaded)
 						globals::features::exponentialHeightFog.CaptureDirectionalShadowMap();
+					if (globals::features::skylighting.loaded)
+						globals::features::skylighting.CaptureShadowCascadeSRV();
 				}
 			}
 		}
