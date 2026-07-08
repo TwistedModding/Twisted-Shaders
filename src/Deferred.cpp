@@ -774,9 +774,14 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 void Deferred::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 {
 	auto* const state = globals::state;
-	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
+	// Flag the first-person viewmodel pass (arms, worn gauntlets, weapons). The shader reads
+	// FirstPerson to skip the double-sided normal flip, which otherwise inverts the lighting of
+	// mirrored (negative-scale) viewmodel geometry when the view pitches down.
+	const uint32_t firstPersonFlags = static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld) |
+	                                  static_cast<uint32_t>(State::ExtraShaderDescriptors::FirstPerson);
+	state->permutationData.ExtraShaderDescriptor |= firstPersonFlags;
 	func(a1, a2);
-	state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
+	state->permutationData.ExtraShaderDescriptor &= ~firstPersonFlags;
 }
 
 void Deferred::Hooks::Renderer_ResetState::thunk(void* This)

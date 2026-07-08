@@ -283,7 +283,8 @@ public:
 		IsSun = 1 << 4,
 		SuppressExternalEmittance = 1 << 5,
 		IsEye = 1 << 6,
-		NoSnow = 1 << 7
+		NoSnow = 1 << 7,
+		FirstPerson = 1 << 8
 	};
 
 	enum class ExtraFeatureDescriptors : uint32_t

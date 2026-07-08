@@ -949,8 +949,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3x3 tbn = float3x3(input.TBN0.xyz, input.TBN1.xyz, input.TBN2.xyz);
 
 #		if !defined(TREE_ANIM) && !defined(LOD)
-	// Fix incorrect vertex normals on double-sided meshes
-	if (!frontFace)
+	// Fix incorrect vertex normals on double-sided meshes. Skipped for first-person viewmodel
+	// geometry (player arms AND worn gauntlets/weapons): those meshes are rendered mirrored
+	// (negative scale -> reversed winding), so their visible triangles read as back-faces. At
+	// point-blank range nearFactor is ~1, so this fully flips the visible normal and swaps the
+	// lit/shadowed sides once the view pitches down far enough to expose them. The C++ side
+	// raises the FirstPerson flag on ExtraShaderDescriptor during the first-person render pass,
+	// so this is a RUNTIME check -- it covers both skinned bare arms and rigid gauntlets/weapons
+	// in one place, and (unlike the earlier !defined(SKINNED) guard) keeps the correction for
+	// genuine double-sided skinned garments (capes/robes) and static foliage/props.
+	const bool firstPerson = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::FirstPerson);
+	if (!frontFace && !firstPerson)
 		tbn = lerp(tbn, -tbn, nearFactor);
 #		endif
 
