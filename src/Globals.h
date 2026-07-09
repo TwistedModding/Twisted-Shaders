@@ -34,6 +34,7 @@ struct ExtendedTranslucency;
 struct Upscaling;
 class Profiler;
 struct CSEditor;
+struct CSUtility;
 struct Effect11;
 struct CustomDoF;
 struct ExponentialHeightFog;
@@ -131,6 +132,7 @@ namespace globals
 		extern RemoteControl remoteControl;
 		extern ScreenshotFeature screenshotFeature;
 		extern CSEditor csEditor;
+		extern CSUtility csUtility;
 		extern ExponentialHeightFog exponentialHeightFog;
 		extern TruePBR truePBR;
 		extern Skin skin;

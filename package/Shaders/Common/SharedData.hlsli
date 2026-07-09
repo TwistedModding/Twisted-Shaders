@@ -231,6 +231,18 @@ namespace SharedData
 		float DepthThreshold;
 	};
 
+	struct CSUtilitySettings
+	{
+		float skyBrightness;
+		float directionalLightMult;
+		float pointLightMult;
+		float linearPointLightMult;
+		float spotlightMult;
+		float linearSpotlightMult;
+		float omnidirectionalBulbMult;
+		float linearOmnidirectionalBulbMult;
+	};
+
 	struct LinearLightingSettings
 	{
 		uint enableLinearLighting;
@@ -248,10 +260,8 @@ namespace SharedData
 		float skyGamma;
 		float waterGamma;
 		float vlGamma;
-		float vanillaDiffuseColorMult;
-		float directionalLightMult;
-		float pointLightMult;
 		float ambientMult;
+		float vanillaDiffuseColorMult;
 		float emitColorMult;
 		float glowmapMult;
 		float effectLightingMult;
@@ -260,7 +270,7 @@ namespace SharedData
 		float projectedEffectMult;
 		float deferredEffectMult;
 		float otherEffectMult;
-		uint pad0;
+		float3 pad0;
 	};
 
 	struct ENBSettings
@@ -466,6 +476,7 @@ namespace SharedData
 		IBLSettings iblSettings;
 		ExtendedTranslucencySettings extendedTranslucencySettings;
 		OrderIndependentTransparencySettings orderIndependentTransparencySettings;
+		CSUtilitySettings csUtilitySettings;
 		LinearLightingSettings linearLightingSettings;
 		ENBSettings enbSettings;
 		TerrainBlendingSettings terrainBlendingSettings;

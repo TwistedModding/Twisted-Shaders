@@ -414,7 +414,8 @@ if (SharedData::enbSettings.EnableRain) {
 				float intensityMultiplier = 1 - intensityFactor * intensityFactor;
 #		endif
 
-				float3 lightColor = light.color.xyz * intensityMultiplier;
+				const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
+				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier;
 				propertyColor += lightColor;
 			}
 		}

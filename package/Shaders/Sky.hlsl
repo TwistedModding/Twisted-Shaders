@@ -227,12 +227,14 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #		endif
 
+	float skyBrightnessMultiplier = SharedData::csUtilitySettings.skyBrightness;
+
 #		if defined(DITHER)
 	// Zero-mean analytic dither; ISHDR applies the final 8-bit TPDF dither downstream.
 	float skyDither = (Random::InterleavedGradientNoise(input.Position.xy) - 0.5) * (3.0 / 255.0);
 
 #			ifdef TEX
-	psout.Color.xyz = Color::Sky(input.Color.xyz) * baseColor.xyz + skyScale + skyDither;
+	psout.Color.xyz = (Color::Sky(input.Color.xyz) * baseColor.xyz + skyScale) * skyBrightnessMultiplier + skyDither;
 	psout.Color.w = baseColor.w * input.Color.w;
 #			else
 	float3 skyGradientColor = input.Color.xyz;
@@ -241,7 +243,7 @@ PS_OUTPUT main(PS_INPUT input)
 		float gradientPosition = pow(1.0 - saturate(viewDirection.z), SharedData::enbSettings.ProceduralGradientWeightCurve);
 		skyGradientColor = lerp(input.SkyBlendColor2.xyz, input.SkyBlendColor0.xyz, gradientPosition);
 	}
-	psout.Color.xyz = Color::Sky(skyGradientColor) + skyScale + skyDither;
+	psout.Color.xyz = (Color::Sky(skyGradientColor) + skyScale) * skyBrightnessMultiplier + skyDither;
 	psout.Color.w = input.Color.w;
 #			endif  // TEX
 
@@ -253,7 +255,7 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 
 #		elif defined(HORIZFADE)
-	psout.Color.xyz = float3(1.5, 1.5, 1.5) * (Color::Sky(input.Color.xyz) * baseColor.xyz + skyScale);
+	psout.Color.xyz = float3(1.5, 1.5, 1.5) * ((Color::Sky(input.Color.xyz) * baseColor.xyz + skyScale) * skyBrightnessMultiplier);
 	psout.Color.w = input.TexCoord2.x * (baseColor.w * input.Color.w);
 #		else
 
@@ -263,7 +265,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 
 	psout.Color.w = input.Color.w * baseColor.w;
-	psout.Color.xyz = Color::Sky(input.Color.xyz) * baseColor.xyz + skyScale;
+	psout.Color.xyz = (Color::Sky(input.Color.xyz) * baseColor.xyz + skyScale) * skyBrightnessMultiplier;
 
 #			if defined(CLOUDS)
 	if (SharedData::enbSettings.EnableSky) {

@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include "Features/CSUtility.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effect11.h"
@@ -16,8 +17,8 @@
 #include "Features/LinearLighting.h"
 #include "Features/OrderIndependentTransparency.h"
 #include "Features/Skin.h"
-#include "Features/SnowCover.h"
 #include "Features/Skylighting.h"
+#include "Features/SnowCover.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
@@ -61,6 +62,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::ibl.GetCommonBufferData(),
 		globals::features::extendedTranslucency.GetCommonBufferData(),
 		globals::features::orderIndependentTransparency.GetCommonBufferData(),
+		globals::features::csUtility.GetCommonBufferData(),
 		globals::features::linearLighting.GetCommonBufferData(),
 		globals::features::effect11.GetCommonBufferData(),
 		globals::features::terrainBlending.settings,
