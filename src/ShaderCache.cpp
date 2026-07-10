@@ -174,10 +174,20 @@ namespace SIE
 #endif
 				includes.push_back(pathStr);
 
-				// Read file into owned buffer
-				std::ifstream ifs(pathStr, std::ios::binary | std::ios::ate);
-				if (!ifs)
+				// Read file into owned buffer. Open via the ORIGINAL parent-relative path, not the
+				// canonicalized one: under MO2's usvfs, Data/Shaders is a virtual merge of several
+				// mod folders, and canonicalization can resolve the directory to ONE physical origin
+				// that lacks the include (root D3DCompileFromFile opens stay on the virtual path,
+				// which is why the root file loads while includes were failing with X1507).
+				std::ifstream ifs(includePath, std::ios::binary | std::ios::ate);
+				if (!ifs) {
+					// Fall back to the canonical path (covers the inverse arrangement).
+					ifs.open(pathStr, std::ios::binary | std::ios::ate);
+				}
+				if (!ifs) {
+					logger::error("Include open failed for '{}' (tried '{}' and '{}')", pFileName, includePath.string(), pathStr);
 					return E_FAIL;
+				}
 				std::streamsize size = ifs.tellg();
 				if (size < 0)
 					return E_FAIL;
