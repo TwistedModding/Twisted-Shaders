@@ -31,6 +31,7 @@
 #include "TruePBR.h"
 #include "Utils/FileSystem.h"
 #include "Utils/SphericalHarmonics.h"
+#include "VRAPI/CSpluginapi.h"
 #include "WeatherManager.h"
 #include "WeatherVariableRegistry.h"
 
@@ -242,6 +243,9 @@ bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_
  */
 void State::Reset()
 {
+	// Land staged SKSE API setter writes before features consume settings this frame.
+	CSPluginAPI::ProcessStagedSettings();
+
 	globals::profiler->EndFrame();
 
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
