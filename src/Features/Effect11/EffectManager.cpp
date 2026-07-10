@@ -86,7 +86,6 @@ void EffectManager::Initialize()
 	} else {
 		initialized = true;
 	}
-
 }
 
 void EffectManager::Apply()
@@ -880,7 +879,12 @@ void EffectManager::CopyTexture(ID3D11ShaderResourceView* a_source, ID3D11Render
 void EffectManager::ApplyColorCorrection(ID3D11UnorderedAccessView* textureUAV)
 {
 	if (!textureUAV || !colorCorrectionComputeShader || !colorCorrectionConstantBuffer) {
-		logger::warn("[EFFECT11] Invalid parameters or shaders not initialized for color correction");
+		// This runs per frame while the condition holds (e.g. a tonemap source without a
+		// UAV) — log once instead of flooding the log.
+		static std::atomic<bool> warned{ false };
+		if (!warned.exchange(true))
+			logger::warn("[EFFECT11] Color correction skipped: {} (further occurrences suppressed)",
+				!textureUAV ? "tonemap source render target has no UAV" : "shaders/constant buffer not initialized");
 		return;
 	}
 
