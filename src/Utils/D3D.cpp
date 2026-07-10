@@ -113,8 +113,20 @@ namespace Util
 			std::filesystem::path filePath = pFileName;
 			filePath = L"Data\\Shaders" / filePath;
 
-			std::ifstream file(filePath, std::ios::binary);
+			// Include opens go through MO2's usvfs when running modded; during the mass
+			// recompile after a cache invalidation those opens can transiently fail (fxc
+			// then reports X1507 and the whole compile fails). Retry briefly before
+			// giving up.
+			std::ifstream file;
+			for (int attempt = 0; attempt < 3 && !file.is_open(); ++attempt) {
+				if (attempt)
+					std::this_thread::sleep_for(std::chrono::milliseconds(5 * attempt));
+				file.open(filePath, std::ios::binary);
+			}
 			if (!file.is_open()) {
+				static std::atomic<int> failLogCount{ 0 };
+				if (failLogCount.fetch_add(1, std::memory_order_relaxed) < 8)
+					logger::warn("[CompileShader] Include open failed after retries: {}", filePath.string());
 				*ppData = NULL;
 				*pBytes = 0;
 				return E_FAIL;
@@ -202,15 +214,31 @@ namespace Util
 		if (globals::shaderCache->IsDiskCache())
 			flags |= D3DCOMPILE_SKIP_VALIDATION;
 
-		ID3DBlob* shaderBlob;
-		ID3DBlob* shaderErrors;
+		ID3DBlob* shaderBlob = nullptr;
+		ID3DBlob* shaderErrors = nullptr;
 
 		if (!std::filesystem::exists(FilePath)) {
 			logger::error("Failed to compile shader; {} does not exist", str);
 			return nullptr;
 		}
 		logger::debug("Compiling {} with {}", str, DefinesToString(macros));
-		if (FAILED(D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, &shaderBlob, &shaderErrors))) {
+		HRESULT compileResult = D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, &shaderBlob, &shaderErrors);
+		// X1507 (failed to open source file) is a transient MO2/usvfs open failure, not a
+		// source error — the file exists (checked above) and the includes ship with us.
+		// Retry instead of failing the feature's shader for the whole session.
+		for (int attempt = 1; FAILED(compileResult) && attempt < 3 &&
+							  shaderErrors && std::strstr(static_cast<char*>(shaderErrors->GetBufferPointer()), "X1507");
+			++attempt) {
+			shaderErrors->Release();
+			shaderErrors = nullptr;
+			if (shaderBlob) {
+				shaderBlob->Release();
+				shaderBlob = nullptr;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(10 * attempt));
+			compileResult = D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, &shaderBlob, &shaderErrors);
+		}
+		if (FAILED(compileResult)) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? static_cast<char*>(shaderErrors->GetBufferPointer()) : "Unknown error");
 			return nullptr;
 		}

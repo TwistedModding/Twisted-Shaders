@@ -179,12 +179,19 @@ namespace SIE
 				// mod folders, and canonicalization can resolve the directory to ONE physical origin
 				// that lacks the include (root D3DCompileFromFile opens stay on the virtual path,
 				// which is why the root file loads while includes were failing with X1507).
-				std::ifstream ifs(includePath, std::ios::binary | std::ios::ate);
-				if (!ifs) {
-					// Fall back to the canonical path (covers the inverse arrangement).
-					ifs.open(pathStr, std::ios::binary | std::ios::ate);
+				// usvfs opens can also fail transiently under the parallel recompile storm after a
+				// cache invalidation, so retry briefly before giving up.
+				std::ifstream ifs;
+				for (int attempt = 0; attempt < 3 && !ifs.is_open(); ++attempt) {
+					if (attempt)
+						std::this_thread::sleep_for(std::chrono::milliseconds(5 * attempt));
+					ifs.open(includePath, std::ios::binary | std::ios::ate);
+					if (!ifs.is_open()) {
+						// Fall back to the canonical path (covers the inverse arrangement).
+						ifs.open(pathStr, std::ios::binary | std::ios::ate);
+					}
 				}
-				if (!ifs) {
+				if (!ifs.is_open()) {
 					logger::error("Include open failed for '{}' (tried '{}' and '{}')", pFileName, includePath.string(), pathStr);
 					return E_FAIL;
 				}
@@ -1612,8 +1619,23 @@ namespace SIE
 
 			// Track includes
 			TrackingIncludeHandler includeHandler(std::filesystem::path(path).parent_path());
-			const HRESULT compileResult = D3DCompileFromFile(path.c_str(), defines.data(), &includeHandler, "main",
+			HRESULT compileResult = D3DCompileFromFile(path.c_str(), defines.data(), &includeHandler, "main",
 				GetShaderProfile(shaderClass), flags, 0, &shaderBlob, &errorBlob);
+			// X1507 (failed to open source file) is a transient MO2/usvfs open failure, not a
+			// source error — retry instead of poisoning this permutation for the session.
+			for (int attempt = 1; FAILED(compileResult) && attempt < 3 &&
+								  errorBlob && std::strstr(static_cast<char*>(errorBlob->GetBufferPointer()), "X1507");
+				++attempt) {
+				errorBlob->Release();
+				errorBlob = nullptr;
+				if (shaderBlob) {
+					shaderBlob->Release();
+					shaderBlob = nullptr;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(10 * attempt));
+				compileResult = D3DCompileFromFile(path.c_str(), defines.data(), &includeHandler, "main",
+					GetShaderProfile(shaderClass), flags, 0, &shaderBlob, &errorBlob);
+			}
 			// If the include handler captured any includes, register them so the watcher
 			// can invalidate dependents even if this compilation fails. Do NOT clear
 			// mappings when there are no captured includes to avoid removing prior
@@ -3228,7 +3250,7 @@ namespace SIE
 		// still reads high briefly, which would otherwise underflow uint64_t (logs as ~2^64-1).
 		const uint64_t total = compilationSet.totalTasks.load(std::memory_order_relaxed);
 		const uint64_t done = compilationSet.completedTasks.load(std::memory_order_relaxed) +
-		                     compilationSet.failedTasks.load(std::memory_order_relaxed);
+		                      compilationSet.failedTasks.load(std::memory_order_relaxed);
 		// This task has already finished running, but Complete(task) has not yet updated the counters.
 		// Include the current task in the local progress snapshot so the logged remaining count is accurate.
 		const uint64_t doneIncludingCurrent = (done < total) ? (done + 1) : total;
