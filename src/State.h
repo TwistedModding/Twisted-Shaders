@@ -62,8 +62,8 @@ public:
 	int drawCalls[RE::BSShader::Type::Total + 1];
 
 	// Frame time tracking per shader type (in milliseconds)
-	float frameTimePerType[RE::BSShader::Type::Total + 1];      ///< Per-type frame time in milliseconds.
-	float smoothFrameTimePerType[RE::BSShader::Type::Total + 1]; ///< EMA-smoothed per-type frame time in milliseconds.
+	float frameTimePerType[RE::BSShader::Type::Total + 1];        ///< Per-type frame time in milliseconds.
+	float smoothFrameTimePerType[RE::BSShader::Type::Total + 1];  ///< EMA-smoothed per-type frame time in milliseconds.
 
 	// Timing state for per-type frame time tracking using QueryPerformanceCounter
 	LARGE_INTEGER frameTimingFrequency;
@@ -243,33 +243,33 @@ public:
 	/**
 	 * Bitflags describing extra shader-specific properties.
 	 */
-	
+
 	/**
 	 * Bitflags describing extra feature-specific properties related to terrain displacement and material models.
 	 */
-	
+
 	/**
 	 * Checks whether the main menu or loading menu is cached as open.
 	 * @returns true if either the main menu or loading menu is open, false otherwise.
 	 */
-	
+
 	/**
 	 * Checks whether the main menu or loading menu is open, querying the UI if provided.
 	 * @param ui Pointer to the UI manager; if non-null, performs live menu checks as a fallback.
 	 * @returns true if the main menu or loading menu is open, false otherwise.
 	 */
-	
+
 	/**
 	 * Updates the shared constant buffer data based on world state and rendering pass.
 	 * @param a_inWorld Whether the camera is in world space.
 	 * @param a_prepass Whether this is a prepass rendering phase.
 	 */
-	
+
 	/**
 	 * Updates sky shader permutation based on the current render pass.
 	 * @param a_pass The render pass to inspect.
 	 */
-	
+
 	/**
 	 * Checks whether directional shadows are available for the current scene.
 	 * @returns true if directional shadows are present, false otherwise.
@@ -367,7 +367,7 @@ public:
 		uint InMapMenu;
 		uint HideSky;
 		float MipBias;
-		float WaterSystemHeight;  // TES::GetWaterHeight in camera-relative Z; -NI_INFINITY when no water body found
+		float DefaultWaterHeight;  // Worldspace default water plane, camera-relative Z; -FLT_MAX outside exteriors
 		float3 pad0;
 		float4 AmbientSHR;
 		float4 AmbientSHG;
