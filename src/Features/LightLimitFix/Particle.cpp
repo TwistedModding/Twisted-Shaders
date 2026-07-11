@@ -3,6 +3,7 @@
 
 #include "Features/LightLimitFix.h"
 
+#include "Features/Effect11.h"
 #include "Globals.h"
 #include "Shadercache.h"
 #include "Util.h"
@@ -234,7 +235,7 @@ float LightLimitFix::CalculateLightDistance(float3 a_lightPosition, float a_radi
 
 float LightLimitFix::CalculateLuminance(CachedParticleLight& light, RE::NiPoint3& point)
 {
-	// Mirrors BSLight::CalculateLuminance — keeps NPC detection identical to the GPU lighting math.
+	// Mirrors BSLight::CalculateLuminance â€” keeps NPC detection identical to the GPU lighting math.
 	auto lightDirection = light.position - point;
 	float lightDist = lightDirection.Length();
 	float intensityFactor = std::clamp(lightDist / light.radius, 0.0f, 1.0f);
@@ -383,7 +384,7 @@ LightLimitFix::ParticleLightReference LightLimitFix::GetParticleLightConfigs(RE:
 			const bool materialTintIsNonWhite = hasMaterialEmissiveTint && !IsNearWhiteTint(materialEmissiveTint);
 
 			// Resolve the fallback tint from a single source so a white tint never gets re-tinted
-			// from an adjacent emissive — that double-application produces washed-out particle lights.
+			// from an adjacent emissive â€” that double-application produces washed-out particle lights.
 			if (materialTintIsNonWhite) {
 				reference.baseColor = materialEmissiveTint;
 				reference.applyEffectMaterialTint = false;
@@ -529,7 +530,7 @@ void LightLimitFix::AddCachedParticleLights(eastl::vector<LightData>& lightsData
 
 	float dimmer = 0.0f;
 	// lightFadeEnd <= lightFadeStart guards a zero/negative denominator below
-	// (equal engine globals would otherwise divide by zero → NaN into lighting).
+	// (equal engine globals would otherwise divide by zero â†’ NaN into lighting).
 	if (distance < lightFadeStart || lightFadeEnd == 0.0f || lightFadeEnd <= lightFadeStart)
 		dimmer = 1.0f;
 	else if (distance <= lightFadeEnd)
@@ -595,6 +596,10 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 		if (!particleLight.node)
 			continue;
 
+		float3 baseColor{ particleLight.color.red, particleLight.color.green, particleLight.color.blue };
+		if (auto& enbpp = globals::features::effect11; enbpp.enableEffect)
+			enbpp.OverridePointLightColor(baseColor);
+
 		if (!particleLight.billboard) {
 			auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node);
 			if (particleSystem && particleSystem->GetParticlesRuntimeData().particleData.get()) {
@@ -653,11 +658,7 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 					}
 
 					float alpha = particleLight.color.alpha;
-					float3 color{
-						particleLight.color.red,
-						particleLight.color.green,
-						particleLight.color.blue
-					};
+					float3 color = baseColor;
 					if (particleRuntimeData.color) {
 						alpha *= particleRuntimeData.color[p].alpha;
 						color.x *= particleRuntimeData.color[p].red;
@@ -678,9 +679,7 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 		} else {
 			LightData light{};
 
-			light.color.x = particleLight.color.red;
-			light.color.y = particleLight.color.green;
-			light.color.z = particleLight.color.blue;
+			light.color = baseColor;
 
 			light.color = Saturation(light.color, settings.ParticleLightsSaturation);
 

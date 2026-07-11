@@ -220,8 +220,8 @@ void LightLimitFix::DrawSettings()
 	ImGui::TextWrapped("%s",
 		T("feature.light_limit_fix.particle_lights_intro",
 			"Turns configured particle effects (candles, braziers, torches, magic) into dynamic lights. "
-			"Requires a particle-light config pack shipping Data\\ParticleLights\\*.ini (e.g. Embers HD, "
-			"Lanterns of Skyrim); with no pack installed this section has no effect."));
+			"Standard ENB Light meshes work out of the box; extra config packs shipping "
+			"Data\\ParticleLights\\*.ini (e.g. Embers HD, Lanterns of Skyrim) extend coverage."));
 	ImGui::TextWrapped("%s",
 		T("feature.light_limit_fix.particle_lights_additive_note",
 			"Particle lights are additive emitters and do NOT cast shadow-map shadows, so they never appear "

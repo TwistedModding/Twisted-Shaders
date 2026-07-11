@@ -1209,7 +1209,7 @@
     "feature.light_limit_fix.particle_cluster_threshold_tooltip": "Distance+radius similarity threshold for merging particles into one light.\nHigher = more merging, better performance, blurrier lights.\nLower = less merging, more precise, more expensive.",
     "feature.light_limit_fix.particle_lights_additive_note": "Particle lights are additive emitters and do NOT cast shadow-map shadows, so they never appear in the shadow caster table above. Turn on \"Enable Particle Contact Shadows\" in the Contact Shadows section for short screen-space contact shadows.",
     "feature.light_limit_fix.particle_lights_header": "Particle Lights",
-    "feature.light_limit_fix.particle_lights_intro": "Turns configured particle effects (candles, braziers, torches, magic) into dynamic lights. Requires a particle-light config pack shipping Data\\ParticleLights\\*.ini (e.g. Embers HD, Lanterns of Skyrim); with no pack installed this section has no effect.",
+    "feature.light_limit_fix.particle_lights_intro": "Turns configured particle effects (candles, braziers, torches, magic) into dynamic lights. Standard ENB Light meshes work out of the box; extra config packs shipping Data\\ParticleLights\\*.ini (e.g. Embers HD, Lanterns of Skyrim) extend coverage.",
     "feature.light_limit_fix.particle_performance": "Performance##particles",
     "feature.light_limit_fix.particle_radius": "Particle Radius",
     "feature.light_limit_fix.particle_radius_tooltip": "Radius multiplier for particle-system emitters. Larger = light reaches further.",
