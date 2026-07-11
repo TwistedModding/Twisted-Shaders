@@ -915,10 +915,10 @@ namespace Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// Returns true when LightLimitFix wants to cull this render pass because the geometry was
-	// recognized as a particle light marked with `Cull = true` in its INI config. The SEH guard
-	// fails open so a transient bad render-pass pointer cannot crash a render-thread hook.
-	bool ShouldSkipRenderPassForParticleLights(RE::BSRenderPass* a_pass, uint32_t a_technique)
+	// Returns true when LightLimitFix wants to cull an effect-shader draw because the geometry is a
+	// particle light marked with `Cull = true` in its INI config. The SEH guard fails open so a
+	// transient bad render-pass pointer cannot crash a render-thread hook.
+	bool ShouldSkipRenderPass(RE::BSRenderPass* a_pass, uint32_t a_technique)
 	{
 		__try {
 			return globals::features::lightLimitFix.loaded &&
@@ -934,7 +934,7 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass, a_technique))
+		if (ShouldSkipRenderPass(a_pass, a_technique))
 			return;
 
 		func(a_pass, a_technique, a_alphaTest, a_renderFlags);
@@ -946,7 +946,7 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass, a_technique))
+		if (ShouldSkipRenderPass(a_pass, a_technique))
 			return;
 
 		func(a_pass, a_technique, a_alphaTest, a_renderFlags);
@@ -958,7 +958,7 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass, a_technique))
+		if (ShouldSkipRenderPass(a_pass, a_technique))
 			return;
 
 		func(a_pass, a_technique, a_alphaTest, a_renderFlags);
