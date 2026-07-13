@@ -35,6 +35,8 @@ namespace SharedData
 		float4 AmbientSHG;
 		float4 AmbientSHB;
 		float4 HDRData;
+		float RefractionScale;
+		float3 pad1;
 	};
 
 	struct GrassLightingSettings

@@ -664,6 +664,12 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 		ImGui::Text("%s", T("menu.advanced.frame_annotations_tooltip", "Enable detailed frame annotations for debugging render passes and draw calls."));
 	}
 
+	// Heat-shimmer (ISRefraction.hlsl) strength. Live per-frame value, no recompile needed.
+	ImGui::SliderFloat(T("menu.advanced.refraction_scale", "Refraction Scale"), &globals::state->refractionScale, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T("menu.advanced.refraction_scale_tooltip", "Scales the heat-shimmer/refraction distortion around fire and other heat sources. 1.0 is unmodified vanilla strength; 0 disables it."));
+	}
+
 	// Half-precision (partial precision) shader compile flag
 	bool partialPrecision = globals::state->enablePartialPrecision.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.advanced.half_precision", "Half Precision (Partial Precision)"), &partialPrecision)) {
@@ -682,7 +688,7 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 							  "Toggling this clears the shader cache and triggers a full recompile."));
 	}
 
-	// Avoid flow control compiler flag (transient — not saved to config because the
+	// Avoid flow control compiler flag (transient â€” not saved to config because the
 	// right setting depends on the current scene, not the user).
 	bool avoidFlowControl = globals::state->enableAvoidFlowControl.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.advanced.avoid_flow_control", "Avoid Flow Control"), &avoidFlowControl)) {
