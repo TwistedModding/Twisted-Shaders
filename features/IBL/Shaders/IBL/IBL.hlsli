@@ -114,8 +114,8 @@ namespace ImageBasedLighting
 		return linEnv + linSky;
 	}
 
-	/// Diffuse IBL ambient with skylighting visibility applied. The sky component is
-	/// always dimmed by visibility; the DALC/env component is dimmed only in DALCMode 3.
+	/// Compute diffuse IBL ambient with a skylighting visibility factor applied per DALCMode
+	/// (mode 3 dims both DALC and sky; modes 0-2 dim only the sky contribution).
 	float3 GetDiffuseIBLOccluded(float3 vanillaDALC, float3 rayDir, float visibility)
 	{
 		float3 linEnv, linSky;
@@ -181,6 +181,7 @@ namespace ImageBasedLighting
 		return GetEnvIBLColor(rayDir) + GetSkyIBLColor(rayDir);
 	}
 
+	/// Combined env + sky IBL color with a visibility factor applied to the sky term.
 	float3 GetIBLColorOccluded(float3 rayDir, float visibility)
 	{
 		return GetEnvIBLColor(rayDir) + GetSkyIBLColor(rayDir) * visibility;
