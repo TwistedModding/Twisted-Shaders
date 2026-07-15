@@ -210,8 +210,9 @@ void ExtendedEffect::ApplyWeatherBlending(float blendFactor, uint32_t currentWea
 	if (weatherData.empty())
 		return;
 
-	auto currentIt = weatherData.find(currentWeatherID);
-	auto lastIt = weatherData.find(lastWeatherID);
+	auto& weatherManager = WeatherManager::GetSingleton();
+	auto currentIt = weatherManager.FindWeatherEntry(currentWeatherID) ? weatherData.find(currentWeatherID) : weatherData.end();
+	auto lastIt = weatherManager.FindWeatherEntry(lastWeatherID) ? weatherData.find(lastWeatherID) : weatherData.end();
 
 	if (currentIt == weatherData.end() && lastIt == weatherData.end())
 		return;
