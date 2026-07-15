@@ -8,6 +8,8 @@
 
 #include "FeatureIssues.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
+#include "Features/RemoteControl.h"
+#include "Features/RenderDoc.h"
 #include "Fonts.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -45,6 +47,24 @@ void AdvancedSettingsRenderer::RenderAdvancedSettings(
 		if (MenuFonts::BeginTabItemWithFont(T("menu.advanced.tab_logging", "Logging"), Menu::FontRole::Subheading)) {
 			if (ImGui::BeginChild("##LoggingContent", ImVec2(0, 0), false)) {
 				RenderLoggingSection();
+			}
+			ImGui::EndChild();
+			ImGui::EndTabItem();
+		}
+
+		// Remote Control Tab — devbench bridge status and exposed tools
+		if (MenuFonts::BeginTabItemWithFont(T("menu.advanced.tab_remote_control", "Remote Control"), Menu::FontRole::Subheading)) {
+			if (ImGui::BeginChild("##RemoteControlContent", ImVec2(0, 0), false)) {
+				globals::features::remoteControl.DrawSettings();
+			}
+			ImGui::EndChild();
+			ImGui::EndTabItem();
+		}
+
+		// RenderDoc Tab — frame-capture configuration and capture management
+		if (MenuFonts::BeginTabItemWithFont(T("menu.advanced.tab_renderdoc", "RenderDoc"), Menu::FontRole::Subheading)) {
+			if (ImGui::BeginChild("##RenderDocContent", ImVec2(0, 0), false)) {
+				globals::features::renderDoc.DrawSettings();
 			}
 			ImGui::EndChild();
 			ImGui::EndTabItem();
