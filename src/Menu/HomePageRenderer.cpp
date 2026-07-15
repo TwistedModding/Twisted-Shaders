@@ -70,7 +70,7 @@ void HomePageRenderer::RenderWelcomeSection()
 	auto versionStr = Util::GetFormattedVersion(Plugin::VERSION);
 	auto expectedTag = std::format("v{}", versionStr);
 	auto* i18n = I18n::GetSingleton();
-	std::string titleWithVersion = Plugin::BUILD_DESCRIBE == expectedTag ? i18n->Format("menu.home.welcome", { { "version", versionStr } }, "Welcome to Community Shaders {version}") : i18n->Format("menu.home.welcome_dev", { { "version", versionStr }, { "build", std::string(Plugin::BUILD_DESCRIBE) } }, "Welcome to Community Shaders {version} [{build}]");
+	std::string titleWithVersion = Plugin::BUILD_DESCRIBE == expectedTag ? i18n->Format("menu.home.welcome", { { "version", versionStr } }, "Welcome to Twisted Shaders {version}") : i18n->Format("menu.home.welcome_dev", { { "version", versionStr }, { "build", std::string(Plugin::BUILD_DESCRIBE) } }, "Welcome to Twisted Shaders {version} [{build}]");
 	ImVec2 titleSize = ImGui::CalcTextSize(titleWithVersion.c_str());
 	ImGui::SetCursorPosX((windowSize.x - titleSize.x) * 0.5f);
 	ImGui::Text("%s", titleWithVersion.c_str());
@@ -87,7 +87,7 @@ void HomePageRenderer::RenderWelcomeSection()
 
 	// Intro text - centered
 	const char* introText = T("menu.home.intro",
-		"Community Shaders provides advanced graphics enhancements for Skyrim.\n"
+		"Twisted Shaders provides advanced graphics enhancements for Skyrim.\n"
 		"This comprehensive collection of features brings modern rendering techniques\n"
 		"to enhance your visual experience.");
 	ImVec2 introSize = ImGui::CalcTextSize(introText);
@@ -194,9 +194,9 @@ void HomePageRenderer::RenderFAQSection()
 	ImGui::Separator();
 
 	// FAQ items with collapsible headers
-	if (ImGui::CollapsingHeader(T("menu.faq.q1", "What is Community Shaders?"))) {
+	if (ImGui::CollapsingHeader(T("menu.faq.q1", "What is Twisted Shaders?"))) {
 		ImGui::TextWrapped("%s", T("menu.faq.a1",
-									 "Community Shaders is a comprehensive graphics enhancement framework for Skyrim that "
+									 "Twisted Shaders is a comprehensive graphics enhancement framework for Skyrim that "
 									 "provides advanced lighting, materials, and visual effects. It's designed to be modular, "
 									 "allowing you to enable only the features you want while maintaining good performance."));
 	}
@@ -229,20 +229,20 @@ void HomePageRenderer::RenderFAQSection()
 									 "tab also includes upscaling options that can improve performance."));
 	}
 
-	if (ImGui::CollapsingHeader(T("menu.faq.q6", "Is Community Shaders compatible with ENB?"))) {
+	if (ImGui::CollapsingHeader(T("menu.faq.q6", "Is Twisted Shaders compatible with ENB?"))) {
 		ImGui::TextWrapped("%s", T("menu.faq.a6",
-									 "No, Community Shaders is not compatible with ENB. Community Shaders will automatically "
+									 "No, Twisted Shaders is not compatible with ENB. Twisted Shaders will automatically "
 									 "disable itself if ENB is detected."));
 	}
 
 	if (ImGui::CollapsingHeader(T("menu.faq.q7", "The menu hotkey isn't working!"))) {
 		ImGui::TextWrapped("%s", T("menu.faq.a7",
-									 "By default, Community Shaders uses the END key to open this menu. If your keyboard "
+									 "By default, Twisted Shaders uses the END key to open this menu. If your keyboard "
 									 "doesn't have an END key or it's not working, you can change it in the General > Keybindings tab. "
 									 "You can also edit the hotkey in the JSON configuration files."));
 	}
 
-	if (ImGui::CollapsingHeader(T("menu.faq.q8", "I would like to help develop Community Shaders."))) {
+	if (ImGui::CollapsingHeader(T("menu.faq.q8", "I would like to help develop Twisted Shaders."))) {
 		ImGui::TextWrapped("%s", T("menu.faq.a8",
 									 "We're always looking for talented developers to join the team! Check out our GitHub wiki "
 									 "for contribution guidelines and join our Discord server to connect with the development team. "
@@ -250,9 +250,9 @@ void HomePageRenderer::RenderFAQSection()
 									 "always something to contribute."));
 	}
 
-	if (ImGui::CollapsingHeader(T("menu.faq.q9", "Is Community Shaders open source?"))) {
+	if (ImGui::CollapsingHeader(T("menu.faq.q9", "Is Twisted Shaders open source?"))) {
 		ImGui::TextWrapped("%s", T("menu.faq.a9",
-									 "Yes! Community Shaders is completely open source and available on GitHub. You can view "
+									 "Yes! Twisted Shaders is completely open source and available on GitHub. You can view "
 									 "the source code, report issues, suggest features, and contribute to the project. "
 									 "The project is licensed under GPL, ensuring it remains free and open for everyone."
 									 " Branding materials and assets (icons, nexus branding, typography, etc) are not covered by the GPL Licence."
@@ -557,7 +557,7 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 
 	// Version text - two lines, both centered (reduced spacing between lines)
 	const char* versionLine1 = T("menu.setup.new_install_line1", "This appears to be a new install, update, or");
-	const char* versionLine2 = T("menu.setup.new_install_line2", "reinstallation of Community Shaders.");
+	const char* versionLine2 = T("menu.setup.new_install_line2", "reinstallation of Twisted Shaders.");
 
 	centerText(versionLine1);
 	ImGui::Text("%s", versionLine1);

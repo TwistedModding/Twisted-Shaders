@@ -1,23 +1,30 @@
-[![Latest Release](https://img.shields.io/github/v/release/doodlum/skyrim-community-shaders)](https://github.com/doodlum/skyrim-community-shaders/releases)
-[![License](https://img.shields.io/github/license/doodlum/skyrim-community-shaders)](./LICENSE)
-[![Last Commit](https://img.shields.io/github/last-commit/doodlum/skyrim-community-shaders)](https://github.com/doodlum/skyrim-community-shaders/commits)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/doodlum/skyrim-community-shaders/release-build.yaml?branch=dev)](https://github.com/doodlum/skyrim-community-shaders/actions)
-[![Discord](https://img.shields.io/discord/1080142797870485606?label=discord&logo=discord&color=5865F2)](https://discord.com/invite/nkrQybAsyy)
-[![Open Issues](https://img.shields.io/github/issues/doodlum/skyrim-community-shaders)](https://github.com/doodlum/skyrim-community-shaders/issues)
-[![Contributors](https://img.shields.io/github/contributors/doodlum/skyrim-community-shaders)](https://github.com/doodlum/skyrim-community-shaders/graphs/contributors)
-[![Stars](https://img.shields.io/github/stars/doodlum/skyrim-community-shaders?style=social)](https://github.com/doodlum/skyrim-community-shaders/stargazers)
+[![Latest Release](https://img.shields.io/github/v/release/TwistedModding/Twisted-Shaders)](https://github.com/TwistedModding/Twisted-Shaders/releases)
+[![License](https://img.shields.io/github/license/TwistedModding/Twisted-Shaders)](./LICENSE)
+[![Last Commit](https://img.shields.io/github/last-commit/TwistedModding/Twisted-Shaders)](https://github.com/TwistedModding/Twisted-Shaders/commits)
+[![Open Issues](https://img.shields.io/github/issues/TwistedModding/Twisted-Shaders)](https://github.com/TwistedModding/Twisted-Shaders/issues)
+[![Contributors](https://img.shields.io/github/contributors/TwistedModding/Twisted-Shaders)](https://github.com/TwistedModding/Twisted-Shaders/graphs/contributors)
+[![Stars](https://img.shields.io/github/stars/TwistedModding/Twisted-Shaders?style=social)](https://github.com/TwistedModding/Twisted-Shaders/stargazers)
 
-[![Pre-commit CI](https://results.pre-commit.ci/badge/github/doodlum/skyrim-community-shaders/dev.svg)](https://results.pre-commit.ci/latest/github/doodlum/skyrim-community-shaders/dev)
-![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/doodlum/skyrim-community-shaders?utm_source=oss&utm_medium=github&utm_campaign=doodlum%2Fskyrim-community-shaders&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)
+# Twisted Shaders
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/doodlum/skyrim-community-shaders)
+SKSE core plugin for advanced graphics modifications for Skyrim — a fork of Community Shaders.
 
-# Skyrim Community Shaders
+[Upstream Community Shaders on Nexus](https://www.nexusmods.com/skyrimspecialedition/mods/86492) · [Upstream source](https://github.com/community-shaders/skyrim-community-shaders) · [Upstream user wiki](https://modding.wiki/en/skyrim/developers/community-shaders)
 
-SKSE core plugin for community-driven advanced graphics modifications.
+## About this fork
 
-[Nexus](https://www.nexusmods.com/skyrimspecialedition/mods/86492)
-[User Wiki](https://modding.wiki/en/skyrim/developers/community-shaders)
+**Twisted Shaders is a fork of [Community Shaders](https://github.com/community-shaders/skyrim-community-shaders).** The architecture, shader pipeline, feature framework, and the vast majority of the code in this repository originated upstream and is the work of the upstream Community Shaders authors and contributors, with additional features ported from [Open Shaders](https://github.com/alandtse/open-shaders) and [InTheBottle's fork](https://github.com/InTheBottle/skyrim-community-shaders). Copyrights and authorship are preserved unchanged. See the upstream [contributors page](https://github.com/community-shaders/skyrim-community-shaders/graphs/contributors) for the team behind the project.
+
+**Naming convention used throughout this repo and the in-game UI:**
+
+| Term              | Refers to                                                              |
+| ----------------- | ---------------------------------------------------------------------- |
+| Community Shaders | The upstream project (`community-shaders/skyrim-community-shaders`)    |
+| Twisted Shaders   | This fork (`TwistedModding/Twisted-Shaders`)                            |
+
+For compatibility with mods, tools, and existing user setups, the plugin DLL, the
+`Data/SKSE/Plugins/CommunityShaders/` settings folder, and the `CommunityShaders.log`
+file names are intentionally unchanged.
 
 ## Requirements
 
@@ -58,13 +65,13 @@ Install them manually only if you want them in everywhere.
 To clone the repository with all submodules, run the following command in your terminal:
 
 ```bash
-git clone https://github.com/doodlum/skyrim-community-shaders.git --recursive
-cd skyrim-community-shaders
+git clone https://github.com/TwistedModding/Twisted-Shaders.git --recursive
+cd Twisted-Shaders
 ```
 
 ### Visual Studio build
 
-To build the project, just open `./skyrim-community-shaders` with Visual Studio's "Open Folder" feature. (Ensure you have `CMake Tools for Windows` selected when installing VS)
+To build the project, just open `./Twisted-Shaders` with Visual Studio's "Open Folder" feature. (Ensure you have `CMake Tools for Windows` selected when installing VS)
 
 Follow the prompts to `Configure` and `Build` the project.
 It should generate the AIO package in the `./build/ALL/aio` folder by default.
@@ -216,4 +223,4 @@ See LICENSE within each directory; if none, it's [Default](#default)
 
 ### Icons
 
--   [Community Shaders Logo](package/Interface/CommunityShaders/Icons/Community%20Shaders%20Logo/) is not covered by the GPL-3.0 license. It is provided solely for personal use (e.g., building from source) and may only be used in unmodified form. There is no license for any other purpose or to distribute the logo. No trademark license is granted for the logo. Any use not expressly permitted is prohibited without the express written consent of the Community Shaders team.
+-   The upstream Community Shaders logo is not covered by the GPL-3.0 license and is not distributed with this fork.

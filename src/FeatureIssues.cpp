@@ -49,7 +49,7 @@ namespace FeatureIssues
 										  .displayName = "Complex Parallax Materials",
 										  .rejectionReason = "Integrated into ExtendedMaterials feature",
 										  .replacementFeature = "ExtendedMaterials",
-										  .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
+										  .userMessage = "This functionality is now built into Twisted Shaders. Remove the old feature as it's no longer needed.",
 										  .removedInVersion = { 1, 0, 0 },
 										  .modifiedShaderDirectory = false,
 										  .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
@@ -57,7 +57,7 @@ namespace FeatureIssues
 								 .displayName = "Tree LOD Lighting",
 								 .rejectionReason = "Functionality integrated into base CS lighting system",
 								 .replacementFeature = "",
-								 .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
+								 .userMessage = "This functionality is now built into Twisted Shaders. Remove the old feature as it's no longer needed.",
 								 .removedInVersion = { 1, 0, 0 },
 								 .modifiedShaderDirectory = true,
 								 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
@@ -89,7 +89,7 @@ namespace FeatureIssues
 									 .displayName = "Distant Tree Lighting",
 									 .rejectionReason = "Replaced by TreeLODLighting, which was later integrated into CS core",
 									 .replacementFeature = "",
-									 .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
+									 .userMessage = "This functionality is now built into Twisted Shaders. Remove the old feature as it's no longer needed.",
 									 .removedInVersion = { 0, 8, 0 },
 									 .modifiedShaderDirectory = true,
 									 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
@@ -387,7 +387,7 @@ namespace FeatureIssues
 		if (auto section = Util::SectionWrapper(T("menu.issues.unknown_features_header", "Unknown Features"),
 				T("menu.issues.unknown_features_desc",
 					"The following features are not recognized and we tried to disable automatically. "
-					"They may be from development branches or newer CS versions. Since we cannot determine what files they may have modified, "
+					"They may be from development branches or newer Twisted Shaders versions. Since we cannot determine what files they may have modified, "
 					"they should be removed as a precaution to prevent potential shader compilation failures."),
 				theme.StatusPalette.Error, !unknownIssues.empty())) {
 			for (const auto* issue : unknownIssues) {
@@ -398,7 +398,7 @@ namespace FeatureIssues
 		if (auto section = Util::SectionWrapper(T("menu.issues.obsolete_features_header", "Obsolete Features"),
 				T("menu.issues.obsolete_features_desc",
 					"The following features are obsolete and disabled automatically. "
-					"These features have been removed or replaced in this CS version but do not modify core shaders."),
+					"These features have been removed or replaced in this Twisted Shaders version but do not modify core shaders."),
 				theme.StatusPalette.Warning, !obsoleteIssues.empty())) {
 			for (const auto* issue : obsoleteIssues) {
 				DrawFeatureIssue(*issue, theme.StatusPalette.Warning);
@@ -617,7 +617,7 @@ namespace FeatureIssues
 			ImGui::Text("%s", T("menu.issues.core_feature_installed", "Core feature already installed"));
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::TextWrapped("%s", T("menu.issues.core_feature_installed_tooltip",
-											 "This feature is already included as part of the core Community Shaders installation. Uninstall this feature with your mod manager."));
+											 "This feature is already included as part of the core Twisted Shaders installation. Uninstall this feature with your mod manager."));
 			}
 		} else if (issue.IsVersionMismatch()) {
 			ImGui::SameLine();
@@ -736,7 +736,7 @@ namespace FeatureIssues
 					ImGui::TextColored(theme.StatusPalette.Warning, "%s", T("menu.issues.compilation_persist_warning", "If compilation issues persist after deletion:"));
 					ImGui::BulletText("%s", T("menu.issues.uninstall_via_mod_manager", "Completely uninstall the feature via your mod manager"));
 					ImGui::BulletText("%s", T("menu.issues.check_modified_files", "Check for modified files in Data/Shaders/ (not in feature subfolders)"));
-					ImGui::BulletText("%s", T("menu.issues.reinstall_cs", "Consider reinstalling Community Shaders if issues persist"));
+					ImGui::BulletText("%s", T("menu.issues.reinstall_cs", "Consider reinstalling Twisted Shaders if issues persist"));
 					ImGui::Spacing();
 					ImGui::Separator();
 					ImGui::Spacing();
@@ -868,7 +868,7 @@ namespace FeatureIssues
 						// Unknown orphaned feature
 						FeatureFileInfo fileInfo = GetFeatureFileInfo(featureName);
 						AddFeatureIssue(featureName, "unknown",
-							std::format("{} is not recognized by this CS version", featureName),
+							std::format("{} is not recognized by this Twisted Shaders version", featureName),
 							FeatureIssueInfo::IssueType::UNKNOWN, fileInfo);
 
 						logger::warn("Found orphaned unknown feature INI: {}", featureName);
@@ -1540,7 +1540,7 @@ namespace FeatureIssues
 						if (hasActiveTests) {  // Warning section using theme colors
 							ImGui::PushStyleColor(ImGuiCol_Text, themeSettings.StatusPalette.RestartNeeded);
 							ImGui::TextWrapped("%s", T("menu.issues.test.active_inis_warning",
-														 "Test INI files are currently active. Restart CS to see feature issues."));
+														 "Test INI files are currently active. Restart Twisted Shaders to see feature issues."));
 							ImGui::PopStyleColor();  // Show detailed test state information
 							ImGui::Spacing();
 							ImGui::PushStyleColor(ImGuiCol_Text, themeSettings.StatusPalette.RestartNeeded);
@@ -1569,7 +1569,7 @@ namespace FeatureIssues
 												  "- Obsolete features (ComplexParallaxMaterials, TerrainBlending, etc.)\n"
 												  "- Unknown features (fake non-existent features)\n"
 												  "- Version mismatch (modifies existing feature version)\n"
-												  "Restart CS after creating to see the issues in action."));
+												  "Restart Twisted Shaders after creating to see the issues in action."));
 						}
 
 						// Restore button
@@ -1594,7 +1594,7 @@ namespace FeatureIssues
 							ImGui::Text("%s", T("menu.issues.test.restore_tooltip",
 												  "Removes all test INI files and restores any modified INI files to their original state.\n"
 												  "This undoes all changes made by 'Create Test Inis'.\n"
-												  "Restart CS after restoring to see normal operation."));
+												  "Restart Twisted Shaders after restoring to see normal operation."));
 						}
 					}
 				}

@@ -1,6 +1,6 @@
 /**
  * @file PerformanceOverlay.cpp
- * @brief Real-time performance monitoring system for Skyrim Community Shaders
+ * @brief Real-time performance monitoring system for Skyrim Twisted Shaders
  *
  * This module provides comprehensive performance monitoring capabilities including:
  * - Real-time FPS and frame time tracking with configurable update intervals
@@ -159,7 +159,7 @@ void PerformanceOverlay::DrawSettings()
 		ImGui::Checkbox(T(TKEY("show_fps"), "Show FPS Counter"), &this->settings.ShowFPS);
 		ImGui::Checkbox(T(TKEY("show_draw_calls"), "Show Draw Calls"), &this->settings.ShowDrawCalls);
 		ImGui::Checkbox(T(TKEY("show_vram"), "Show VRAM Usage"), &this->settings.ShowVRAM);
-		ImGui::Checkbox(T(TKEY("show_cs_passes"), "Show CS Render Passes"), &this->settings.ShowCSPasses);
+		ImGui::Checkbox(T(TKEY("show_cs_passes"), "Show TS Render Passes"), &this->settings.ShowCSPasses);
 
 		bool isFrameGenerationActive = globals::features::upscaling.IsFrameGenerationActive();
 		if (this->settings.ShowFPS && isFrameGenerationActive) {
@@ -1588,9 +1588,9 @@ std::pair<std::vector<DrawCallRow>, std::vector<DrawCallRow>> PerformanceOverlay
 		totalTestCostPerCall = itTotal->second.costPerCall;
 	}
 	DrawCallRow csPassesRow = {
-		"CS Passes:", magic_enum::enum_integer(SpecialShaderType::CSPasses), kDrawCallsNotApplicable, csPassesTime, csPercent,
+		"TS Passes:", magic_enum::enum_integer(SpecialShaderType::CSPasses), kDrawCallsNotApplicable, csPassesTime, csPercent,
 		0.0f,
-		std::string("GPU time spent in Community Shaders compute passes (profiled)."),
+		std::string("GPU time spent in Twisted Shaders compute passes (profiled)."),
 		true, std::nullopt, std::nullopt
 	};
 	DrawCallRow otherRow = {

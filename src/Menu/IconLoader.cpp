@@ -93,7 +93,11 @@ namespace Util::IconLoader
 		const bool useMonochrome = menu->GetSettings().Theme.UseMonochromeIcons;
 		const bool useMonochromeLogo = menu->GetSettings().Theme.UseMonochromeLogo;
 		const char* iconFolder = useMonochrome ? "Action Icons\\Monochrome" : "Action Icons";
-		const char* logoPath = useMonochromeLogo ? "Community Shaders Logo\\Monochrome\\cs-logo.png" : "Community Shaders Logo\\cs-logo.png";
+		// The Twisted Shaders logo is an optional drop-in: place ts-logo.png under
+		// Interface/CommunityShaders/Icons/Twisted Shaders Logo/ (and /Monochrome/) to
+		// show it in the menu header; missing files simply skip the logo. The upstream
+		// CS logo is not GPL-licensed and is not shipped with this fork.
+		const char* logoPath = useMonochromeLogo ? "Twisted Shaders Logo\\Monochrome\\ts-logo.png" : "Twisted Shaders Logo\\ts-logo.png";
 
 		return {
 			{ std::string(iconFolder) + "\\save-settings.png", &menu->uiIcons.saveSettings.texture, &menu->uiIcons.saveSettings.size },
