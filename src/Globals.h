@@ -28,6 +28,7 @@ struct UnifiedWater;
 struct VanillaFresnel;
 struct VolumetricLighting;
 struct WaterEffects;
+struct WeatherPicker;
 struct PerformanceOverlay;
 struct WetnessEffects;
 struct ExtendedTranslucency;
@@ -121,6 +122,7 @@ namespace globals
 		extern VanillaFresnel vanillaFresnel;
 		extern VolumetricLighting volumetricLighting;
 		extern WaterEffects waterEffects;
+		extern WeatherPicker weatherPicker;
 		extern PerformanceOverlay performanceOverlay;
 		extern WetnessEffects wetnessEffects;
 		extern ExtendedTranslucency extendedTranslucency;

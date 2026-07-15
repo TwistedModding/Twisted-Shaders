@@ -23,6 +23,7 @@
 #include "Features/OrderIndependentTransparency.h"
 #include "Features/Upscaling.h"
 #include "Features/VolumetricShadows.h"
+#include "Features/WeatherPicker.h"
 #include "Menu.h"
 #include "SceneSettingsManager.h"
 #include "SettingsOverrideManager.h"
@@ -62,6 +63,7 @@ void State::Draw()
 	auto& terrainHelper = globals::features::terrainHelper;
 	auto& cloudShadows = globals::features::cloudShadows;
 	auto& csEditor = globals::features::csEditor;
+	auto& weatherPicker = globals::features::weatherPicker;
 	auto& skin = globals::features::skin;
 	auto& oit = globals::features::orderIndependentTransparency;
 	auto& truePBR = globals::features::truePBR;
@@ -72,7 +74,7 @@ void State::Draw()
 		// Process deferred cell transitions (interior detection)
 		sceneSettingsManager->Update();
 
-		if (csEditor.loaded) {
+		if (csEditor.loaded || weatherPicker.loaded) {
 			ZoneScopedN("WeatherManager::UpdateFeatures");
 			weatherManager->UpdateFeatures();
 		}
