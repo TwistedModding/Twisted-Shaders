@@ -16,7 +16,6 @@
 // Use this threshold to test for "no water body present": waterHeight > WATER_HEIGHT_NO_TILE_SENTINEL.
 #define WATER_HEIGHT_NO_TILE -2147483648.0f
 #define WATER_HEIGHT_NO_TILE_SENTINEL -1e9f
-#define WATER_HEIGHT_UNMAPPED -1e30f
 
 namespace Math
 {

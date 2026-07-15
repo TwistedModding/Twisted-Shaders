@@ -18,7 +18,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableExpensiveFoliage,
 	AffectHavok,
 	SnowHeightOffset,
-	EnableWaterHeightMap,
 	EnableFireMelt,
 	FireRadiusScale,
 	FireInnerScale,
@@ -35,12 +34,6 @@ void SnowCover::DrawSettings()
 	ImGui::Checkbox("Enable Nicer Foliage", (bool*)&settings.EnableExpensiveFoliage);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Uses one more texture sample to put snow on edges of tree lods and grass.");
-	}
-	ImGui::Checkbox("Water Height Map", (bool*)&settings.EnableWaterHeightMap);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text(
-			"Keeps snow off riverbeds, creek beds and pond bottoms.\n"
-			"The game reports only one water height per cell, which misses placed water like rivers and streams.");
 	}
 	ImGui::Checkbox("Melt Snow Near Fire", (bool*)&settings.EnableFireMelt);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -359,101 +352,6 @@ void SnowCover::CheckFireSource(RE::BSRenderPass* a_pass, uint32_t a_descriptor)
 	}
 }
 
-// SharedData::WaterData holds one height per cell and so cannot see placed water refs (rivers, creeks).
-void SnowCover::UpdateWaterHeightMap()
-{
-	if (!waterHeightMap || !settings.EnableWaterHeightMap || !wsettings.EnableSnowCover || Util::IsInterior()) {
-		waterMapValid = false;
-		return;
-	}
-
-	auto waterSystem = RE::TESWaterSystem::GetSingleton();
-	const uint32_t objectCount = waterSystem ? waterSystem->waterObjects.size() : 0;
-
-	const auto eye = Util::GetEyePosition();
-	int32_t cellX = 0;
-	int32_t cellY = 0;
-	Util::WorldToCell(eye, cellX, cellY);
-
-	const bool stale = !waterMapValid || cellX != waterMapCellX || cellY != waterMapCellY || objectCount != waterMapObjectCount;
-	if (!stale && ++waterMapAge < WATER_MAP_REFRESH_TICKS)
-		return;
-	waterMapAge = 0;
-
-	// Snapped to the cell grid, not the camera, so the map does not shimmer as the player walks.
-	const float originX = static_cast<float>(cellX - 2) * 4096.0f;
-	const float originY = static_cast<float>(cellY - 2) * 4096.0f;
-	constexpr float texelSize = WATER_MAP_EXTENT / static_cast<float>(WATER_MAP_RES);
-
-	std::fill(waterHeightCPU.begin(), waterHeightCPU.end(), WATER_MAP_UNMAPPED);
-
-	if (waterSystem) {
-		for (const auto& waterObject : waterSystem->waterObjects) {
-			if (!waterObject)
-				continue;
-			const auto& plane = waterObject->plane;
-			const bool planeUsable = std::abs(plane.normal.z) > WATER_MAP_FLAT_NORMAL_Z;
-
-			for (const auto& bound : waterObject->multiBounds) {
-				if (!bound)
-					continue;
-
-				const auto center = bound->center;
-				const auto size = bound->size;  // half extents
-				const float minX = center.x - size.x, maxX = center.x + size.x;
-				const float minY = center.y - size.y, maxY = center.y + size.y;
-				const float minZ = center.z - size.z, maxZ = center.z + size.z;
-
-				if (maxX < originX || minX > originX + WATER_MAP_EXTENT || maxY < originY || minY > originY + WATER_MAP_EXTENT)
-					continue;
-
-				const int32_t x0 = std::clamp(static_cast<int32_t>(std::floor((minX - originX) / texelSize)), 0, static_cast<int32_t>(WATER_MAP_RES) - 1);
-				const int32_t x1 = std::clamp(static_cast<int32_t>(std::floor((maxX - originX) / texelSize)), 0, static_cast<int32_t>(WATER_MAP_RES) - 1);
-				const int32_t y0 = std::clamp(static_cast<int32_t>(std::floor((minY - originY) / texelSize)), 0, static_cast<int32_t>(WATER_MAP_RES) - 1);
-				const int32_t y1 = std::clamp(static_cast<int32_t>(std::floor((maxY - originY) / texelSize)), 0, static_cast<int32_t>(WATER_MAP_RES) - 1);
-
-				for (int32_t y = y0; y <= y1; ++y) {
-					const float worldY = originY + (static_cast<float>(y) + 0.5f) * texelSize;
-					if (worldY < minY || worldY > maxY)
-						continue;
-					for (int32_t x = x0; x <= x1; ++x) {
-						const float worldX = originX + (static_cast<float>(x) + 0.5f) * texelSize;
-						if (worldX < minX || worldX > maxX)
-							continue;
-
-						// The clamp keeps a degenerate plane from escaping its own bound.
-						float height = center.z;
-						if (planeUsable) {
-							const float solved = (plane.constant - plane.normal.x * worldX - plane.normal.y * worldY) / plane.normal.z;
-							if (std::isfinite(solved))
-								height = std::clamp(solved, minZ, maxZ);
-						}
-
-						float& texel = waterHeightCPU[static_cast<size_t>(y) * WATER_MAP_RES + static_cast<size_t>(x)];
-						texel = std::max(texel, height);
-					}
-				}
-			}
-		}
-	}
-
-	D3D11_MAPPED_SUBRESOURCE mapped{};
-	auto context = globals::d3d::context;
-	if (FAILED(context->Map(waterHeightMap->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-		waterMapValid = false;
-		return;
-	}
-	auto* dst = static_cast<uint8_t*>(mapped.pData);
-	for (uint32_t row = 0; row < WATER_MAP_RES; ++row)
-		memcpy(dst + static_cast<size_t>(row) * mapped.RowPitch, &waterHeightCPU[static_cast<size_t>(row) * WATER_MAP_RES], WATER_MAP_RES * sizeof(float));
-	context->Unmap(waterHeightMap->resource.get(), 0);
-
-	waterMapCellX = cellX;
-	waterMapCellY = cellY;
-	waterMapObjectCount = objectCount;
-	waterMapValid = true;
-}
-
 SnowCover::PerFrame SnowCover::GetCommonBufferData()
 {
 	Reload();
@@ -504,13 +402,6 @@ SnowCover::PerFrame SnowCover::GetCommonBufferData()
 	perFrame.TimeSnowing = timeSnowing;
 	perFrame.SeasonalAltitude = GetSeasonalAltitude();
 
-	UpdateWaterHeightMap();
-	perFrame.WaterMapOrigin = waterMapValid ?
-	                              float2(static_cast<float>(waterMapCellX - 2) * 4096.0f, static_cast<float>(waterMapCellY - 2) * 4096.0f) :
-	                              float2(0.0f, 0.0f);
-	perFrame.WaterMapInvExtent = 1.0f / WATER_MAP_EXTENT;
-	perFrame.WaterMapEnabled = waterMapValid ? 1.0f : 0.0f;
-
 	perFrame.FireCount = 0;
 	if (settings.EnableFireMelt && globals::game::shadowState) {
 		std::lock_guard lock{ fireSourcesMutex };
@@ -543,27 +434,6 @@ void SnowCover::SetupResources()
 	Reload();
 	if (auto calendar = RE::Calendar::GetSingleton())
 		lastHour = calendar->GetHour();
-
-	waterHeightCPU.assign(static_cast<size_t>(WATER_MAP_RES) * WATER_MAP_RES, WATER_MAP_UNMAPPED);
-
-	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = WATER_MAP_RES;
-	desc.Height = WATER_MAP_RES;
-	desc.MipLevels = 1;
-	desc.ArraySize = 1;
-	desc.Format = DXGI_FORMAT_R32_FLOAT;
-	desc.SampleDesc.Count = 1;
-	desc.Usage = D3D11_USAGE_DYNAMIC;
-	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-	desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-
-	waterHeightMap = std::make_unique<Texture2D>(desc, "SnowCover::WaterHeightMap");
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = desc.Format;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-	srvDesc.Texture2D.MipLevels = 1;
-	waterHeightMap->CreateSRV(srvDesc);
 }
 
 const char* GetWorldspace()
@@ -793,9 +663,6 @@ void SnowCover::Prepass()
 		for (size_t i = 0; i < views.size(); ++i)
 			srvs[i] = views[i].get();
 		globals::d3d::context->PSSetShaderResources(FIRST_SRV_SLOT, (uint)views.size(), srvs);
-
-		ID3D11ShaderResourceView* waterMapSrv = waterHeightMap ? waterHeightMap->srv.get() : nullptr;
-		globals::d3d::context->PSSetShaderResources(WATER_MAP_SRV_SLOT, 1, &waterMapSrv);
 	}
 }
 
