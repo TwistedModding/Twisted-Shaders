@@ -71,6 +71,19 @@ cbuffer CustomDoFCB : register(b1)
 	float FocusSkyReject;  // normalised depth above which samples are treated as sky (excluded)
 
 	float4 CameraData;  // {far, near, far-near, far*near}
+
+	// Target focus published by the TargetFocusNG broker plugin (TDM lock-on target,
+	// dialogue speaker, or an external mod via its API). Distance is world (game)
+	// units from the camera; blend is the smoothed 0..1 activation (0 = inactive).
+	float TargetFocusDistance;
+	float TargetFocusBlend;
+	float2 TargetFocusPad;
+
+	// Up to 4 ADDITIONAL focal planes beyond the primary (split-diopter): world-unit
+	// camera distances with per-plane 0..1 blends (0 = slot unused). Consumed by the
+	// CoC pass via MultiTargetCoC().
+	float4 ExtraFocusDistance;
+	float4 ExtraFocusBlend;
 }
 
 SamplerState PointClampSampler : register(s0);
@@ -87,6 +100,18 @@ float LinearizeDepth(float rawDepth)
 	{
 		float R = max(DepthLinearizeRatio, 1.0001);
 		return rawDepth * rcp(R - (R - 1.0) * rawDepth);
+	}
+
+	// World-space camera distance (game units) -> ADOF-normalised depth, so a
+	// broker-published target distance lands in the same space as LinearizeDepth
+	// outputs. Inverts the standard projection (viewZ = far*near / (far - raw*(far-near)))
+	// to recover the raw depth-buffer value that distance would produce, then applies
+	// the same ADOF ratio mapping. CameraData = {far, near, far-near, far*near}.
+	float WorldDistanceToNormalizedDepth(float distance)
+	{
+		float d = max(distance, CameraData.y + 1e-2);
+		float raw = saturate(CameraData.x * (d - CameraData.y) * rcp(d * max(CameraData.z, 1e-4)));
+		return LinearizeDepth(raw);
 	}
 
 	// Colour (kMAIN) is full output resolution post-upscale: valid across the whole
@@ -148,6 +173,27 @@ float LinearizeDepth(float rawDepth)
 			coc = 0.0;
 
 		return clamp(coc, -1.0, 1.0);
+	}
+
+	// Split-diopter: fold the additional broker focal planes into a pixel's CoC. Each
+	// active plane proposes its own CoC (the pixel's blur if focus sat on that plane),
+	// eased toward the base CoC by the plane's blend so planes appear and disappear
+	// smoothly. The pixel keeps whichever candidate leaves it sharpest (min |CoC|) —
+	// extra planes only ever ADD sharpness, never blur something the base focus keeps
+	// sharp. Cost: up to 4 extra CircleOfConfusion evaluations in the CoC pass only.
+	float MultiTargetCoC(float depthLin, float baseCoC)
+	{
+		float coc = baseCoC;
+		[unroll] for (uint i = 0u; i < 4u; i++)
+		{
+			float blend = saturate(ExtraFocusBlend[i]);
+			if (blend > 1e-4) {
+				float planeLin = WorldDistanceToNormalizedDepth(ExtraFocusDistance[i]);
+				float planeCoC = lerp(baseCoC, CircleOfConfusion(depthLin, planeLin), blend);
+				coc = (abs(planeCoC) < abs(coc)) ? planeCoC : coc;
+			}
+		}
+		return coc;
 	}
 
 	// ADOF CoC2BlurRadius: |CoC| -> blur disc radius in UV. ShapeRadius scaled by 6e-4;

@@ -33,5 +33,7 @@ RWTexture2D<float> CoCOut : register(u0);
 	float depthLin = LinearizeDepth(raw);          // ADOF normalised [0,1]
 	float focusLin = FocusTex.Load(int3(0, 0, 0));  // already normalised by FocusCS
 
-	CoCOut[dtid.xy] = CircleOfConfusion(depthLin, focusLin);
+	// Base CoC against the (possibly target-racked) focal plane, then fold in any
+	// additional split-diopter planes published by the TargetFocusNG broker.
+	CoCOut[dtid.xy] = MultiTargetCoC(depthLin, CircleOfConfusion(depthLin, focusLin));
 }

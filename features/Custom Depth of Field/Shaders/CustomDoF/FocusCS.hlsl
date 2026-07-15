@@ -61,9 +61,25 @@ RWTexture2D<float> FocusOut : register(u0);
 		float current = lerp(previous, mean, hasGeometry);
 		// Optional safety clamp (FocusBand defaults to [0,1] = disabled).
 		current = clamp(current, FocusBand.x, FocusBand.y);
+		// Target focus (TargetFocusNG broker): an active target REPLACES the sampled auto
+		// focus outright -- no mixing, or the centre-screen autofocus keeps tugging the
+		// focal plane while locked on. The temporal pull below provides the smooth rack
+		// in; on release the broker's blend decay (holding the ghost distance) covers the
+		// rack back to auto focus. Applied after the clamp/sky-reject on purpose -- an
+		// explicitly targeted subject may sit outside the autofocus band (e.g. a
+		// locked-on dragon past the sky-reject depth).
+		if (TargetFocusBlend >= 0.5)
+			current = WorldDistanceToNormalizedDepth(TargetFocusDistance);
 		focusLinear = (previous > 1e-4) ? lerp(previous, current, saturate(FocusLerp)) : current;
 	} else {
-		focusLinear = max(ManualFocus, 0.0);
+		float goal = (TargetFocusBlend >= 0.5) ? WorldDistanceToNormalizedDepth(TargetFocusDistance) : max(ManualFocus, 0.0);
+		// Manual focus normally snaps to the slider. While target focus is engaging or
+		// releasing (blend nonzero) route the change through the same temporal pull as
+		// auto mode, so the rack onto the target AND back to the manual plane are smooth.
+		if (TargetFocusBlend > 1e-4 && previous > 1e-4)
+			focusLinear = lerp(previous, goal, saturate(FocusLerp));
+		else
+			focusLinear = goal;
 	}
 
 	FocusOut[uint2(0, 0)] = focusLinear;

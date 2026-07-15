@@ -104,6 +104,16 @@ struct CustomDoF : Feature
 		float ChromaAmount = -1.0f;
 		int ChromaMode = 2;
 
+		// Target focus (TargetFocusNG broker). When the standalone TargetFocusNG.dll
+		// publishes a focus target (TDM lock-on target, dialogue speaker, or an
+		// external mod via its API), the focal plane racks to that target's distance,
+		// fully replacing auto/manual focus while the target is active.
+		bool TargetFocus = true;
+		// Split-diopter: when the broker publishes several targets at once (lock-on +
+		// dialogue, or external mods), the primary racks the focal plane as usual and
+		// each additional target gets its own sharp focal plane in the CoC pass.
+		bool TargetFocusMulti = true;
+
 		// Behaviour
 		bool DisableInMenus = true;
 		bool DisableInFirstPerson = false;
@@ -172,6 +182,20 @@ struct CustomDoF : Feature
 		float FocusSkyReject;
 
 		float4 CameraData;
+
+		// Target focus published by the TargetFocusNG broker plugin: camera->target
+		// distance in world (game) units, and the smoothed 0..1 activation blend.
+		// The shader treats blend >= 0.5 as "target active" (full override of auto/
+		// manual focus); the ramp tails only time the rack in and out. Blend 0 = off.
+		float TargetFocusDistance;
+		float TargetFocusBlend;
+		float2 TargetFocusPad;
+
+		// Up to 4 ADDITIONAL focal planes beyond the primary (split-diopter): world-unit
+		// camera distances and per-plane 0..1 blends (0 = slot unused). The CoC pass
+		// keeps a pixel sharp if ANY plane would (min |CoC| across planes).
+		float4 ExtraFocusDistance;
+		float4 ExtraFocusBlend;
 	};
 	STATIC_ASSERT_ALIGNAS_16(CustomDoFCB);
 

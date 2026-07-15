@@ -5,6 +5,8 @@
 #include "State.h"
 #include "Util.h"
 
+#include "TargetFocusNG_API.h"
+
 #include <imgui.h>
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -39,6 +41,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableChroma,
 	ChromaAmount,
 	ChromaMode,
+	TargetFocus,
+	TargetFocusMulti,
 	DisableInMenus,
 	DisableInFirstPerson,
 	DebugCoC,
@@ -92,6 +96,7 @@ std::pair<std::string, std::vector<std::string>> CustomDoF::GetFeatureSummary()
 		"Marty McFly's Advanced Depth of Field. Runs on the upscaled HDR scene before tonemap.",
 		{
 			"Manual or automatic focus with smooth focus pulls",
+			"Target focus on lock-on/dialogue targets via the TargetFocusNG plugin",
 			"Half-resolution polygonal bokeh gather (Low/Medium/High presets)",
 			"Optional chromatic aberration and circle-of-confusion debug view",
 		}
@@ -389,6 +394,40 @@ CustomDoF::CustomDoFCB CustomDoF::BuildConstants() const
 
 	cbData.CameraData = Util::GetCameraData();
 
+	// Target focus published by the TargetFocusNG broker (lock-free getters, safe
+	// to call on the render thread). Blend 0 disables the override in the shader.
+	// Entry 0 (the primary target) racks the focal plane in FocusCS; entries 1..4
+	// become additional sharp focal planes in the CoC pass when TargetFocusMulti
+	// (split-diopter). A v1 broker DLL returns 0 targets from the bulk getter, so
+	// fall back to the single-target API there.
+	cbData.TargetFocusDistance = 0.0f;
+	cbData.TargetFocusBlend = 0.0f;
+	cbData.ExtraFocusDistance = { 0.0f, 0.0f, 0.0f, 0.0f };
+	cbData.ExtraFocusBlend = { 0.0f, 0.0f, 0.0f, 0.0f };
+	if (settings.TargetFocus && TFNG::API::IsAvailable()) {
+		constexpr uint maxTargets = 5;  // primary + 4 extra planes
+		float distances[maxTargets]{};
+		float blends[maxTargets]{};
+		uint count = TFNG::API::GetFocusTargets(distances, blends, maxTargets);
+		if (count == 0 && TFNG::API::GetFocusBlend() > 0.0f) {
+			distances[0] = TFNG::API::GetFocusDistance();
+			blends[0] = TFNG::API::GetFocusBlend();
+			count = 1;
+		}
+		if (count > 0) {
+			cbData.TargetFocusDistance = distances[0];
+			cbData.TargetFocusBlend = std::clamp(blends[0], 0.0f, 1.0f);
+		}
+		if (settings.TargetFocusMulti) {
+			float* extraDistance = &cbData.ExtraFocusDistance.x;
+			float* extraBlend = &cbData.ExtraFocusBlend.x;
+			for (uint i = 1; i < count; ++i) {
+				extraDistance[i - 1] = distances[i];
+				extraBlend[i - 1] = std::clamp(blends[i], 0.0f, 1.0f);
+			}
+		}
+	}
+
 	return cbData;
 }
 
@@ -654,6 +693,12 @@ void CustomDoF::DataLoaded()
 {
 	if (settings.Enabled)
 		ForceDisableVanillaDoF();
+
+	// Resolve the optional TargetFocusNG broker (all plugin DLLs are loaded by now).
+	if (TFNG::API::Init())
+		logger::info("[CustomDoF] TargetFocusNG detected (API v{}) — target focus available", TFNG::API::GetAPIVersion());
+	else
+		logger::info("[CustomDoF] TargetFocusNG not detected — target focus unavailable");
 }
 
 void CustomDoF::PostPostLoad()
@@ -806,6 +851,37 @@ void CustomDoF::DrawSettings()
 			ImGui::Text("Live auto focus value: %.4f (normalised depth)", lastFocusValue);
 		else
 			ImGui::TextDisabled("Enable a debug view below to show the live auto focus value.");
+	}
+
+	ImGui::SeparatorText("Target focus");
+	{
+		const bool brokerAvailable = TFNG::API::IsAvailable();
+		ImGui::Checkbox("Focus on target (lock-on / dialogue)", &settings.TargetFocus);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("Rack focus to the target published by the TargetFocusNG plugin — the True Directional Movement lock-on target, the current dialogue speaker, or any mod using its API. While a target is active it fully replaces auto/manual focus (auto focus stops sampling the scene), with a smooth rack in and out.");
+
+		if (brokerAvailable) {
+			auto targetGuard = Util::DisableGuard(!settings.TargetFocus);
+			ImGui::Checkbox("Keep additional targets in focus", &settings.TargetFocusMulti);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("Split-diopter mode: when several targets are active at once (e.g. a lock-on target during dialogue, or extra targets from other mods), the primary racks the focal plane and every additional target gets its own sharp focal plane — up to 4 extra. Off = only the primary target is used.");
+
+			const float liveBlend = TFNG::API::GetFocusBlend();
+			if (settings.TargetFocus && liveBlend > 0.0f) {
+				char sourceKey[64]{};
+				TFNG::API::GetFocusSourceKey(sourceKey, sizeof(sourceKey));
+				const uint liveCount = TFNG::API::GetFocusTargetCount();
+				if (liveCount > 1)
+					ImGui::Text("Active: %s — distance %.0f units, blend %.2f (+%u more target%s)",
+						sourceKey, TFNG::API::GetFocusDistance(), liveBlend, liveCount - 1, liveCount > 2 ? "s" : "");
+				else
+					ImGui::Text("Active: %s — distance %.0f units, blend %.2f", sourceKey, TFNG::API::GetFocusDistance(), liveBlend);
+			} else {
+				ImGui::TextDisabled("No focus target right now.");
+			}
+		} else {
+			ImGui::TextDisabled("TargetFocusNG.dll not detected — install the TargetFocusNG plugin to use this.");
+		}
 	}
 
 	ImGui::SeparatorText("Blur shaping");
