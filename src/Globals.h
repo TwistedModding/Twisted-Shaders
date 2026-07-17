@@ -36,6 +36,7 @@ struct Upscaling;
 class Profiler;
 struct CSEditor;
 struct CSUtility;
+struct DynamicSettings;
 struct Effect11;
 struct CustomDoF;
 struct ExponentialHeightFog;
@@ -135,6 +136,7 @@ namespace globals
 		extern ScreenshotFeature screenshotFeature;
 		extern CSEditor csEditor;
 		extern CSUtility csUtility;
+		extern DynamicSettings dynamicSettings;
 		extern ExponentialHeightFog exponentialHeightFog;
 		extern TruePBR truePBR;
 		extern Skin skin;

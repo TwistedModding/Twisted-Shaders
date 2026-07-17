@@ -3,6 +3,7 @@
 #include "Deferred.h"
 #include "Features/CSEditor.h"
 #include "Features/CSUtility.h"
+#include "Features/DynamicSettings.h"
 #include "Features/CloudShadows.h"
 #include "Features/CustomDoF.h"
 #include "Features/DynamicCubemaps.h"
@@ -103,6 +104,7 @@ namespace globals
 		ScreenshotFeature screenshotFeature{};
 		CSEditor csEditor{};
 		CSUtility csUtility{};
+		DynamicSettings dynamicSettings{};
 		ExponentialHeightFog exponentialHeightFog{};
 		TruePBR truePBR{};
 		Skin skin{};

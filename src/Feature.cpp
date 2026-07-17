@@ -4,6 +4,7 @@
 #include "FeatureVersions.h"
 #include "Features/CSEditor.h"
 #include "Features/CSUtility.h"
+#include "Features/DynamicSettings.h"
 #include "Features/CloudShadows.h"
 #include "Features/CustomDoF.h"
 #include "Features/DynamicCubemaps.h"
@@ -259,6 +260,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::csEditor,
 		&globals::features::weatherPicker,
 		&globals::features::csUtility,
+		&globals::features::dynamicSettings,
 		&globals::features::screenshotFeature,
 		&globals::features::linearLighting,
 		&globals::features::effect11,
