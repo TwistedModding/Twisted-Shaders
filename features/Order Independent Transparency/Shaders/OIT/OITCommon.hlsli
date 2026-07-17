@@ -36,8 +36,6 @@ static const uint OIT_FLAGS_BLEND_MODS       = 0x3UL;
 static const uint OIT_FLAGS_DEPTH_WRITE      = 0x4UL;
 static const uint OIT_FLAGS_DISABLED         = 0x8UL;
 static const uint OIT_FLAGS_BITS             = 0x15UL;
-static const uint OIT_TRANS_MASK = 0xFFFFFF00;
-
 static const float OIT_EMPTY_NODE_DEPTH = 3.40282E38f;
 static const float OIT_FIRST_NODE_TRANS = 1.f;
 #endif

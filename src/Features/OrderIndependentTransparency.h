@@ -4,6 +4,7 @@
 struct OrderIndependentTransparency : Feature
 {
 	virtual inline std::string GetName() override { return "Order Independent Transparency"; }
+	virtual std::string GetDisplayName() override { return T("feature.order_independent_transparency.name", "Order Independent Transparency"); }
 	virtual inline std::string GetShortName() override { return "OrderIndependentTransparency"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "OIT"; }
 	virtual std::string_view GetCategory() const override { return "Materials"; }
@@ -15,9 +16,9 @@ struct OrderIndependentTransparency : Feature
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return {
-			"Order Independent Transparency (OIT) allow translucent objects like water, hair, glass, foliage and smoke to be blended correctly when overlapping with each other.\n"
-			,
-			{ "Fixing Water Reflection & Refraction" }
+			T("feature.order_independent_transparency.description",
+				"Order Independent Transparency (OIT) correctly blends overlapping transparent surfaces, such as water, hair, glass, foliage, and smoke."),
+			{ T("feature.order_independent_transparency.key_feature_1", "Corrects water reflections and refraction") }
 		};
 	}
 
@@ -37,12 +38,13 @@ struct OrderIndependentTransparency : Feature
 
 	struct Settings
 	{
-		Method	Method = OIT_AT;  // Method to use for OIT
+		static constexpr float InfDistanceThreshold = 200'000.f;
+		Method	Method = OIT_BLENDED;  // Method to use for OIT
 		uint	BufferSize = 8; // Multiplier of the back buffer size for holding Fragment List Node
 		uint	MaxLayers = 8;  // Maximum layers in OIT resolution, layers exceeding this limit may introduce rendering artifacts
 		float	AlphaThreshold = 0.f; // Alpha cutoff below which pixels are discarded
 		float	DepthThreshold = 1.f; // Camera space depth threshold to prevent z-fighting on 32 bits float precision limit
-		float	DistanceThreshold = 60'000.f; // Distance to camera before enabling OIT, to exclude large & complex distant volumetric fogs
+		float	DistanceThreshold = InfDistanceThreshold; // Distance to camera before enabling OIT, to exclude large & complex distant volumetric fogs
 		bool	CaptureMultiplicativeLayer = true; // Whether to support multiplicative blend mode
 		bool	OverrideRenderTargets = false; // Force override render target in alpha pass, only use you having issue
 		bool	UsePixelShader = true; // Whether to use pixel shader or compute shader for OIT resolve
@@ -79,10 +81,12 @@ struct OrderIndependentTransparency : Feature
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
+	void OnSettingLoaded();
 
 	uint GetNodeCount() const;
 	void CompileShaders();
-	void SetupPixelBuffers(uint numElem);
+	bool SetupPixelBuffers();
+	bool SetupPixelBuffers(uint numElem);
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
 
@@ -102,8 +106,7 @@ struct OrderIndependentTransparency : Feature
 	{
 		uint next;
 		float packedDepthAndFlags;
-		uint packedColorRG;
-		uint packedColorBA;
+		std::array<uint, 2> packedColorRGBA;
 	};
 
 	static_assert(sizeof(FragmentListNode) == 16);
@@ -118,7 +121,7 @@ struct OrderIndependentTransparency : Feature
 	std::optional<Texture2D>					accumalationWaterBuffer;  // RGBA16F, all transparent layers, blend to alpha only buffer for SSR next frame
 	std::optional<Texture2D>					revealageBuffer;         // RGBA16F, x/y = revealage, w = min write-depth
 	// OIT_RVO
-	std::optional<Buffer>						colorBuffer; // RWStructuredBuffer<uint4[OIT_NODE_COUNTS]>
+	std::optional<Buffer>						colorBuffer; // RWStructuredBuffer<uint2[OIT_NODE_COUNTS]>
 	std::optional<Buffer>						depthBuffer; // RWStructuredBuffer<float4[OIT_NODE_COUNTS]>
 
 	winrt::com_ptr<ID3D11ComputeShader>			csVisualize;   // For visualizing the fragment count
@@ -141,7 +144,6 @@ struct OrderIndependentTransparency : Feature
 	ID3D11DepthStencilView*						dsv;
 
 	int											calls = 0;
-	void*										lastVS = nullptr;
 	RE::NiPoint3								cameraPos;
 	RE::NiTransform								cameraWorldInverse;
 	bool										closeEnough = false;
@@ -149,4 +151,6 @@ struct OrderIndependentTransparency : Feature
 
 	// States
 	bool inAlphaPass = false;  // Whether we are in alpha pass of the render
+
+	void DisableForResourceFailure();
 };

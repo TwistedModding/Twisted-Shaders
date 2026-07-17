@@ -18,51 +18,21 @@
 #define H_AOIT
 #include "OIT/OITCommon.hlsli"
 
-float UnpackUnnormAlpha(uint packedInput)
+uint2 PackColor(float3 color, float transmittance)
 {
-	return (float) (packedInput >> 24UL) / 255;
+	color = clamp(color, 0.0f.xxx, 65504.0f.xxx);
+	uint2 packedRG = f32tof16(color.xy);
+	uint2 packedBA = f32tof16(float2(color.z, saturate(transmittance)));
+	return uint2(
+		packedRG.x | (packedRG.y << 16UL),
+		packedBA.x | (packedBA.y << 16UL));
 }
 
-uint PackUnnormAlpha(float unpackedInput)
+float4 UnpackColorAndTransmittance(uint2 packedColor)
 {
-	return (uint) (unpackedInput * 255 + 0.5);
-}
-
-float3 UnpackRGB(uint packedInput)
-{
-	float3 unpackedOutput;
-	uint3 p = uint3((packedInput & 0xFFUL),
-		(packedInput >> 8UL) & 0xFFUL,
-		(packedInput >> 16UL) & 0xFFUL);
-
-	unpackedOutput = ((float3) p) / 255;
-	return unpackedOutput;
-}
-
-uint PackRGB(float3 unpackedInput)
-{
-	uint3 u = (uint3) (saturate(unpackedInput) * 255 + 0.5);
-	uint packedOutput = (u.z << 16UL) | (u.y << 8UL) | u.x;
-	return packedOutput;
-}
-
-uint PackRGBA(float4 unpackedInput)
-{
-	uint4 u = (uint4) (saturate(unpackedInput) * 255 + 0.5);
-	uint packedOutput = (u.w << 24UL) | (u.z << 16UL) | (u.y << 8UL) | u.x;
-	return packedOutput;
-}
-
-float4 UnpackRGBA(uint packedInput)
-{
-	float4 unpackedOutput;
-	uint4 p = uint4((packedInput & 0xFFUL),
-		(packedInput >> 8UL) & 0xFFUL,
-		(packedInput >> 16UL) & 0xFFUL,
-		(packedInput >> 24UL));
-
-	unpackedOutput = ((float4) p) / 255;
-	return unpackedOutput;
+	float2 rg = f16tof32(uint2(packedColor.x & 0xFFFFUL, packedColor.x >> 16UL));
+	float2 ba = f16tof32(uint2(packedColor.y & 0xFFFFUL, packedColor.y >> 16UL));
+	return float4(rg, ba);
 }
 
 //////////////////////////////////////////////
@@ -79,7 +49,7 @@ struct AOITCtrlSurface
 struct AOITSPData
 {
 	float4 depth[OIT_RT_COUNT];
-	uint4 color[OIT_RT_COUNT];
+	uint2 color[OIT_NODE_COUNT];
 };
 
 struct AOITSPDepthData
@@ -89,14 +59,14 @@ struct AOITSPDepthData
 
 struct AOITSPColorData
 {
-	uint4 color[OIT_RT_COUNT];
+	uint2 color[OIT_NODE_COUNT];
 };
 
 struct ATSPNode
 {
 	float depth;
 	float trans;
-	uint color;
+	float3 color;
 };
 
 //////////////////////////////////////////////
@@ -134,7 +104,7 @@ void AOITSPInsertFragment(in float fragmentDepth,
 
 	float depth[OIT_NODE_COUNT + 1];
 	float trans[OIT_NODE_COUNT + 1];
-	uint color[OIT_NODE_COUNT + 1];
+	float3 color[OIT_NODE_COUNT + 1];
 
 	///////////////////////////////////////////////////
 	// Unpack AOIT data
@@ -176,10 +146,9 @@ void AOITSPInsertFragment(in float fragmentDepth,
 	
 	// Insert new fragment
 	const float newFragTrans = fragmentTrans * prevTrans;
-	const uint newFragColor = PackRGB(fragmentColor);
 	depth[index] = fragmentDepth;
 	trans[index] = newFragTrans;
-	color[index] = newFragColor;
+	color[index] = fragmentColor;
 	//[unroll]for (i = 0; i <= OIT_NODE_COUNT; ++i) {
 	//	[flatten]if (index == i) {
 	//		depth[i] = fragmentDepth;
@@ -188,14 +157,10 @@ void AOITSPInsertFragment(in float fragmentDepth,
 	//	}
 	//} 
 
-	float EMPTY_NODE = asfloat(asuint(OIT_EMPTY_NODE_DEPTH) & OIT_TRANS_MASK);
-
 	[flatten]
-	if (asfloat(asuint(float(depth[OIT_NODE_COUNT])) & OIT_TRANS_MASK) != EMPTY_NODE)
+	if (depth[OIT_NODE_COUNT] != OIT_EMPTY_NODE_DEPTH)
 	{
-		float3 toBeRemovedCol = UnpackRGB(color[OIT_NODE_COUNT]);
-		float3 toBeAccumulCol = UnpackRGB(color[OIT_NODE_COUNT - 1]);
-		color[OIT_NODE_COUNT - 1] = PackRGB(toBeAccumulCol + toBeRemovedCol * trans[OIT_NODE_COUNT - 1] * rcp(trans[OIT_NODE_COUNT - 2]));
+		color[OIT_NODE_COUNT - 1] += color[OIT_NODE_COUNT] * trans[OIT_NODE_COUNT - 1] * rcp(trans[OIT_NODE_COUNT - 2]);
 		trans[OIT_NODE_COUNT - 1] = trans[OIT_NODE_COUNT];
 	}
 
@@ -244,16 +209,19 @@ uint AOITAddrGenSRV(uint2 addr2D)
 
 void AOITSPClearData(inout AOITSPData data, float depth, float4 color)
 {
-	uint packedColor = PackRGBA(float4(0, 0, 0, 1.0f - color.w));
+	uint2 packedColor = PackColor(0.0f.xxx, 1.0f - color.w);
 
 	[unroll]
 	for (uint i = 0; i < OIT_RT_COUNT; i++)
 	{
 		data.depth[i] = OIT_EMPTY_NODE_DEPTH;
-		data.color[i] = packedColor;
+		data.color[4 * i] = packedColor;
+		data.color[4 * i + 1] = packedColor;
+		data.color[4 * i + 2] = packedColor;
+		data.color[4 * i + 3] = packedColor;
 	}
 	data.depth[0][0] = depth;
-	data.color[0][0] = PackRGBA(float4(color.xyz, 1.0f - color.w));
+	data.color[0] = PackColor(color.xyz, 1.0f - color.w);
 }
 /////////////////////////////////////////////////
 // Load/store functions for the AOIT data
@@ -272,11 +240,8 @@ void AOITSPLoadDataSRV(in uint2 pixelAddr, out ATSPNode nodeArray[OIT_NODE_COUNT
 		[unroll]
 		for (uint j = 0; j < 4; j++)
 		{
-			ATSPNode node =
-			{
-				data.depth[i][j], UnpackUnnormAlpha(data.color[i][j]),
-				data.color[i][j] & 0xFFFFFFUL
-			};
+			float4 colorAndTransmittance = UnpackColorAndTransmittance(data.color[4 * i + j]);
+			ATSPNode node = { data.depth[i][j], colorAndTransmittance.w, colorAndTransmittance.xyz };
 			nodeArray[4 * i + j] = node;
 		}
 	}
@@ -297,12 +262,8 @@ void AOITSPLoadDataUAV(in uint2 pixelAddr, out ATSPNode nodeArray[OIT_NODE_COUNT
 		[unroll]
 		for (uint j = 0; j < 4; j++)
 		{
-			ATSPNode node =
-			{
-				data.depth[i][j],
-				UnpackUnnormAlpha(data.color[i][j]),
-				data.color[i][j] & 0xFFFFFFUL
-			};
+			float4 colorAndTransmittance = UnpackColorAndTransmittance(data.color[4 * i + j]);
+			ATSPNode node = { data.depth[i][j], colorAndTransmittance.w, colorAndTransmittance.xyz };
 			nodeArray[4 * i + j] = node;
 		}
 	}
@@ -320,8 +281,7 @@ void AOITSPStoreDataUAV(in uint2 pixelAddr, ATSPNode nodeArray[OIT_NODE_COUNT])
 		for (uint j = 0; j < 4; j++)
 		{
 			data.depth[i][j] = nodeArray[4 * i + j].depth;
-			data.color[i][j] = (nodeArray[4 * i + j].color & 0xFFFFFFUL) |
-				(PackUnnormAlpha(nodeArray[4 * i + j].trans) << 24UL);
+			data.color[4 * i + j] = PackColor(nodeArray[4 * i + j].color, nodeArray[4 * i + j].trans);
 		}
 	}
 	gAOITSPDepthDataUAV[addr] = data.depth;
@@ -404,4 +364,3 @@ bool OIT_CaptureImpl(in int2 screenAddress, in float4 color, in float depth, in 
 }
 
 #endif // H_AOIT
-

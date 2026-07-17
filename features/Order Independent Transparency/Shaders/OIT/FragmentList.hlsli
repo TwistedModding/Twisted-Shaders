@@ -27,8 +27,7 @@ struct FragmentListNode
 {
 	uint next;
 	float packedDepthAndFlags;
-	uint packedColorRG;
-	uint packedColorBA;
+	uint2 packedColorRGBA;
 };
 
 //////////////////////////////////////////////
@@ -84,9 +83,9 @@ uint2 FL_PackColor(in float4 unpackedInput)
 	return uint2(FL_PackHalf2(clampedColor.xy), FL_PackHalf2(clampedColor.zw));
 }
 
-float4 FL_UnpackColor(in uint packedColorRG, in uint packedColorBA)
+float4 FL_UnpackColor(in uint2 packedColorRGBA)
 {
-	return float4(FL_UnpackHalf2(packedColorRG), FL_UnpackHalf2(packedColorBA));
+	return float4(FL_UnpackHalf2(packedColorRGBA.x), FL_UnpackHalf2(packedColorRGBA.y));
 }
 
 
@@ -103,7 +102,7 @@ bool FL_AllocNode(out uint newNodeAddress1D)
 	uint maxNodes, stride;
 	gFragmentListNodesUAV.GetDimensions(maxNodes, stride);
 
-	return newNodeAddress1D <= maxNodes; //SharedData::orderIndependentTransparencySettings.MaxListNodes;
+	return newNodeAddress1D < maxNodes; //SharedData::orderIndependentTransparencySettings.MaxListNodes;
 }
 
 // Insert a new node at the head of the list
@@ -128,8 +127,7 @@ bool OIT_CaptureImpl(in int2 screenAddress, in float4 color, in float depth, uin
 	{
 		FragmentListNode node;
 		node.packedDepthAndFlags = FL_PackDepthAndFlags(depth, flags);
-		node.packedColorRG = packedColor.x;
-		node.packedColorBA = packedColor.y;
+		node.packedColorRGBA = packedColor;
 		FL_InsertNode(screenAddress, newNodeAddress, node);
 		return true;
 	}

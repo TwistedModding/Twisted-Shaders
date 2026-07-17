@@ -55,7 +55,7 @@ void AOITResolve(uint2 pixelAddr, out float4 ocolor, out float4 wcolor
 		[unroll]
 		for (uint i = 0; i < OIT_NODE_COUNT; i++)
 		{
-			color += trans * UnpackRGB(nodeArray[i].color);
+			color += trans * nodeArray[i].color;
 			trans = nodeArray[i].trans;
 			[flatten]
 			if (nodeArray[i].depth < waterDepth)
