@@ -254,7 +254,7 @@ public:
 
 	virtual void RestoreDefaultSettings() override;
 
-	/** @brief Live particle/clustered light counts, for devbench's openshaders.feature action=diagnostics. */
+	/** @brief Live particle/clustered light counts, for devbench's communityshaders.feature action=diagnostics. */
 	virtual json GetDiagnostics() override;
 
 	/** @brief Draws the ImGui settings UI for light limit fix configuration and debug visualization. */

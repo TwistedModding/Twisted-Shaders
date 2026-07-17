@@ -28,7 +28,7 @@ hookIntoChildren=True)`, or launch from the RenderDoc GUI) — `<loader>` is `sk
     for SE/AE and `sksevr_loader.exe` for VR. The **main menu** already runs the TAA pass, so it is
     a valid capture surface on either edition.
 -   The build must be in **TAA upscaling mode** (DLSS/FSR replace `ISTemporalAA`) and ideally with
-    **HDR and frame-generation off** — otherwise Open Shaders presents through a DX12 interop
+    **HDR and frame-generation off** — otherwise Twisted Shaders presents through a DX12 interop
     swapchain and RenderDoc captures only the D3D12 present (Copy/Present, no draws), not the
     D3D11 TAA pass.
 -   `fxc.exe` (Windows SDK) — same compiler the offline verifier uses.

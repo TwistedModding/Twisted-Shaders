@@ -2701,9 +2701,11 @@ namespace SIE
 		// Env var is available at process start, so it works even when the saved
 		// menu setting loads after the first compile would begin (headless/CI). It
 		// ORs with BackgroundShaderCompilationOnBoot (applied later in Menu::Load).
-		if (IsEnvVarTruthy("OPENSHADERS_BACKGROUND_COMPILE")) {
+		// TWISTEDSHADERS_* is the fork's name; the OPENSHADERS_* alias is accepted
+		// because the mechanism was ported from open-shaders and may be in CI scripts.
+		if (IsEnvVarTruthy("TWISTEDSHADERS_BACKGROUND_COMPILE") || IsEnvVarTruthy("OPENSHADERS_BACKGROUND_COMPILE")) {
 			backgroundCompilation = true;
-			logger::info("OPENSHADERS_BACKGROUND_COMPILE set; starting shaders in background compilation mode");
+			logger::info("TWISTEDSHADERS_BACKGROUND_COMPILE set; starting shaders in background compilation mode");
 		}
 
 		dependencyTracker = std::make_unique<ShaderFileDependencyTracker>();

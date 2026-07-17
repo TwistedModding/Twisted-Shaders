@@ -297,7 +297,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s",
 				T("overlay.cache_held",
 					"Feature set changed: your previous shader cache is preserved on disk.\n"
-					"Open the Open Shaders menu home page to rebuild it or fix your setup and restart."));
+					"Open the Twisted Shaders menu home page to rebuild it or fix your setup and restart."));
 		}
 		// Surface bad-install feature problems during the compile itself; otherwise
 		// the user only learns from the Feature Issues tab after baking the wrong set.

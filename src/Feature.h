@@ -213,7 +213,7 @@ public:
 
 	/**
 	 * @brief Live runtime diagnostics (counters, gauges), distinct from persisted
-	 * settings. Exposed generically via devbench's openshaders.feature
+	 * settings. Exposed generically via devbench's communityshaders.feature
 	 * action=diagnostics; override to add stats without touching DevBenchBridge.
 	 * @return An empty object by default; override to report feature-specific state.
 	 */
