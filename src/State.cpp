@@ -191,9 +191,12 @@ void State::Debug()
 	}
 
 	if (currentShader && updateShader && frameAnnotations) {
-		BeginPerfEvent(std::format("Draw: CS {}::{:x}::{}", magic_enum::enum_name(currentShader->shaderType.get()), permutationData.PixelShaderDescriptor, currentShader->fxpFilename));
-		SetPerfMarker(std::format("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, permutationData.PixelShaderDescriptor)));
-		EndPerfEvent();
+		// Per-draw (thousands/frame): D3D-capture marker only, never a Tracy zone --
+		// a per-draw dynamic Tracy zone allocs a source location per call and OOMs
+		// Tracy. Matches BeginDrawEvent's rationale.
+		BeginDrawEvent("Draw: CS {}::{:x}::{}", magic_enum::enum_name(currentShader->shaderType.get()), permutationData.PixelShaderDescriptor, currentShader->fxpFilename);
+		SetPerfMarker("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, permutationData.PixelShaderDescriptor));
+		EndDrawEvent();
 	}
 }
 
@@ -987,6 +990,36 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 	}
 }
 
+// Widens a narrow annotation title into a reused wide buffer (per-byte char->wchar_t,
+// matching the engine's convention for ASCII annotation strings). resize()+copy reuses
+// the buffer; constructing a fresh wstring per call heap-allocates, which at per-draw
+// volume contends the process heap lock with the shader-compile worker threads.
+static const wchar_t* WidenAnnotation(std::wstring& buffer, std::string_view title)
+{
+	buffer.resize(title.size());
+	std::copy(title.begin(), title.end(), buffer.begin());
+	return buffer.c_str();
+}
+
+void State::BeginDrawEvent(std::string_view title)
+{
+	// Per-draw annotation (thousands per frame): emit ONLY the GPU-capture marker
+	// (RenderDoc/PIX), never a Tracy zone. A dynamic-named Tracy zone allocs a
+	// source location per call -- at per-draw volume that swamps Tracy. Coarse
+	// per-pass markers still use BeginPerfEvent for Tracy.
+	if (pPerf) {
+		thread_local std::wstring s_wtitle;
+		pPerf->BeginEvent(WidenAnnotation(s_wtitle, title));
+	}
+}
+
+void State::EndDrawEvent()
+{
+	if (pPerf) {
+		pPerf->EndEvent();
+	}
+}
+
 void State::BeginPerfEvent(std::string_view title)
 {
 #ifdef TRACY_ENABLE
@@ -1001,12 +1034,19 @@ void State::BeginPerfEvent(std::string_view title)
 	const TracyCZoneCtx ctx = ___tracy_emit_zone_begin_alloc(srcloc, true);
 	s_tracyPerfZones.push_back(ctx);
 #endif
+<<<<<<< HEAD
 	pPerf->BeginEvent(std::wstring(title.begin(), title.end()).c_str());
 }
 
 void State::BeginPerfEvent(const wchar_t* title)
 {
 	pPerf->BeginEvent(title);
+=======
+	if (pPerf) {
+		thread_local std::wstring s_wtitle;
+		pPerf->BeginEvent(WidenAnnotation(s_wtitle, title));
+	}
+>>>>>>> b6fd0db48 (refactor(annotations): cheaper per-draw events (#301))
 }
 
 void State::EndPerfEvent()
@@ -1036,12 +1076,19 @@ State::PerfEvent::~PerfEvent()
 
 void State::SetPerfMarker(std::string_view title)
 {
+<<<<<<< HEAD
 	pPerf->SetMarker(std::wstring(title.begin(), title.end()).c_str());
 }
 
 void State::SetPerfMarker(const wchar_t* title)
 {
 	pPerf->SetMarker(title);
+=======
+	if (pPerf) {
+		thread_local std::wstring s_wmarker;
+		pPerf->SetMarker(WidenAnnotation(s_wmarker, title));
+	}
+>>>>>>> b6fd0db48 (refactor(annotations): cheaper per-draw events (#301))
 }
 
 void State::SetAdapterDescription(const std::wstring& description)
