@@ -253,7 +253,6 @@ public:
 	/// Used by ScopedGpuPass which manages its own Tracy CPU zone unconditionally.
 	void BeginAnnotation(std::string_view title);
 	void EndAnnotation();
->>>>>>> b6fd0db48 (refactor(annotations): cheaper per-draw events (#301))
 
 	/** @brief Converts and stores the GPU adapter description from wide string. */
 	void SetAdapterDescription(const std::wstring& description);
