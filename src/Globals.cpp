@@ -112,7 +112,6 @@ namespace globals
 		OrderIndependentTransparency orderIndependentTransparency{};
 		Skin skin{};
 		SnowCover snowCover{};
-		OrderIndependentTransparency orderIndependentTransparency{};
 
 		namespace llf
 		{
