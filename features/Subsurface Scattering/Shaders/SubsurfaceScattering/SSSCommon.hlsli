@@ -22,20 +22,22 @@ cbuffer PerFrameSSS : register(b1)
 	float4 MeanFreePathHuman;
 };
 
-float3 SSSRemoveAlbedo(float3 color, float3 albedo, uint mode)
+float3 SSSRemoveAlbedo(float3 color, float3 albedo, uint mode, float sssAmount)
 {
 	if (mode == SSS_SCATTER_MODE_PRE)
 		return color;
+	albedo /= Color::PBRLightingScale;
 	float3 divisor = (mode == SSS_SCATTER_MODE_PRE_POST) ? sqrt(albedo) : albedo;
-	return color / max(divisor, EPSILON_SSS_ALBEDO);
+	return lerp(color, color / max(divisor, EPSILON_SSS_ALBEDO), albedo > EPSILON_SSS_ALBEDO);
 }
 
-float3 SSSApplyAlbedo(float3 irradiance, float3 albedo, uint mode)
+float3 SSSApplyAlbedo(float3 irradiance, float3 albedo, uint mode, float sssAmount)
 {
 	if (mode == SSS_SCATTER_MODE_PRE)
 		return irradiance;
+	albedo /= Color::PBRLightingScale;
 	float3 multiplier = (mode == SSS_SCATTER_MODE_PRE_POST) ? sqrt(albedo) : albedo;
-	return irradiance * multiplier;
+	return lerp(irradiance, irradiance * multiplier, albedo > EPSILON_SSS_ALBEDO);
 }
 
 #endif
