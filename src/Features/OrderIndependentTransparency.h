@@ -1,7 +1,7 @@
 #pragma once
 #include "Feature.h"
 
-struct OrderIndependentTransparency : Feature
+struct OrderIndependentTransparency final : Feature
 {
 	virtual inline std::string GetName() override { return "Order Independent Transparency"; }
 	virtual std::string GetDisplayName() override { return T("feature.order_independent_transparency.name", "Order Independent Transparency"); }
@@ -47,9 +47,13 @@ struct OrderIndependentTransparency : Feature
 		float	DistanceThreshold = InfDistanceThreshold; // Distance to camera before enabling OIT, to exclude large & complex distant volumetric fogs
 		bool	CaptureMultiplicativeLayer = true; // Whether to support multiplicative blend mode
 		bool	OverrideRenderTargets = false; // Force override render target in alpha pass, only use you having issue
-		bool	UsePixelShader = true; // Whether to use pixel shader or compute shader for OIT resolve
 		bool	WriteDepth = true; // Allow the OIT composition to write depth for closest mesh with 'Write Depth' flag
 		float	WriteDepthThreshold = 0.f; // Don't write depth if the layer's alpha is below this threshold
+		float	WBOITAdditiveAlphaScale = 0.1f;
+		float	WBOITMinProjectedDistance = 0.2f;
+		float	WBOITMinPreAlphaWeight = 0.01f;
+		float	WBOITWeightMin = 0.1f;
+		float	WBOITWeightMax = 1.f;
 	};
 
 	struct alignas(16) FeatureCB
@@ -58,7 +62,16 @@ struct OrderIndependentTransparency : Feature
 		uint	Flags = 0;
 		float	AlphaThreshold = 0.f;
 		float	DepthThreshold = 1.f;
+		float	WBOITAdditiveAlphaScale = 0.1f;
+		float	WBOITMinProjectedDistance = 0.2f;
+		float	WBOITMinPreAlphaWeight = 0.01f;
+		float	WBOITWeightMin = 0.1f;
+		float	WBOITWeightMax = 1.f;
+		float	Pad0 = 0.f;
+		float	Pad1 = 0.f;
+		float	Pad2 = 0.f;
 	};
+	static_assert(sizeof(FeatureCB) == 48);
 
 	FeatureCB featureCB;
 
@@ -90,6 +103,7 @@ struct OrderIndependentTransparency : Feature
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
 
+	virtual bool SupportsVR() { return true; };
 	virtual bool IsCore() const override { return false; };
 
 	void PreSetStateDirty();
@@ -123,10 +137,6 @@ struct OrderIndependentTransparency : Feature
 	// OIT_RVO
 	std::optional<Buffer>						colorBuffer; // RWStructuredBuffer<uint2[OIT_NODE_COUNTS]>
 	std::optional<Buffer>						depthBuffer; // RWStructuredBuffer<float4[OIT_NODE_COUNTS]>
-
-	winrt::com_ptr<ID3D11ComputeShader>			csVisualize;   // For visualizing the fragment count
-	winrt::com_ptr<ID3D11ComputeShader>			csAT; // For adaptive transparency
-	winrt::com_ptr<ID3D11ComputeShader>			csBlend;   // For weighted blended OIT
 
 	winrt::com_ptr<ID3D11PixelShader>			psVisualize;   // For adaptive transparency
 	winrt::com_ptr<ID3D11PixelShader>			psAT; // For adaptive transparency

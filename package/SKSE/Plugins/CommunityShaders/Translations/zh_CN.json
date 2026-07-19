@@ -831,8 +831,6 @@
     "feature.order_independent_transparency.performance": "性能",
     "feature.order_independent_transparency.pixel_buffer_size": "像素缓冲区大小",
     "feature.order_independent_transparency.pixel_buffer_size_tooltip": "为透明层保留的后备缓冲区大小倍数。\n缓冲区溢出可能导致闪烁。\n请根据系统可用的性能和内存进行调整。",
-    "feature.order_independent_transparency.use_pixel_shader": "使用像素着色器",
-    "feature.order_independent_transparency.use_pixel_shader_tooltip": "使用像素着色器而非计算着色器来解析 OIT。\n加权混合 OIT 始终使用像素着色器路径。",
     "feature.order_independent_transparency.write_depth": "写入深度",
     "feature.order_independent_transparency.write_depth_tooltip": "允许 OIT 合成为带有“写入深度”标志的网格写入深度。\n需要像素着色器解析。\n适用于所有 Lighting 着色器材质，但 Effect 着色器除外。",
     "feature.perf_overlay.appearance": "外观",
@@ -2111,6 +2109,8 @@
     "feature.extended_materials.extend_shadows": "扩展阴影",
     "feature.extended_materials.extend_shadows_tooltip": "将视差阴影扩展到视差范围之外。对性能影响较小。",
     "feature.light_limit_fix.debug_feature_enabled": "调试功能 - 光源限制可视化已启用",
+    "feature.order_independent_transparency.use_pixel_shader": "使用像素着色器",
+    "feature.order_independent_transparency.use_pixel_shader_tooltip": "使用像素着色器而非计算着色器来解析 OIT。\n加权混合 OIT 始终使用像素着色器路径。",
     "feature.terrain_variation.enable_tiling_fix": "启用地形平铺修复",
     "feature.terrain_variation.enable_tiling_fix_tooltip": "减少地形纹理的重复平铺感。\n该技术通过在纹理采样中加入变化，让地形看起来更自然。"
 }

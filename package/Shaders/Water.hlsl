@@ -65,6 +65,7 @@ PS_OUTPUT main(PS_INPUT input)
 #	include "Common/Random.hlsli"
 #	include "Common/Shading.hlsli"
 #	include "Common/Color.hlsli"
+#	include "Common/MotionBlur.hlsli"
 
 #	define WATER
 
@@ -849,7 +850,7 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 
 float GetScreenDepthWater(float2 screenPosition)
 {
-	float depth = DepthTex.Load(float3(screenPosition, 0)).x;
+	float depth = DepthTex.Load(float3(screenPosition, 0));
 	return (CameraDataWater.w / (-depth * CameraDataWater.z + CameraDataWater.x));
 }
 

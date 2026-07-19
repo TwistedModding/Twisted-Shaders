@@ -15,6 +15,7 @@
 #include "Features/Skylighting.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
+#include "Features/OrderIndependentTransparency.h"
 #include "Features/Upscaling.h"
 
 #include "Hooks.h"

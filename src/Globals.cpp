@@ -109,6 +109,7 @@ namespace globals
 		DynamicSettings dynamicSettings{};
 		ExponentialHeightFog exponentialHeightFog{};
 		TruePBR truePBR{};
+		OrderIndependentTransparency orderIndependentTransparency{};
 		Skin skin{};
 		SnowCover snowCover{};
 		OrderIndependentTransparency orderIndependentTransparency{};

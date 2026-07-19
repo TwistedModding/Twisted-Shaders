@@ -43,6 +43,7 @@ struct CustomDoF;
 struct ExponentialHeightFog;
 struct HDRDisplay;
 struct ScreenshotFeature;
+struct OrderIndependentTransparency;
 struct Skin;
 struct SnowCover;
 struct OrderIndependentTransparency;
@@ -141,6 +142,7 @@ namespace globals
 		extern DynamicSettings dynamicSettings;
 		extern ExponentialHeightFog exponentialHeightFog;
 		extern TruePBR truePBR;
+		extern OrderIndependentTransparency orderIndependentTransparency;
 		extern Skin skin;
 		extern SnowCover snowCover;
 		extern OrderIndependentTransparency orderIndependentTransparency;

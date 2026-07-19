@@ -8,7 +8,6 @@
 
 #define I18N_KEY_PREFIX "feature.order_independent_transparency."
 
-#pragma optimize("", off)
 NLOHMANN_JSON_SERIALIZE_ENUM(OrderIndependentTransparency::Method,
 	{ 
 		{ OrderIndependentTransparency::Method::OIT_DISABLED, "Disabled" },
@@ -28,15 +27,14 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(OrderIndependentTransparency::Se
 	DistanceThreshold,
 	CaptureMultiplicativeLayer,
 	OverrideRenderTargets,
-	UsePixelShader,
 	WriteDepth,
-	WriteDepthThreshold
+	WriteDepthThreshold,
+	WBOITAdditiveAlphaScale,
+	WBOITMinProjectedDistance,
+	WBOITMinPreAlphaWeight,
+	WBOITWeightMin,
+	WBOITWeightMax
 )
-
-static void NormalizeSettings(OrderIndependentTransparency::Settings& settings)
-{
-	settings.UsePixelShader = true;
-}
 
 std::span<const D3D_SHADER_MACRO> OrderIndependentTransparency::GetShaderDefines() const
 {
@@ -46,6 +44,16 @@ std::span<const D3D_SHADER_MACRO> OrderIndependentTransparency::GetShaderDefines
 }
 
 static constexpr const char OIT_METHOD_DEFINES[][2] = { "0", "1", "1", "3", "2" };
+
+static void NormalizeSettings(OrderIndependentTransparency::Settings& settings)
+{
+	settings.WBOITAdditiveAlphaScale = std::clamp(settings.WBOITAdditiveAlphaScale, 0.f, 1.f);
+	settings.WBOITMinProjectedDistance = std::clamp(settings.WBOITMinProjectedDistance, 0.f, 1.f);
+	settings.WBOITMinPreAlphaWeight = std::clamp(settings.WBOITMinPreAlphaWeight, 0.f, 1.f);
+	settings.WBOITWeightMin = std::clamp(settings.WBOITWeightMin, 0.f, 10.f);
+	settings.WBOITWeightMax = std::clamp(settings.WBOITWeightMax, settings.WBOITWeightMin, 10.f);
+}
+
 bool OrderIndependentTransparency::UpdateShaderDefines()
 {
 	D3D_SHADER_MACRO defines[2] = { 0 };
@@ -83,18 +91,13 @@ bool OrderIndependentTransparency::UpdateShaderDefines()
 	return false;
 }
 
-bool OrderIndependentTransparency::HasShaderDefine(RE::BSShader::Type shaderType)
+bool OrderIndependentTransparency::HasShaderDefine(RE::BSShader::Type /*shaderType*/)
 {
-	return shaderType != shaderType;
-	// return shaderType == RE::BSShader::Type::Lighting
-		//|| shaderType == RE::BSShader::Type::Water
-		//|| shaderType == RE::BSShader::Type::Grass
-		;
+	return false;
 }
 
 struct Main_RenderWorld_RenderTransparency
 {
-	// static void* __fastcall thunk(RE::NiCamera*, RE::BSShaderAccumulator*, std::int64_t);
 	static void thunk(RE::BSShaderAccumulator* accumulator, uint32_t renderFlags);
 	static inline REL::Relocation<decltype(thunk)> func;
 };
@@ -104,20 +107,7 @@ struct BSShader_SetupGeometry
 {
 	static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 	{
-		if (globals::state->frameAnnotations) {
-			uint32_t descriptor = 0;
-			if (globals::game::currentPixelShader && *globals::game::currentPixelShader) {
-				descriptor = (*globals::game::currentPixelShader)->id;
-			}
-			const std::string definesSuffix = Util::GetShaderDefinesSuffix(globals::state->shaderDefinesString);
-			std::string diskPath = std::format("Data/ShaderCache/{}/{:X}{}.pso", shader->fxpFilename, descriptor, definesSuffix);
-			const std::string passName = std::format("[{}:{:X}] ({:X}) <{}> {} -> {}", magic_enum::enum_name(ShaderType), descriptor, pass->passEnum,
-				pass->accumulationHint, pass->geometry->name.c_str(), diskPath);
-			globals::state->BeginPerfEvent(passName);
-		}
-
 		globals::features::orderIndependentTransparency.SetupGeometry(shader, pass, renderFlags);
-
 		func(shader, pass, renderFlags);
 	}
 
@@ -130,12 +120,7 @@ struct BSShader_RestoreGeometry
 	static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 	{
 		func(shader, pass, renderFlags);
-
 		globals::features::orderIndependentTransparency.RestoreGeometry(shader, pass, renderFlags);
-
-		if (globals::state->frameAnnotations) {
-			globals::state->EndPerfEvent();
-		}
 	}
 
 	static inline REL::Relocation<decltype(thunk)> func;
@@ -162,64 +147,30 @@ struct Renderer_Flush
 		// So we have to hook in this level
 		auto& oit = globals::features::orderIndependentTransparency;
 		oit.PreSetStateDirty();
-		//if (oit.inAlphaPass)
-		//{
-		//	globals::game::stateUpdateFlags->set(false, RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
-		//	globals::game::stateUpdateFlags->set(false, RE::BSGraphics::ShaderFlags::DIRTY_DEPTH_MODE);
-
-		//	// Force depth to test only (not write)
-		//	auto shadowState = globals::game::shadowState;
-		//	GET_INSTANCE_MEMBER(depthStencil, shadowState);
-		//	GET_INSTANCE_MEMBER(depthStencilDepthMode, shadowState);
-		//	depthStencil = 0;
-		//	depthStencilDepthMode = RE::BSGraphics::DepthStencilDepthMode::kTest;
-		//}
 		func(renderer, flags);
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
+template <RE::BSShader::Type ShaderType> constexpr REL::VariantID VTABLE_BSShader;
+template<> constexpr REL::VariantID VTABLE_BSShader<RE::BSShader::Type::Lighting> = RE::VTABLE_BSLightingShader[0];
+template<> constexpr REL::VariantID VTABLE_BSShader<RE::BSShader::Type::Effect> = RE::VTABLE_BSEffectShader[0];
+template<> constexpr REL::VariantID VTABLE_BSShader<RE::BSShader::Type::Particle> = RE::VTABLE_BSParticleShader[0];
+template <RE::BSShader::Type ShaderType>
+void HookSetupGeometry()
+{
+	stl::write_vfunc<0x6, BSShader_SetupGeometry<ShaderType>>(VTABLE_BSShader<ShaderType>);
+	stl::write_vfunc<0x7, BSShader_RestoreGeometry<ShaderType>>(VTABLE_BSShader<ShaderType>);
+}
+
 void OrderIndependentTransparency::PostPostLoad()
 {
-	stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::Lighting>>(
-		RE::VTABLE_BSLightingShader[0]);
-	stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::Effect>>(
-		RE::VTABLE_BSEffectShader[0]);
-	stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::Water>>(
-		RE::VTABLE_BSWaterShader[0]);
-	stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::Utility>>(
-		RE::VTABLE_BSUtilityShader[0]);
-	stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::Particle>>(
-		RE::VTABLE_BSParticleShader[0]);
-	stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::Grass>>(
-		RE::VTABLE_BSGrassShader[0]);
-	stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::DistantTree>>(
-		RE::VTABLE_BSDistantTreeShader[0]);
-	stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::BloodSplatter>>(
-		RE::VTABLE_BSBloodSplatterShader[0]);
-	stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::Sky>>(
-		RE::VTABLE_BSSkyShader[0]);
+	logger::info("[OIT] Hooking BSShader_SetupGeometry");
+	HookSetupGeometry<RE::BSShader::Type::Lighting>();
+	HookSetupGeometry<RE::BSShader::Type::Effect>();
+	HookSetupGeometry<RE::BSShader::Type::Particle>();
 
-	stl::write_vfunc<0x7, BSShader_RestoreGeometry<RE::BSShader::Type::Lighting>>(
-		RE::VTABLE_BSLightingShader[0]);
-	stl::write_vfunc<0x7, BSShader_RestoreGeometry<RE::BSShader::Type::Effect>>(
-		RE::VTABLE_BSEffectShader[0]);
-	stl::write_vfunc<0x7, BSShader_RestoreGeometry<RE::BSShader::Type::Water>>(
-		RE::VTABLE_BSWaterShader[0]);
-	stl::write_vfunc<0x7, BSShader_RestoreGeometry<RE::BSShader::Type::Utility>>(
-		RE::VTABLE_BSUtilityShader[0]);
-	stl::write_vfunc<0x7, BSShader_RestoreGeometry<RE::BSShader::Type::Particle>>(
-		RE::VTABLE_BSParticleShader[0]);
-	stl::write_vfunc<0x7, BSShader_RestoreGeometry<RE::BSShader::Type::Grass>>(
-		RE::VTABLE_BSGrassShader[0]);
-	stl::write_vfunc<0x7, BSShader_RestoreGeometry<RE::BSShader::Type::DistantTree>>(
-		RE::VTABLE_BSDistantTreeShader[0]);
-	stl::write_vfunc<0x7, BSShader_RestoreGeometry<RE::BSShader::Type::BloodSplatter>>(
-		RE::VTABLE_BSBloodSplatterShader[0]);
-	stl::write_vfunc<0x7, BSShader_RestoreGeometry<RE::BSShader::Type::Sky>>(
-		RE::VTABLE_BSSkyShader[0]);
-
-	logger::info("[OIT] Hooking OrderIndependentTransparency::Main_RenderWorld_RenderTransparency");
+	logger::info("[OIT] Hooking Main_RenderWorld_RenderTransparency");
 
 	// std::uintptr_t address = REL::RelocationID(100424, 107142).address() + REL::Relocate(0x3E4, 0x3FE);
 	// REL::RelocationID(99938, 106583)
@@ -234,15 +185,11 @@ void OrderIndependentTransparency::PostPostLoad()
 		//_target.write_call<6>(OMSetRenderTargets_Hook);
 		//stl::write_thunk_call<Renderer_Flush_OMSetRenderTargets, 6>(REL::ID(77247).address() + 0x1A8);
 		stl::detour_thunk<Renderer_Flush>(REL::RelocationID(77247, 77247));
-		REL::IDDatabase::Offset2ID offset2id;
-		auto id = offset2id(0x14EA1B0);
-		logger::info("[OIT] Effect shader something id {}", id);
 	}
 }
 
 void OrderIndependentTransparency::DataLoaded()
 {
-	NormalizeSettings(settings);
 	UpdateShaderDefines();
 }
 
@@ -261,6 +208,11 @@ void OrderIndependentTransparency::DrawSettings()
 			if (ConstantBuffer) {
 				oit.featureCB.AlphaThreshold = oit.settings.AlphaThreshold;
 				oit.featureCB.DepthThreshold = oit.settings.DepthThreshold;
+				oit.featureCB.WBOITAdditiveAlphaScale = oit.settings.WBOITAdditiveAlphaScale;
+				oit.featureCB.WBOITMinProjectedDistance = oit.settings.WBOITMinProjectedDistance;
+				oit.featureCB.WBOITMinPreAlphaWeight = oit.settings.WBOITMinPreAlphaWeight;
+				oit.featureCB.WBOITWeightMin = oit.settings.WBOITWeightMin;
+				oit.featureCB.WBOITWeightMax = oit.settings.WBOITWeightMax;
 			}
 			if (ShaderDefines)
 			{
@@ -324,16 +276,45 @@ void OrderIndependentTransparency::DrawSettings()
 				"Fast, but may flicker or show artifacts beyond the layer limit.\n"
 				"Typically uses about 10% more GPU time and is memory-bound."));
 		}
-		dirtied.ShaderDefines |= ImGui::RadioButton(T(TKEY("method_quality"), "Quality"), (int*)&settings.Method, Method::OIT_RVO);
+		dirtied.ShaderDefines |= ImGui::RadioButton(T(TKEY("method_quality"), "Quality (Slow)"), (int*)&settings.Method, Method::OIT_RVO);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("method_quality_tooltip"),
-				"Uses Intel Adaptive Order-Independent Transparency (AOIT); requires DirectX 11.3 or newer.\n"
+				"Uses MLAB (Multi-Layer Alpha Blend), Intel's Adaptive Order-Independent Transparency (AOIT); requires DirectX 11.3 or newer.\n"
+				"Unreal Engine's default OIT method for its predictability.\n"
 				"Uses Rasterizer Ordered Views to avoid flickering with bounded memory.\n"
-				"Has a major performance cost compared with the other methods."));
+				"Has a major performance cost compared with the other methods.\n"
+				"Very expensive when Max Layers is greater than 4."));
 		}
 		ImGui::TreePop();
 	}
-	NormalizeSettings(settings);
+	ImGui::Spacing();
+	if (settings.Method == Method::OIT_BLENDED && ImGui::TreeNodeEx(T(TKEY("wboit_parameters"), "Tuning"), ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::TextWrapped("%s", T(TKEY("wboit_advanced_tuning"), "For advanced tuning, edit WBOITWeight.hlsli directly."));
+		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_additive_alpha_scale"), "Additive Alpha Scale"), &settings.WBOITAdditiveAlphaScale, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("wboit_additive_alpha_scale_tooltip"), "Adjust this when additive Lighting or Particle effects have sharp visible boundaries."));
+		}
+		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_min_projected_distance"), "Minimum Projected Distance"), &settings.WBOITMinProjectedDistance, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("wboit_min_projected_distance_tooltip"), "Increase this when rain or snow particles appear overbright."));
+		}
+		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_min_pre_alpha_weight"), "Minimum Pre-Alpha Weight"), &settings.WBOITMinPreAlphaWeight, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_min_final_weight"), "Minimum Final Weight"), &settings.WBOITWeightMin, 0.f, settings.WBOITWeightMax, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("wboit_final_weight_tooltip"),
+				"Controls the final WBOIT weight range.\n"
+				"A wider range improves close-layer accuracy, favoring clothing.\n"
+				"A narrower range reduces overbright distant layers, favoring fog."));
+		}
+		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_max_final_weight"), "Maximum Final Weight"), &settings.WBOITWeightMax, settings.WBOITWeightMin, 10.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("wboit_final_weight_tooltip"),
+				"Controls the final WBOIT weight range.\n"
+				"A wider range improves close-layer accuracy, favoring clothing.\n"
+				"A narrower range reduces overbright distant layers, favoring fog."));
+		}
+		ImGui::TreePop();
+	}
 	ImGui::Spacing();
 	if (ImGui::TreeNodeEx(T(TKEY("compatibility"), "Compatibility"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		if (ImGui::Checkbox(T(TKEY("multiplicative_blend_support"), "Multiplicative Blend Support"), &settings.CaptureMultiplicativeLayer))
@@ -352,16 +333,6 @@ void OrderIndependentTransparency::DrawSettings()
 				"Has a CPU cost; enable only if transparent meshes disappear.\n"
 				"Currently affects AE only."));
 		}
-		{
-			EnableScope blendedModeScope(false);
-			ImGui::Checkbox(T(TKEY("use_pixel_shader"), "Use Pixel Shader"), &settings.UsePixelShader);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T(TKEY("use_pixel_shader_tooltip"),
-					"Uses a pixel shader instead of a compute shader to resolve OIT.\n"
-					"Weighted, blended OIT always uses the pixel shader path."));
-			}
-		}
-		if (!settings.UsePixelShader) ImGui::BeginDisabled();
 		dirtied.CompositionShader |= ImGui::Checkbox(T(TKEY("write_depth"), "Write Depth"), &settings.WriteDepth);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("write_depth_tooltip"),
@@ -369,7 +340,6 @@ void OrderIndependentTransparency::DrawSettings()
 				"Requires pixel shader resolve.\n"
 				"Applies to all Lighting shader materials, excluding Effect shaders."));
 		}
-		if (!settings.UsePixelShader) ImGui::EndDisabled();
 		ImGui::TreePop();
 	}
 	ImGui::Spacing();
@@ -446,12 +416,11 @@ void OrderIndependentTransparency::OnSettingLoaded()
 	featureCB.AlphaThreshold = settings.AlphaThreshold;
 	featureCB.DepthThreshold = settings.DepthThreshold;
 	featureCB.Flags = settings.CaptureMultiplicativeLayer ? 1 : 0;
-	//if (UpdateShaderDefines()) {
-	//	logger::info("[OIT] Shader defines changed, clearing shader cache.");
-	//	globals::shaderCache->Clear();
-	//}
-	//SetupPixelBuffers();
-	//ClearShaderCache();
+	featureCB.WBOITAdditiveAlphaScale = settings.WBOITAdditiveAlphaScale;
+	featureCB.WBOITMinProjectedDistance = settings.WBOITMinProjectedDistance;
+	featureCB.WBOITMinPreAlphaWeight = settings.WBOITMinPreAlphaWeight;
+	featureCB.WBOITWeightMin = settings.WBOITWeightMin;
+	featureCB.WBOITWeightMax = settings.WBOITWeightMax;
 }
 
 void OrderIndependentTransparency::LoadSettings(json& o_json)
@@ -469,6 +438,12 @@ void OrderIndependentTransparency::RestoreDefaultSettings()
 {
 	settings = {};
 	OnSettingLoaded();
+	if (UpdateShaderDefines()) {
+		logger::info("[OIT] Shader defines changed, clearing shader cache.");
+		globals::shaderCache->Clear();
+	}
+	SetupPixelBuffers();
+	ClearShaderCache();
 }
 
 void SetupRenderTarget(RE::RENDER_TARGET target, D3D11_TEXTURE2D_DESC texDesc, D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc, D3D11_RENDER_TARGET_VIEW_DESC rtvDesc, D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc, DXGI_FORMAT format, uint bindFlags);
@@ -641,17 +616,23 @@ void OrderIndependentTransparency::SetupResources()
 		auto& mainDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
 		auto& postWaterCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_WATER_COPY];
 
-		D3D11_TEXTURE2D_DESC texDesc;
-		mainDepth.texture->GetDesc(&texDesc);
-		DX::ThrowIfFailed(device->CreateTexture2D(&texDesc, NULL, &postWaterCopy.texture));
+		try {
+			D3D11_TEXTURE2D_DESC texDesc;
+			mainDepth.texture->GetDesc(&texDesc);
+			DX::ThrowIfFailed(device->CreateTexture2D(&texDesc, NULL, &postWaterCopy.texture));
 
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
-		mainDepth.depthSRV->GetDesc(&srvDesc);
-		DX::ThrowIfFailed(device->CreateShaderResourceView(postWaterCopy.texture, &srvDesc, &postWaterCopy.depthSRV));
+			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
+			mainDepth.depthSRV->GetDesc(&srvDesc);
+			DX::ThrowIfFailed(device->CreateShaderResourceView(postWaterCopy.texture, &srvDesc, &postWaterCopy.depthSRV));
 
-		D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc;
-		mainDepth.views[0]->GetDesc(&dsvDesc);
-		DX::ThrowIfFailed(device->CreateDepthStencilView(postWaterCopy.texture, &dsvDesc, &postWaterCopy.views[0]));
+			D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc;
+			mainDepth.views[0]->GetDesc(&dsvDesc);
+			DX::ThrowIfFailed(device->CreateDepthStencilView(postWaterCopy.texture, &dsvDesc, &postWaterCopy.views[0]));
+		} catch (const DX::com_exception& e) {
+			logger::error("Failed to create post-water depth copy: {}", e.what());
+			disable();
+			return;
+		}
 	}
 
 	CompileShaders();
@@ -660,9 +641,6 @@ void OrderIndependentTransparency::SetupResources()
 
 void OrderIndependentTransparency::ClearShaderCache()
 {
-	csAT.detach();
-	csVisualize.detach();
-	csBlend.detach();
 	psAT.detach();
 	psVisualize.detach();
 	psBlend.detach();
@@ -686,31 +664,6 @@ void OrderIndependentTransparency::CompileShaders()
 
 	logger::info("[OIT] Compiling Order Independent Transparency shaders, OIT_NODE_COUNT={}, OIT_WRITE_DEPTH={}...", nodesStr, writeDepthDefine);
 
-	//if (!csAT)
-	//{
-	//	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\OIT\\OITResolve.cs.hlsl", { { "OIT_NODE_COUNT", nodesStr } }, "cs_5_0"))) {
-	//		csAT.attach(rawPtr);
-	//	} else {
-	//		logger::error("Failed to compile Order Independent Transparency resolve compute shader.");
-	//		return;
-	//	}
-	//}
-	//if (!csVisualize) {
-	//	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\OIT\\OITResolve.cs.hlsl", { { "OIT_DEBUG", "1" } }, "cs_5_0"))) {
-	//		csVisualize.attach(rawPtr);
-	//	} else {
-	//		logger::error("Failed to compile Order Independent Transparency visualize compute shader.");
-	//		return;
-	//	}
-	//}
-	//if (!csBlend) {
-	//	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\OIT\\OITResolve.cs.hlsl", { { "OIT_BLENDED", "1" } }, "cs_5_0"))) {
-	//		csBlend.attach(rawPtr);
-	//	} else {
-	//		logger::error("Failed to compile Order Independent Transparency weighted blend compute shader.");
-	//		return;
-	//	}
-	//}
 	if (/*settings.Method == OIT_VISUALIZE && */!psVisualize) {
 		if (auto rawPtr = reinterpret_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\OIT\\OITResolve.ps.hlsl", { { "OIT_DEBUG", "1" } }, "ps_5_0"))) {
 			psVisualize.attach(rawPtr);
@@ -750,9 +703,6 @@ void OrderIndependentTransparency::DisableForResourceFailure()
 	revealageBuffer.reset();
 	colorBuffer.reset();
 	depthBuffer.reset();
-	csVisualize = nullptr;
-	csAT = nullptr;
-	csBlend = nullptr;
 	psVisualize = nullptr;
 	psAT = nullptr;
 	psBlend = nullptr;
@@ -803,12 +753,7 @@ static bool CreateStructBuffer(std::optional<Buffer>& buffer, std::string_view n
 		D3D11_SRV_DIMENSION_BUFFER,
 		DXGI_FORMAT_UNKNOWN,
 		0, elements);
-	// D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	// srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-	// srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-	// srvDesc.BufferEx.FirstElement = 0;
-	// srvDesc.BufferEx.NumElements = elements;
-	// srvDesc.BufferEx.Flags = 0;
+
 	try {
 		buffer->CreateSRV(srvDesc);
 	} catch (const DX::com_exception& e) {
@@ -967,7 +912,6 @@ void OrderIndependentTransparency::PreDrawHack()
 	if (depthStencilDepthMode == kWrite || depthStencilDepthMode == kTestWrite || drawWriteDepth)
 	{
 		descriptor |= OITDepthWriteDescriptor;
-		// logger::info("Write depth @ descriptor {}.", descriptor);
 	}
 
 	if (settings.Method == Method::OIT_BLENDED)
@@ -1003,11 +947,13 @@ void OrderIndependentTransparency::SetupGeometry(RE::BSShader*, RE::BSRenderPass
 		return;
 	}
 
+	// This is how the engine sort the objects, projected distance in view direction
 	const RE::NiBound& geometryBound = pass->geometry->worldBound;
 	auto position = geometryBound.center;
 	auto viewPos = cameraWorldInverse * position;
 
-	// logger::debug("distance = {}, view position = {}", distance, viewPos);
+	// using bounding box extent can be good idea for regular objects
+	// but large volumetric fog can have a very large bounding box and break this hard
 	// float rdistance = distance - geometryBound.radius;
 	if (viewPos.y < settings.DistanceThreshold) {
 		closeEnough = true;
@@ -1029,6 +975,7 @@ void OrderIndependentTransparency::BeginAlphaGroup()
 	cameraWorldInverse = cameraWorld.Invert();
 	inAlphaPass = true;
 	calls = 0;
+	// don't need distance gating for blended OIT, whos cost does not scale with layers in the pixel
 	closeEnough = settings.Method == Method::OIT_BLENDED ||
 	              settings.DistanceThreshold + 1.f >= Settings::InfDistanceThreshold;
 
@@ -1049,7 +996,7 @@ void OrderIndependentTransparency::BeginAlphaGroup()
 		0x0UL
 	};
 
-	if (settings.WriteDepth && settings.UsePixelShader)
+	if (settings.WriteDepth)
 	{
 		// We need main depth (depth after water) in composition
 		// Copying it so that we can read from MainCopy and write write to Main (depth cannot be UAV)
@@ -1121,17 +1068,6 @@ struct ScopedShaderResource
 				globals::d3d::context->OMSetRenderTargets(N, _views, _args...);
 			}
 		}
-		else if constexpr (std::is_same_v<ShaderType, ID3D11ComputeShader>)
-		{
-			if constexpr (std::is_same_v<ViewType, ID3D11ShaderResourceView>)
-			{
-				globals::d3d::context->CSSetShaderResources(_args..., N, _views);
-			}
-			else if constexpr (std::is_same_v<ViewType, ID3D11UnorderedAccessView>)
-			{
-				globals::d3d::context->CSSetUnorderedAccessViews(_args..., N, _views, nullptr);
-			}
-		}
 	}
 
 	~ScopedShaderResource()
@@ -1142,12 +1078,6 @@ struct ScopedShaderResource
 				globals::d3d::context->PSSetShaderResources(0, N, views);
 			} else if constexpr (std::is_same_v<ViewType, ID3D11RenderTargetView>) {
 				globals::d3d::context->OMSetRenderTargets(N, views, nullptr);
-			}
-		} else if constexpr (std::is_same_v<ShaderType, ID3D11ComputeShader>) {
-			if constexpr (std::is_same_v<ViewType, ID3D11ShaderResourceView>) {
-				globals::d3d::context->CSSetShaderResources(0, N, views);
-			} else if constexpr (std::is_same_v<ViewType, ID3D11UnorderedAccessView>) {
-				globals::d3d::context->CSSetUnorderedAccessViews(0, N, views, nullptr);
 			}
 		}
 	}
@@ -1191,128 +1121,93 @@ void OrderIndependentTransparency::EndAlphaGroup()
 	using globals::features::terrainBlending;
 	ID3D11ShaderResourceView* waterDepthSrv = mainDepth.depthSRV;
 	// If we need to write depth in composition pass, we need to use the copied depth
-	if (settings.WriteDepth && settings.UsePixelShader) waterDepthSrv =  mainDepthCopy.depthSRV;
+	if (settings.WriteDepth) waterDepthSrv =  mainDepthCopy.depthSRV;
 	// Water depth is rendered at kMain after water pass
 	// But mainDepth.depthSRV was REDIRECTED by terrain blending to its own copy (for UAV access)
 	// At this point, we need to access the actual main depth as SRV
 	else if (terrainBlending.loaded) waterDepthSrv = terrainBlending.depthSRVBackup;
 
-	const bool usePixelShader = settings.UsePixelShader;
-	if (usePixelShader)
+	ID3D11PixelShader* shader = nullptr;
+	switch (settings.Method) {
+	case Method::OIT_AT:
+		shader = psAT.get();
+		break;
+	case Method::OIT_BLENDED:
+		shader = psBlend.get();
+		break;
+	case Method::OIT_VISUALIZE:
+		shader = psVisualize.get();
+		break;
+	case Method::OIT_RVO:
+		shader = psROV.get();
+		break;
+	}
+
+	// Set up viewport for fullscreen rendering
+	float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
+
+	D3D11_VIEWPORT viewport = {};
+	viewport.TopLeftX = 0.0f;
+	viewport.TopLeftY = 0.0f;
+	viewport.Width = screenSize.x;
+	viewport.Height = screenSize.y;
+	viewport.MinDepth = 0.0f;
+	viewport.MaxDepth = 1.0f;
+	context->RSSetViewports(1, &viewport);
+
+	// Set up Input Assembler for fullscreen triangle
+	context->IASetInputLayout(nullptr);
+	context->IASetVertexBuffers(0, 0, nullptr, nullptr, nullptr);
+	context->IASetIndexBuffer(nullptr, DXGI_FORMAT_UNKNOWN, 0);
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+	// Set up vertex shader
+	context->VSSetShader(globals::features::upscaling.GetUpscaleVS(), nullptr, 0);
+
+	// Set up rasterizer and blend states
+	context->RSSetState(globals::features::upscaling.upscaleRasterizerState.get());
+	context->OMSetBlendState(resolveBlendState.get(), nullptr, 0xffffffff);
+	context->OMSetDepthStencilState(resolveDepthStencilState.get(), 1);
+
+	// Set up pixel shader resources
+	ID3D11RenderTargetView* _rtvs[2] = { main.RTV, alpha.RTV };
+	ID3D11DepthStencilView* _dsv = nullptr;
+	if (settings.WriteDepth) {
+		_dsv = mainDepth.views[0];
+	}
+	ScopedShaderResource rtvGuard(shader, _rtvs, _dsv);
+
+	context->PSSetShader(shader, nullptr, 0);
+
+	if (settings.Method == Method::OIT_BLENDED)
 	{
-		ID3D11PixelShader* shader = nullptr;
-		switch (settings.Method) {
-		case Method::OIT_AT:
-			shader = psAT.get();
-			break;
-		case Method::OIT_BLENDED:
-			shader = psBlend.get();
-			break;
-		case Method::OIT_VISUALIZE:
-			shader = psVisualize.get();
-			break;
-		case Method::OIT_RVO:
-			shader = psROV.get();
-			break;
-		}
-
-		// Set up viewport for fullscreen rendering
-		float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
-
-		D3D11_VIEWPORT viewport = {};
-		viewport.TopLeftX = 0.0f;
-		viewport.TopLeftY = 0.0f;
-		viewport.Width = screenSize.x;
-		viewport.Height = screenSize.y;
-		viewport.MinDepth = 0.0f;
-		viewport.MaxDepth = 1.0f;
-		context->RSSetViewports(1, &viewport);
-
-		// Set up Input Assembler for fullscreen triangle
-		context->IASetInputLayout(nullptr);
-		context->IASetVertexBuffers(0, 0, nullptr, nullptr, nullptr);
-		context->IASetIndexBuffer(nullptr, DXGI_FORMAT_UNKNOWN, 0);
-		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-		// Set up vertex shader
-		context->VSSetShader(globals::features::upscaling.GetUpscaleVS(), nullptr, 0);
-
-		// Set up rasterizer and blend states
-		context->RSSetState(globals::features::upscaling.upscaleRasterizerState.get());
-		context->OMSetBlendState(resolveBlendState.get(), nullptr, 0xffffffff);
-		context->OMSetDepthStencilState(resolveDepthStencilState.get(), 1);
-
-		// Set up pixel shader resources
-		ID3D11RenderTargetView* _rtvs[2] = { main.RTV, alpha.RTV };
-		ID3D11DepthStencilView* _dsv = nullptr;
-		if (settings.WriteDepth && usePixelShader) {
-			_dsv = mainDepth.views[0];
-		}
-		ScopedShaderResource rtvGuard(shader, _rtvs, _dsv);
-
-		context->PSSetShader(shader, nullptr, 0);
-
-		if (settings.Method == Method::OIT_BLENDED)
-		{
-			ID3D11ShaderResourceView* srvs[4] = {
-				accumalationBuffer->srv.get(),
-				accumalationWaterBuffer->srv.get(),
-				revealageBuffer->srv.get(),
-				waterDepthSrv
-			};
-			ScopedShaderResource srvGuard(shader, srvs, 0);
-			context->Draw(3, 0);
-		}
-		else
-		{
-			ID3D11ShaderResourceView* srvs[4] = { waterDepthSrv, headerBuffer->srv.get(), nullptr, nullptr };
-			if (settings.Method == OIT_RVO)
-			{
-				srvs[2] = colorBuffer->srv.get();
-				srvs[3] = depthBuffer->srv.get();
-			}
-			else
-			{
-				srvs[2] = nodesBuffer->srv.get();
-			}
-			ScopedShaderResource srvGuard(shader, srvs, 0);
-			context->Draw(3, 0);
-		}
-
-		context->PSSetShader(nullptr, nullptr, 0);
-		context->VSSetShader(nullptr, nullptr, 0);
+		ID3D11ShaderResourceView* srvs[4] = {
+			accumalationBuffer->srv.get(),
+			accumalationWaterBuffer->srv.get(),
+			revealageBuffer->srv.get(),
+			waterDepthSrv
+		};
+		ScopedShaderResource srvGuard(shader, srvs, 0);
+		context->Draw(3, 0);
 	}
 	else
 	{
-		ID3D11ComputeShader* shader = nullptr;
-		switch (settings.Method) {
-			case Method::OIT_AT:
-				shader = csAT.get();
-				break;
-			case Method::OIT_BLENDED:
-				shader = csBlend.get();
-				break;
-			case Method::OIT_VISUALIZE:
-				shader = csVisualize.get();
-				break;
-		}
-		context->CSSetShader(shader, NULL, 0);
-
 		ID3D11ShaderResourceView* srvs[4] = { waterDepthSrv, headerBuffer->srv.get(), nullptr, nullptr };
-		if (settings.Method == OIT_RVO) {
+		if (settings.Method == OIT_RVO)
+		{
 			srvs[2] = colorBuffer->srv.get();
 			srvs[3] = depthBuffer->srv.get();
-		} else {
+		}
+		else
+		{
 			srvs[2] = nodesBuffer->srv.get();
 		}
-		ID3D11UnorderedAccessView* _uavs[2] = { main.UAV, alpha.UAV };
 		ScopedShaderResource srvGuard(shader, srvs, 0);
-		ScopedShaderResource uavGuard(shader, _uavs, 0);
-		auto dispatchCount = Util::GetScreenDispatchCount();
-		context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
+		context->Draw(3, 0);
+	}
 
-		context->CSSetShader(nullptr, nullptr, 0);
-	}	
+	context->PSSetShader(nullptr, nullptr, 0);
+	context->VSSetShader(nullptr, nullptr, 0);
 
 	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
 	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_DEPTH_MODE);
