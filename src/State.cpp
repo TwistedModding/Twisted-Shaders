@@ -1034,19 +1034,16 @@ void State::BeginPerfEvent(std::string_view title)
 	const TracyCZoneCtx ctx = ___tracy_emit_zone_begin_alloc(srcloc, true);
 	s_tracyPerfZones.push_back(ctx);
 #endif
-<<<<<<< HEAD
-	pPerf->BeginEvent(std::wstring(title.begin(), title.end()).c_str());
-}
-
-void State::BeginPerfEvent(const wchar_t* title)
-{
-	pPerf->BeginEvent(title);
-=======
 	if (pPerf) {
 		thread_local std::wstring s_wtitle;
 		pPerf->BeginEvent(WidenAnnotation(s_wtitle, title));
 	}
->>>>>>> b6fd0db48 (refactor(annotations): cheaper per-draw events (#301))
+}
+
+void State::BeginPerfEvent(const wchar_t* title)
+{
+	if (pPerf)
+		pPerf->BeginEvent(title);
 }
 
 void State::EndPerfEvent()
@@ -1059,7 +1056,8 @@ void State::EndPerfEvent()
 		logger::warn("EndPerfEvent called without a matching BeginPerfEvent");
 	}
 #endif
-	pPerf->EndEvent();
+	if (pPerf)
+		pPerf->EndEvent();
 }
 
 State::PerfEvent::PerfEvent(const wchar_t* title)
@@ -1076,19 +1074,16 @@ State::PerfEvent::~PerfEvent()
 
 void State::SetPerfMarker(std::string_view title)
 {
-<<<<<<< HEAD
-	pPerf->SetMarker(std::wstring(title.begin(), title.end()).c_str());
-}
-
-void State::SetPerfMarker(const wchar_t* title)
-{
-	pPerf->SetMarker(title);
-=======
 	if (pPerf) {
 		thread_local std::wstring s_wmarker;
 		pPerf->SetMarker(WidenAnnotation(s_wmarker, title));
 	}
->>>>>>> b6fd0db48 (refactor(annotations): cheaper per-draw events (#301))
+}
+
+void State::SetPerfMarker(const wchar_t* title)
+{
+	if (pPerf)
+		pPerf->SetMarker(title);
 }
 
 void State::SetAdapterDescription(const std::wstring& description)
