@@ -435,6 +435,8 @@
     "feature.cloud_shadows.name": "Cloud Shadows",
     "feature.cloud_shadows.opacity": "Opacity",
     "feature.cloud_shadows.opacity_tooltip": "Higher values make cloud shadows darker.",
+    "feature.cloud_shadows.temporal_smoothing": "Temporal Smoothing",
+    "feature.cloud_shadows.temporal_smoothing_tooltip": "Smooths the cloud occlusion cubemap over time. The cubemap updates one face per frame, so shadows and cloud scattering can visibly flash when the sun sits behind a cloud edge; smoothing spreads those steps over a few frames.",
     "feature.cs_editor.description": "Development tool for inspecting, editing, and previewing renderer-facing data in-game.",
     "feature.cs_editor.key_feature_1": "Provides weather editing functionality",
     "feature.cs_editor.key_feature_2": "Includes dynamic saving and loading of vanilla post processing and weather settings.",

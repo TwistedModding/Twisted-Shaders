@@ -281,7 +281,9 @@ PS_OUTPUT main(PS_INPUT input)
 		float secundaShadow = 0.0;
 		
 		if (SharedData::enbSettings.EnableCloudsScattering){
-			float screenNoise = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
+			// Static per-frame dither: animating with FrameCount jittered the 8-sample
+			// cloud-scatter estimate frame to frame, reading as shimmer/flicker (Bottle 0e4fc9f93).
+			float screenNoise = Random::InterleavedGradientNoise(input.Position.xy);
 
 			const uint sampleCount = 8;
 			const float rcpSampleCount = 1.0 / float(sampleCount);
