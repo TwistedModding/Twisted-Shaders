@@ -683,6 +683,14 @@ void State::Save(ConfigMode a_configMode)
 	// too (dirty-tracked, so this is a no-op when nothing changed).
 	if (globals::features::effect11.loaded)
 		SettingManager::GetSingleton().Save();
+
+	// A real user save is the only signal that a Disable-at-Boot change (restart-
+	// gated) was actually intentional; record it so next boot's disk-cache mismatch
+	// can auto-resolve instead of holding for the "Rebuild Cache" menu action.
+	if (a_configMode == ConfigMode::USER) {
+		if (auto* shaderCache = globals::shaderCache)
+			shaderCache->MarkExpectedFeatureFlip();
+	}
 }
 
 bool State::ValidateCache(CSimpleIniA& a_ini)
