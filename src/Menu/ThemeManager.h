@@ -59,7 +59,7 @@ using json = nlohmann::json;
  *
  *     // Status indicator colors
  *     "StatusPalette": {
- *       "Disable": [0.5, 0.5, 0.5, 1.0],         // OIT_DISABLED elements
+ *       "Disable": [0.5, 0.5, 0.5, 1.0],         // Disabled elements
  *       "Error": [1.0, 0.4, 0.4, 1.0],           // Error messages
  *       "Warning": [1.0, 0.6, 0.2, 1.0],         // Warning messages
  *       "RestartNeeded": [0.4, 1.0, 0.4, 1.0],   // Restart required indicator
@@ -191,7 +191,7 @@ public:
 		static constexpr float SEPARATOR_THICKNESS = 3.0f;
 		static constexpr float UNDOCKED_ICON_ITEM_SPACING = 6.0f;
 		static constexpr float POPUP_BUTTON_WIDTH = 180.0f;
-		static constexpr float EDITOR_VIEWPORT_BACKGROUND_DIM_ALPHA = 0.35f;
+		static constexpr float EDITOR_VIEWPORT_BACKGROUND_DIM_ALPHA = 0.35f;  // Extra backdrop dim while the CS Editor viewport is open
 
 		// Feature header constants
 		static constexpr float DEFAULT_FEATURE_TITLE_SCALE = 1.5f;  // Default scale for feature title text

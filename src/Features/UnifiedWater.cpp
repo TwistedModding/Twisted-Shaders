@@ -280,9 +280,9 @@ bool UnifiedWater::MenuOpenCloseEventHandler::Register()
 namespace
 {
 	// Permissive sharing so a lingering handle on UWLoadOrder.hash never blocks a
-	// later attempt with ERROR_SHARING_VIOLATION -- reproduced directly: writes
-	// failed while SkyrimVR.exe was still running, succeeded once it exited.
-	// The retry only helps a transient locker (AV/indexer), not a persistent one.
+	// later attempt with ERROR_SHARING_VIOLATION - reproduced directly: writes to
+	// Data/ root failed while the game was running. The retry only helps a
+	// transient locker (AV/indexer), not a persistent one.
 	constexpr int kShareRetries = 3;
 	constexpr DWORD kShareRetryDelayMs = 50;
 
@@ -374,10 +374,10 @@ bool UnifiedWater::LoadOrderChanged()
 
 	addBytes(reinterpret_cast<const unsigned char*>(Plugin::VERSION.string().c_str()));
 
-	// Data/ root is subject to a persistent external lock while the game runs (reproduced:
-	// writes fail with ERROR_SHARING_VIOLATION for the whole session, unrelated to our own
-	// handles). Our plugin's own subfolder isn't -- SettingsUser.json writes there every
-	// session without issue -- so the hash lives there instead of directly under Data/.
+	// Data/ root is subject to a persistent external lock while the game runs (writes
+	// fail with ERROR_SHARING_VIOLATION for the whole session). Our plugin's own
+	// subfolder isn't - SettingsUser.json writes there every session without issue -
+	// so the hash lives there instead of directly under Data/.
 	const std::filesystem::path path = Util::PathHelpers::GetCommunityShaderPath() / "UWLoadOrder.hash";
 
 	uint64_t existingHash = 0;
