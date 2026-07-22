@@ -72,6 +72,7 @@ private:
 	void SetShadowMapResolution(int a_value);
 
 	std::vector<LiveSetting<float>> floatSettings;
+	std::vector<LiveSetting<int>> intSettings;
 	std::unique_ptr<LiveSetting<int>> shadowMapResolution;
 	int shadowMapResolutionIndex = 0;
 };

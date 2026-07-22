@@ -107,6 +107,15 @@ void DynamicSettings::DataLoaded()
 	shadowMapResolution = std::make_unique<LiveSetting<int>>("iShadowMapResolution:Display", -1, 16384, 528318, 415268,
 		T(TKEY("tooltip_shadow_map_resolution"), "Recommended is 1024 or higher, in texture-size increments. -1 and 16384 give the same result."));
 	SetShadowMapResolution(shadowMapResolution->initial);
+
+	// iMinGrassSize is a Type-A setting: the grass system reads the static Setting
+	// object's value field directly (verified against the AE address library --
+	// id 359422 resolves to that exact field), so the live write takes effect the
+	// next time a cell streams its grass in. Changes are not retroactive on cells
+	// already loaded around the player.
+	intSettings.clear();
+	intSettings.emplace_back("iMinGrassSize:Grass", 1, 400, 501114, 359422,
+		T(TKEY("tooltip_min_grass_size"), "Default is 20; raising it to 40+ thins dense grass for a large performance gain. Only affects cells loaded after the change."));
 }
 
 void DynamicSettings::SetShadowMapResolution(int a_value)
@@ -132,6 +141,14 @@ void DynamicSettings::DrawSettings()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", setting.tooltip.c_str());
 			ImGui::Text(T(TKEY("at_load_format"), "At load: %.2f"), setting.initial);
+		}
+	}
+
+	for (auto& setting : intSettings) {
+		ImGui::SliderInt(std::format("{}##{}", setting.name, setting.seId).c_str(), setting.liveValue, setting.min, setting.max);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", setting.tooltip.c_str());
+			ImGui::Text(T(TKEY("at_load_int_format"), "At load: %d"), setting.initial);
 		}
 	}
 
@@ -169,6 +186,8 @@ void DynamicSettings::WriteSettings()
 {
 	for (const auto& setting : floatSettings)
 		setting.WriteSetting();
+	for (const auto& setting : intSettings)
+		setting.WriteSetting();
 	shadowMapResolution->WriteSetting();
 	logger::info("[DynamicSettings] wrote {} settings to the INI collections", floatSettings.size() + 1);
 }
@@ -176,6 +195,8 @@ void DynamicSettings::WriteSettings()
 void DynamicSettings::RestoreInitial()
 {
 	for (auto& setting : floatSettings)
+		setting.RestoreInitial();
+	for (auto& setting : intSettings)
 		setting.RestoreInitial();
 	SetShadowMapResolution(shadowMapResolution->initial);
 }

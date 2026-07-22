@@ -554,6 +554,7 @@
     "feature.dynamic_settings.tooltip_lod_objects": "Default is 5. Low is 2.5. Medium is 3.5. High is 4.5. Ultra is 15. [fences, signs, dirt cliffs, objects]",
     "feature.dynamic_settings.tooltip_lod_objects_2": "Shared INI setting; the last one saved wins. [crops, shrubs, trees]",
     "feature.dynamic_settings.tooltip_lod_skycell": "Default is 1.",
+    "feature.dynamic_settings.tooltip_min_grass_size": "Default is 20; raising it to 40+ thins dense grass for a large performance gain. Only affects cells loaded after the change.",
     "feature.dynamic_settings.tooltip_shadow_distance": "Default is 2500. Low is 2000. Medium is 2500. High is 4000. Ultra is 8000. Recommended is 4000.",
     "feature.dynamic_settings.tooltip_shadow_map_resolution": "Recommended is 1024 or higher, in texture-size increments. -1 and 16384 give the same result.",
     "feature.dynamic_settings.tooltip_tree_load": "Default is 25000. Low is 12500. Medium is 25000. High is 40000. Ultra is 75000.",
