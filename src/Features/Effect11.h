@@ -79,7 +79,7 @@ public:
 		float SkyScatteringMoonGlowAmount;
 
 		float SkyScatteringMoonGlowRange;
-		float SkyScatteringCloudsLightingSunMinIntensity;
+		float SkyScatteringPadding;  // vacated by CloudsLightingSunMinIntensity removal; keeps 16-byte rows aligned
 		float SkyScatteringCloudsLightingSunMultiplier;
 		float SkyScatteringCloudsLightingMoonIntensity;
 
