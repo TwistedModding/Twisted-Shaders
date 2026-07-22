@@ -222,9 +222,25 @@ void ShadowCascadeExtension::EnforceCascadeCount()
 		return;
 	const auto desired = static_cast<uint32_t>(
 		std::clamp(setting->GetInteger(), 1, static_cast<int32_t>(RuntimeMaxCascades())));
-	if (light->shadowMapCount != desired) {
-		logger::info("ShadowCascadeExtension: cascade count {} -> {}", light->shadowMapCount, desired);
+	const uint32_t previous = light->shadowMapCount;
+	if (previous != desired) {
+		logger::info("ShadowCascadeExtension: cascade count {} -> {}", previous, desired);
 		light->shadowMapCount = desired;
+		// Newly activated cascades start fully faded out so their shadows ramp in instead
+		// of popping (a raw grow can flash a cascade slice that hasn't rendered this config
+		// yet). Shrinking needs no fade -- those cascades simply stop being sampled.
+		for (uint32_t c = previous; c < desired && c < kExtendedMaxCascades; c++)
+			cascadeFade[c] = 0.0f;
+	}
+
+	// Advance the fade every frame (not just on change) so an in-progress ramp completes.
+	const float dt = std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, 0.1f);
+	const float step = kCascadeFadeDuration > 0.0f ? dt / kCascadeFadeDuration : 1.0f;
+	for (uint32_t c = 0; c < kExtendedMaxCascades; c++) {
+		if (c < desired)
+			cascadeFade[c] = std::min(1.0f, cascadeFade[c] + step);
+		else
+			cascadeFade[c] = 1.0f;  // inactive lane: neutral so blend math never darkens
 	}
 }
 

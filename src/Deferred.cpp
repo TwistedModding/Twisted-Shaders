@@ -620,6 +620,13 @@ void Deferred::CopyShadowLightData()
 		ShadowCascadeExtension::WorldDistanceToShadowMapDepth(startSplits[3], cameraNear, cameraFar)
 	};
 
+	// Per-cascade fade-in weight so a cascade newly activated by raising iNumSplits ramps
+	// in. dd was value-initialized to zero, which would read as "fully lit" and blank all
+	// directional shadows, so this must always be written.
+	float cascadeFade[4];
+	ShadowCascadeExtension::GetCascadeFade(cascadeFade);
+	dd.CascadeFade = { cascadeFade[0], cascadeFade[1], cascadeFade[2], cascadeFade[3] };
+
 	if (globals::game::isVR)
 		SetShadowCascadeParameters(sunShadowLight->GetVRRuntimeData(), dd);
 	else

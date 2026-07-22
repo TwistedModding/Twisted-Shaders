@@ -41,6 +41,9 @@ struct DirectionalShadowLightData
 	uint FocusShadowCount;
 	uint CascadeCount;  // directional cascade count in [1..4]; 0 = no directional shadows
 	uint2 _pad0;
+	// Per-cascade fade-in weight in [0,1]; 1 = fully faded in. A cascade newly activated by
+	// raising the cascade count ramps from 0 so its shadows appear smoothly.
+	float4 CascadeFade;
 };
 
 StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t98);
@@ -75,6 +78,17 @@ void SelectShadowCascades(DirectionalShadowLightData shadowData, float viewDepth
 		const float blendEnd = shadowData.EndSplitDistances[primaryCascade];
 		cascadeBlendFactor = saturate((viewDepth - blendStart) / max(blendEnd - blendStart, 1e-4));
 	}
+}
+
+// Applies the per-cascade fade-in weight to a sampled shadow (1 = fully lit / visible,
+// 0 = fully shadowed). A cascade freshly activated by raising the cascade count fades its
+// shadow in from lit, so growing the count doesn't pop. Pass the same primary/secondary
+// cascades and blend factor used to sample; established cascades have weight 1 (no-op).
+float ApplyCascadeFadeIn(DirectionalShadowLightData shadowData, float shadowVisibility,
+	uint primaryCascade, uint secondaryCascade, float cascadeBlendFactor)
+{
+	const float fade = lerp(shadowData.CascadeFade[primaryCascade], shadowData.CascadeFade[secondaryCascade], cascadeBlendFactor);
+	return lerp(1.0, shadowVisibility, fade);
 }
 
 #if defined(VOLUMETRIC_SHADOWS)

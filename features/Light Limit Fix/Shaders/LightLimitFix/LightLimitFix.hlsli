@@ -239,6 +239,9 @@ namespace LightLimitFix
 			shadow = lerp(shadow, shadowBlend, cascadeSelect);
 		}
 
+		// Fade in a freshly-activated cascade (raising iNumSplits) so it doesn't pop.
+		shadow = ApplyCascadeFadeIn(shadowLightData, shadow, primaryCascade, secondaryCascade, needsBlending ? cascadeSelect : 0.0);
+
 		// Within cascade 1's far edge, fade LLF's PCF out before data ends.
 		shadow = lerp(shadow, farFallbackShadow, fadeFactor);
 

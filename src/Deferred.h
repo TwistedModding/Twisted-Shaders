@@ -45,13 +45,18 @@ public:
 		// Directional cascade count in [0..4]; 0 means no directional shadows this frame.
 		uint CascadeCount;
 		uint pad0[2];
+		// Per-cascade fade-in weight in [0,1]; 1 = fully faded in. A cascade newly
+		// activated by raising iNumSplits ramps from 0 so its shadows appear smoothly
+		// instead of popping in. Appended after the count fields so the earlier layout
+		// (and the inline t98 mirrors that only read element 0) is unaffected.
+		float4 CascadeFade;
 	};
 	STATIC_ASSERT_ALIGNAS_16(DirectionalShadowLightData);
 	// Size guard catches silent layout drift between this and the HLSL mirror
 	// in ShadowSampling.hlsli; any size change here corrupts every uploaded
 	// directional shadow record so we want it to fail at compile time.
-	// 12 float4x4 (Shadow + Inv + Focus) + 5 float4 (splits + depths + counts/pad).
-	static_assert(sizeof(DirectionalShadowLightData) == 12 * sizeof(float4x4) + 5 * sizeof(float4),
+	// 12 float4x4 (Shadow + Inv + Focus) + 6 float4 (splits + depths + counts/pad + fade).
+	static_assert(sizeof(DirectionalShadowLightData) == 12 * sizeof(float4x4) + 6 * sizeof(float4),
 		"DirectionalShadowLightData layout drifted from ShadowSampling.hlsli mirror");
 
 	struct alignas(16) ShadowLightData

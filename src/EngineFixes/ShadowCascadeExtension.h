@@ -114,6 +114,20 @@ struct ShadowCascadeExtension : EngineFix
 	static void EnforceCascadeCount();
 
 	/**
+	 * @brief Per-cascade fade-in weight in [0,1] (1 = fully faded in).
+	 *
+	 * Uploaded to the t98 buffer by Deferred::CopyShadowLightData and consumed by the
+	 * shadow shaders to ramp a freshly-activated cascade's shadows in when iNumSplits is
+	 * raised. Defaults to all-1 (no fade) so directional shadows are never accidentally
+	 * suppressed before EnforceCascadeCount has run.
+	 */
+	static void GetCascadeFade(float (&a_out)[4])
+	{
+		for (int i = 0; i < 4; i++)
+			a_out[i] = cascadeFade[i];
+	}
+
+	/**
 	 * @brief RAII: forces iNumSplits:Display to the extended boot maximum for a scope.
 	 *
 	 * Wrapped around the engine's render-target creation so the shadowmap depth-stencil
@@ -180,4 +194,9 @@ private:
 	/// Cascade count the engine allocated for at boot (captured on the first
 	/// EnforceCascadeCount call; 4 when the extension patches are live).
 	static inline uint32_t bootCascadeCount = 0;
+
+	/// Seconds a newly-activated cascade takes to ramp from lit to full shadow.
+	static constexpr float kCascadeFadeDuration = 0.25f;
+	/// Per-cascade fade-in weight; default 1 so shadows are full until a grow starts a ramp.
+	static inline float cascadeFade[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 };

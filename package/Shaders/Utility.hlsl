@@ -474,9 +474,13 @@ PS_OUTPUT main(PS_INPUT input)
 	DirectionalShadowLightData dirShadowData = DirectionalShadowLights[0];
 	float4 endSplitDepths;
 	float4 startSplitDepths;
+	// Per-cascade fade-in weight; 1 (no fade) unless the t98 upload matches this frame's
+	// cascade count and a cascade was just activated by raising iNumSplits.
+	float4 cascadeFade = float4(1, 1, 1, 1);
 	if (dirShadowData.CascadeCount == cascadeCount) {
 		endSplitDepths = dirShadowData.EndSplitDepths;
 		startSplitDepths = dirShadowData.StartSplitDepths;
+		cascadeFade = dirShadowData.CascadeFade;
 	} else {
 		endSplitDepths = float4(EndSplitDistances.x, EndSplitDistances.y, EndSplitDistances.z, EndSplitDistances.z);
 		startSplitDepths = float4(0.0, StartSplitDistances.y, StartSplitDistances.z, StartSplitDistances.z);
@@ -527,8 +531,13 @@ PS_OUTPUT main(PS_INPUT input)
 
 			float cascadeBlendFactor = smoothstep(0, 1, (shadowMapDepth - startSplitDepths[nextCascade]) / max(endSplitDepths[cascadeIndex] - startSplitDepths[nextCascade], 1e-6));
 			shadowVisibility = lerp(shadowVisibility, nextShadowVisibility, cascadeBlendFactor);
+			// Fade in the freshly-activated cascade(s) across the same blend so growing the
+			// cascade count doesn't pop.
+			shadowVisibility = lerp(1.0, shadowVisibility, lerp(cascadeFade[cascadeIndex], cascadeFade[nextCascade], cascadeBlendFactor));
 
 			shadowMapThreshold = AlphaTestRef.z;
+		} else {
+			shadowVisibility = lerp(1.0, shadowVisibility, cascadeFade[cascadeIndex]);
 		}
 
 		if (stencilValue != 0) {
