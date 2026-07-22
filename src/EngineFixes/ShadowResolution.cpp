@@ -59,6 +59,18 @@ namespace
 			p = nullptr;
 		}
 	}
+
+	// The renderer's stored per-target descriptors {width, height, arraySize, flags}. The
+	// shadowmap render viewport is the cascade camera's normalized [0..1] port scaled by
+	// THESE dims (not the texture's), so they must track a live resize or the cascades
+	// render into the wrong pixel rect of the recreated texture. The depth-stencil desc
+	// table's offset inside the bank differs per runtime (AE inserted render targets).
+	std::uint32_t* StoredDepthStencilDesc(std::uint32_t a_targetIndex)
+	{
+		static REL::Relocation<std::uintptr_t> bank{ RELOCATION_ID(524970, 411451) };
+		const std::uintptr_t descTable = bank.address() + (REL::Module::IsAE() ? 0xCB0 : 0xC78);
+		return reinterpret_cast<std::uint32_t*>(descTable + a_targetIndex * 0x10);
+	}
 }
 
 bool ShadowResolution::RecreateTarget(std::uint32_t a_targetIndex, std::uint32_t a_width, std::uint32_t a_height)
@@ -200,7 +212,20 @@ void ShadowResolution::Apply()
 		esram.texture->GetDesc(&desc);
 		bootResolution = desc.Width;
 		appliedResolution = desc.Width;
+
+		// Verify the stored-descriptor table location against the real boot texture before
+		// ever writing through it: on an executable build where the bank layout differs,
+		// live resolution changes are disabled instead of corrupting renderer state.
+		const auto* stored = StoredDepthStencilDesc(RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM);
+		descTableUsable = stored[0] == desc.Width && stored[1] == desc.Height;
+		if (!descTableUsable)
+			logger::warn(
+				"ShadowResolution: stored target desc mismatch ({}x{} vs texture {}x{}); "
+				"live shadow resolution disabled on this executable build",
+				stored[0], stored[1], desc.Width, desc.Height);
 	}
+	if (!descTableUsable)
+		return;
 
 	// Resolve the request: 0 = no change requested; <0 = "engine default" = boot resolution.
 	std::uint32_t desired = appliedResolution;
@@ -233,6 +258,22 @@ void ShadowResolution::Apply()
 		// here means nothing was resized, so the engine keeps rendering at appliedResolution.
 		pending = 0;
 		return;
+	}
+
+	// Publish the new size to the renderer's stored target descriptors: the shadowmap
+	// viewport is the cascade camera's normalized port scaled by these dims, so leaving
+	// them stale renders every cascade into the wrong pixel rect of the resized texture
+	// (the "broken cascades" failure). Use each target's real texture size (the VL target
+	// is a fraction of the cascade target).
+	for (const auto target : kShadowTargets) {
+		auto& ds = renderer->GetDepthStencilData().depthStencils[target];
+		if (!ds.texture)
+			continue;
+		D3D11_TEXTURE2D_DESC desc{};
+		ds.texture->GetDesc(&desc);
+		auto* stored = StoredDepthStencilDesc(static_cast<std::uint32_t>(target));
+		stored[0] = desc.Width;
+		stored[1] = desc.Height;
 	}
 
 	// Point both cached copies at the concrete new size: the viewport copy so UpdateCamera

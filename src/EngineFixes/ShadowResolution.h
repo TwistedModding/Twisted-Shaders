@@ -55,6 +55,7 @@ private:
 	static inline std::uint32_t bootResolution = 0;     ///< Resolution the engine booted at (native).
 	static inline std::uint32_t appliedResolution = 0;  ///< Current physical shadowmap size.
 	static inline int pending = 0;                      ///< Requested combo value; 0 = none, <0 = default.
+	static inline bool descTableUsable = false;         ///< Stored-desc table verified against the boot texture.
 
 	// Reasonable clamp so a bad request can't attempt a multi-GB allocation. 8192 is already
 	// ~1 GB for the 4-slice cascade array; the combo's 16384 clamps down to this.

@@ -358,17 +358,17 @@ void DynamicSettings::DataLoaded()
 
 void DynamicSettings::SetShadowMapResolution(int a_value)
 {
-	*shadowMapResolution->liveValue = a_value;
 	if (auto it = std::ranges::find(ShadowMapResolutions, a_value); it != ShadowMapResolutions.end()) {
 		shadowMapResolutionIndex = static_cast<int>(std::distance(ShadowMapResolutions.begin(), it));
 	} else {
 		shadowMapResolutionIndex = static_cast<int>(ShadowMapResolutions.size()) - 1;
-		*shadowMapResolution->liveValue = -1;
+		a_value = -1;
 	}
-	// Recreate the shadowmap textures at the frame boundary so the change is actually
-	// visible: the engine's cached copy the line above writes only scales the shader PCF
-	// radius, not the physical textures or the render viewport.
-	ShadowResolution::Request(*shadowMapResolution->liveValue);
+	// Hand the request to ShadowResolution instead of writing the engine's cached copy
+	// here: it recreates the textures at the frame boundary, then updates both cached
+	// copies and the renderer's stored target descs to the concrete resolved size — so
+	// the live global never briefly holds -1 or a size the textures don't have yet.
+	ShadowResolution::Request(a_value);
 }
 
 void DynamicSettings::DrawGroup(const std::string& a_group)
