@@ -11,6 +11,7 @@
 #include "../FeatureConstraints.h"
 #include "../Menu/Fonts.h"
 #include "../Menu/ThemeManager.h"
+#include "Utils/BootSnapshot.h"
 #include "Utils/Input.h"
 
 // Forward declarations
@@ -998,6 +999,131 @@ namespace Util
 		void WrappedInfo(const char* fmt, ...) IM_FMTARGS(1);
 		void Disabled(const char* fmt, ...) IM_FMTARGS(1);
 		void WrappedDisabled(const char* fmt, ...) IM_FMTARGS(1);
+		void RestartNeeded(const char* fmt, ...) IM_FMTARGS(1);
+		void WrappedRestartNeeded(const char* fmt, ...) IM_FMTARGS(1);
+	}
+
+	// Restart-required settings UI helpers.
+	namespace UI
+	{
+		template <typename SettingsT, typename T>
+		inline void DrawSettingDiff(const Util::Settings::BootSnapshot<SettingsT>& snapshot, const SettingsT& live, T SettingsT::* field)
+		{
+			if (!snapshot.IsLatched()) {
+				return;
+			}
+			const auto* info = snapshot.FindField(field);
+			if (!info) {
+				return;
+			}
+			if (!snapshot.HasPendingChange(live, field)) {
+				return;
+			}
+
+			if constexpr (std::is_same_v<T, bool>) {
+				const bool boot = snapshot.Boot(field);
+				Util::Text::RestartNeeded(
+					"Pending restart: %s changed (active = %s, selected = %s).",
+					info->label,
+					boot ? "on" : "off",
+					(live.*field) ? "on" : "off");
+				return;
+			}
+			if constexpr (std::is_integral_v<T>) {
+				const auto boot = static_cast<long long>(snapshot.Boot(field));
+				const auto selected = static_cast<long long>(live.*field);
+				Util::Text::RestartNeeded(
+					"Pending restart: %s changed (active = %lld, selected = %lld).",
+					info->label,
+					boot,
+					selected);
+				return;
+			}
+			if constexpr (std::is_floating_point_v<T>) {
+				const double boot = static_cast<double>(snapshot.Boot(field));
+				const double selected = static_cast<double>(live.*field);
+				Util::Text::RestartNeeded(
+					"Pending restart: %s changed (active = %.3f, selected = %.3f).",
+					info->label,
+					boot,
+					selected);
+				return;
+			}
+
+			Util::Text::RestartNeeded("Pending restart: %s changed.", info->label);
+		}
+
+		template <typename SettingsT>
+		inline void DrawPendingBanners(const Util::Settings::BootSnapshot<SettingsT>& snapshot,
+			const SettingsT& live,
+			std::span<const Util::Settings::RestartFieldInfo> fields)
+		{
+			if (!snapshot.IsLatched()) {
+				return;
+			}
+			for (const auto& field : fields) {
+				if (snapshot.HasPendingChange(live, field)) {
+					Util::Text::RestartNeeded("Pending restart: %s changed.", field.label);
+				}
+			}
+		}
+
+		// One-call wrapper for a restart-gated ImGui control. Call IMMEDIATELY
+		// AFTER the control (Checkbox / SliderInt / Combo / etc.) so the
+		// HoverTooltipWrapper attaches to that control. Does two things:
+		//   1. If hovered, renders a tooltip via HoverTooltipWrapper (the
+		//      codebase's dominant tooltip pattern, used 296+ times -- gives
+		//      a consistent Subtext font role and viewport-clamped placement)
+		//      with the standard "Requires a game restart to change." suffix
+		//      appended after the caller-supplied body.
+		//   2. Calls DrawSettingDiff outside the hover scope to render the
+		//      "Pending restart" banner when the live value diverges from
+		//      the boot snapshot.
+		//
+		// Two overloads:
+		//   - `const char* body` for the simple single-string case.
+		//   - Callable `body` for multi-line tooltips that already use
+		//     HoverTooltipWrapper-style content (multiple ImGui::Text /
+		//     TextWrapped calls). The callable runs inside the
+		//     HoverTooltipWrapper RAII scope so callers can use any ImGui
+		//     text primitive.
+		//
+		// Pass nullptr / empty body to render just the suffix.
+		template <typename SettingsT, typename T>
+		inline void RestartGatedAnnotate(const Util::Settings::BootSnapshot<SettingsT>& snapshot,
+			const SettingsT& live,
+			T SettingsT::* field,
+			const char* tooltipBody = nullptr)
+		{
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				if (tooltipBody && tooltipBody[0]) {
+					ImGui::TextUnformatted(tooltipBody);
+					ImGui::Spacing();
+				}
+				ImGui::TextUnformatted("Requires a game restart to change.");
+			}
+			DrawSettingDiff(snapshot, live, field);
+		}
+
+		template <typename SettingsT, typename T, typename Body>
+		// body is invoked as an lvalue (`body()` below). Constrain on
+		// `Body&` so a non-const-callable, move-only, or otherwise
+		// lvalue-only invocable is not falsely rejected -- the prior
+		// `std::invocable<Body>` form tested invocation on a forwarded-as
+		// expression that may decay to rvalue and reject lvalue-only types.
+			requires std::invocable<Body&>
+		inline void RestartGatedAnnotate(const Util::Settings::BootSnapshot<SettingsT>& snapshot,
+			const SettingsT& live,
+			T SettingsT::* field,
+			Body&& body)
+		{
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				body();
+				ImGui::Spacing();
+				ImGui::TextUnformatted("Requires a game restart to change.");
+			}
+			DrawSettingDiff(snapshot, live, field);
+		}
 	}
 
 	/**

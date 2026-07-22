@@ -1607,6 +1607,11 @@ namespace Util
 			return globals::menu->GetTheme().StatusPalette.Disable;
 		}
 
+		ImVec4 GetRestartNeeded()
+		{
+			return globals::menu->GetTheme().StatusPalette.RestartNeeded;
+		}
+
 	}
 
 	namespace Text
@@ -1642,6 +1647,8 @@ namespace Util
 		va_end(args);                                      \
 	}
 
+		UTIL_TEXT(RestartNeeded, GetRestartNeeded)
+		UTIL_TEXT_WRAPPED(WrappedRestartNeeded, GetRestartNeeded)
 		UTIL_TEXT(Warning, GetWarning)
 		UTIL_TEXT_WRAPPED(WrappedWarning, GetWarning)
 		UTIL_TEXT(Error, GetError)
