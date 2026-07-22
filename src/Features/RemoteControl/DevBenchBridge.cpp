@@ -442,6 +442,10 @@ namespace
 				{ "totalTasks", cache->GetTotalTasks() },
 				{ "failedTasks", cache->GetFailedTasks() },
 				{ "currentFailedCount", cache->GetCurrentFailedCount() },
+				{ "diskHitTasks", cache->GetDiskHitTasks() },
+				{ "digestDecidedTasks", cache->GetDigestDecidedTasks() },
+				{ "digestComputeCount", cache->GetDigestComputeCount() },
+				{ "digestComputeTimeUs", cache->GetDigestComputeTimeUs() },
 				{ "frame_count", EnqueuedFrame() },
 			};
 		}
@@ -781,7 +785,7 @@ namespace DevBenchBridge
 		dvb->RegisterTool("communityshaders.feature", featureDesc, &FeatureToolHandler, nullptr);
 
 		static constexpr const char* inspectDesc =
-			R"({"description":"Read non-feature Twisted Shaders engine state. Kind-dispatched; response is a JSON object. kind=state -> {plugin,frame_count}. kind=shadercache -> {compiling,completedTasks,totalTasks,failedTasks,currentFailedCount,frame_count}. kind=profiler -> {totalGpuMs,totalCpuMs,frame_count,passes:[{name,gpuMs,gpuAvgMs,gpuP95Ms,gpuP99Ms,cpuMs,cpuAvgMs,gpuHistory:[...]}]}; optional filter param to match pass names. kind=shadows -> Light Limit Fix shadow-scheduler/atlas diagnostics {valid,frame,total,chosen,excess,invalid*,slotsInUse,lights:[{ptr,reason}],slots:[...],classes,atlas,budget}; the scheduler fills this only while the settings menu is open or a dump was recently requested — calling this primes it, so if valid==false poll again after a frame.","readOnly":true,"inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["state","shadercache","profiler","shadows"]},"filter":{"type":"string"}},"required":["kind"]}})";
+			R"({"description":"Read non-feature Twisted Shaders engine state. Kind-dispatched; response is a JSON object. kind=state -> {plugin,frame_count}. kind=shadercache -> {compiling,completedTasks,totalTasks,failedTasks,currentFailedCount,diskHitTasks,digestDecidedTasks,digestComputeCount,digestComputeTimeUs,frame_count} — digestDecidedTasks counts disk-cache validity checks resolved by the content-digest manifest rather than the mtime fallback. kind=profiler -> {totalGpuMs,totalCpuMs,frame_count,passes:[{name,gpuMs,gpuAvgMs,gpuP95Ms,gpuP99Ms,cpuMs,cpuAvgMs,gpuHistory:[...]}]}; optional filter param to match pass names. kind=shadows -> Light Limit Fix shadow-scheduler/atlas diagnostics {valid,frame,total,chosen,excess,invalid*,slotsInUse,lights:[{ptr,reason}],slots:[...],classes,atlas,budget}; the scheduler fills this only while the settings menu is open or a dump was recently requested — calling this primes it, so if valid==false poll again after a frame.","readOnly":true,"inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["state","shadercache","profiler","shadows"]},"filter":{"type":"string"}},"required":["kind"]}})";
 		dvb->RegisterTool("communityshaders.inspect", inspectDesc, &InspectToolHandler, nullptr);
 
 		static constexpr const char* shadercacheDesc =
