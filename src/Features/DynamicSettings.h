@@ -6,10 +6,17 @@
 /**
  * @brief Live editor for engine INI settings that the game caches in static globals.
  *
- * Each entry binds directly to the engine's cached value (resolved through the
- * Address Library), so slider changes apply immediately in-game without a restart.
- * Values can optionally be written back to the INIs or restored to their at-load
- * state. Ported from the standalone "Dynamic Settings" SKSE plugin; the original
+ * Two binding modes:
+ * - Cached (Type B): the renderer reads a separate cached copy of the INI value, so the
+ *   entry binds directly to that copy through the Address Library (SE/AE id pair) and
+ *   writes apply immediately. The RE::Setting object is kept in sync so engine cache
+ *   refreshes (e.g. RefreshINI or LightLimitFix's shadow-distance refresh) don't undo
+ *   the slider.
+ * - Setting-bound (Type A): the renderer reads the static RE::Setting object's value
+ *   field every frame, so the entry binds to the Setting resolved by name -- no Address
+ *   Library id needed, and it works unchanged on every game version.
+ * Values can optionally be written back to the INIs or restored to their at-load state.
+ * Ported from the standalone "Dynamic Settings" SKSE plugin; the original
  * SKSEMenuFramework UI is replaced by the native settings menu.
  */
 struct DynamicSettings : Feature
@@ -20,27 +27,46 @@ public:
 	/**
 	 * @brief One engine setting exposed for live adjustment.
 	 *
-	 * `liveValue` points at the engine's cached copy of the INI setting (NOT the
-	 * RE::Setting object), so writes take effect on the next frame that reads it.
+	 * `liveValue` points at whatever the renderer actually reads each frame: the
+	 * engine's cached copy for Address-Library-bound entries (seId != 0), or the
+	 * RE::Setting object's own value field for name-bound entries (seId == 0).
 	 */
 	template <typename T>
 	struct LiveSetting
 	{
 		T* liveValue = nullptr;
+		RE::Setting* setting = nullptr;  ///< Backing RE::Setting (null if not found)
 		T initial{};
 		T min{};
 		T max{};
 		std::string name;     ///< INI key, e.g. "fShadowDistance:Display" (not translated)
 		std::string tooltip;  ///< Localized guidance text (captured at DataLoaded)
+		std::string group;    ///< Localized section header this entry renders under
 		std::uint64_t seId = 0;
 
-		LiveSetting(std::string a_name, T a_min, T a_max, std::uint64_t a_seId, std::uint64_t a_aeId, std::string a_tooltip);
+		/// Cached-global binding (Type B): live value lives at the SE/AE Address Library id.
+		LiveSetting(std::string a_group, std::string a_name, T a_min, T a_max, std::uint64_t a_seId, std::uint64_t a_aeId, std::string a_tooltip);
+		/// Setting-bound (Type A): live value is the RE::Setting's own data field.
+		LiveSetting(std::string a_group, std::string a_name, T a_min, T a_max, std::string a_tooltip);
 
-		void RestoreInitial() { *liveValue = initial; }
+		void RestoreInitial()
+		{
+			if (liveValue) {
+				*liveValue = initial;
+				SyncSettingObject();
+			}
+		}
 		/// Reads the current INI/prefs value through the settings collections.
 		T GetIniValue() const;
 		/// Copies the live value into the RE::Setting and persists it to the INIs.
 		void WriteSetting() const;
+		/// Mirrors the live value into the RE::Setting's data field (no file write), so
+		/// engine-side cache refreshes re-derive from the edited value instead of the
+		/// stale INI one.
+		void SyncSettingObject() const;
+
+	private:
+		void FinishInit(T a_min, T a_max);
 	};
 
 	// Feature overrides
@@ -53,8 +79,8 @@ public:
 	std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return { T("feature.dynamic_settings.description", "Adjust engine INI settings live, without restarting the game."),
-			{ T("feature.dynamic_settings.key_feature_1", "Shadow, LOD, grass, and terrain draw distances applied instantly"),
-				T("feature.dynamic_settings.key_feature_2", "Shadow map resolution switching"),
+			{ T("feature.dynamic_settings.key_feature_1", "Shadow, LOD, grass, tree, water, decal, and terrain settings applied instantly"),
+				T("feature.dynamic_settings.key_feature_2", "Shadow map resolution switching and engine effect toggles"),
 				T("feature.dynamic_settings.key_feature_3", "Save tweaked values back to the INIs, or restore the at-load values") } };
 	}
 
@@ -66,13 +92,19 @@ public:
 	/// Restores every exposed setting to the value it had when the game loaded.
 	void RestoreInitial();
 
-private:
 	/// Looks a setting up in the prefs collection first, then the base collection.
+	/// Falls back to the bare name (before ':') for settings the engine registers
+	/// without a section suffix (e.g. fSkyCellRefFadeDistance).
 	static RE::Setting* GetGameSetting(std::string_view a_name);
+
+private:
 	void SetShadowMapResolution(int a_value);
+	void DrawGroup(const std::string& a_group);
 
 	std::vector<LiveSetting<float>> floatSettings;
 	std::vector<LiveSetting<int>> intSettings;
+	std::vector<LiveSetting<bool>> boolSettings;
+	std::vector<std::string> groupOrder;
 	std::unique_ptr<LiveSetting<int>> shadowMapResolution;
 	int shadowMapResolutionIndex = 0;
 };
