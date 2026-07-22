@@ -878,7 +878,8 @@ float GetFresnelValue(float3 normal, float3 viewDirection)
 	float viewAngle = 1 - saturate(dot(-viewDirection, actualNormal));
 
 	if (SharedData::enbSettings.EnableWater) {
-		float fresnelRI = pow(FresnelRI.x, SharedData::enbSettings.WaterFresnelMultiplier);
+		// max(): FresnelRI.x is a reflectance (never negative); silences fxc X3571 on pow.
+		float fresnelRI = pow(max(FresnelRI.x, 0.0), SharedData::enbSettings.WaterFresnelMultiplier);
 		float fresnel = (1 - fresnelRI) * pow(viewAngle, 5) + fresnelRI;
 		fresnel = lerp(SharedData::enbSettings.WaterFresnelMin, SharedData::enbSettings.WaterFresnelMax, fresnel);
 		return fresnel * SharedData::enbSettings.WaterReflectionAmount;
