@@ -93,6 +93,12 @@ void DynamicSettings::DataLoaded()
 		T(TKEY("tooltip_lod_skycell"), "Default is 1."));
 	floatSettings.emplace_back("fGrassStartFadeDistance:Grass", 0.0f, 20000.0f, 527758, 414681,
 		T(TKEY("tooltip_grass_fade"), "Default is 3500. Low is 0. Medium is 3000. High is 5000. Ultra is 7000."));
+	// Binds the engine's live fade-length global (SetGrassFade's end-start result), which
+	// equals fGrassFadeRange 1:1 unless start+range exceeds the grass cell-extent cap.
+	// Traced + id-verified on both 1.5.97 and 1.6.1170 (same consumer as the start-fade
+	// global the original mod already exposed).
+	floatSettings.emplace_back("fGrassFadeRange:Grass", 0.0f, 20000.0f, 527759, 414682,
+		T(TKEY("tooltip_grass_fade_range"), "Length of the fade band past the grass fade start distance. Default is 3000. Applies instantly; clamped by the loaded grass cell extent."));
 	floatSettings.emplace_back("fTreeLoadDistance:TerrainManager", 12500.0f, 80000.0f, 508319, 379934,
 		T(TKEY("tooltip_tree_load"), "Default is 25000. Low is 12500. Medium is 25000. High is 40000. Ultra is 75000."));
 	floatSettings.emplace_back("fBlockLevel0Distance:TerrainManager", 15000.0f, 40000.0f, 508313, 379925,
