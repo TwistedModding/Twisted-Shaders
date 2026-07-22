@@ -31,7 +31,12 @@ if not exist "%VSWHERE%" (
     echo ERROR: vswhere.exe not found; run from a VS x64 developer prompt instead
     exit /b 1
 )
-"%VSWHERE%" -latest -products * -property installationPath > "%TEMP%\cs_vsinstall.txt"
+rem -requires VC.Tools: without it, -latest can match non-C++ products that register
+rem as VS instances (e.g. SQL Server Management Studio) and vcvars64.bat won't exist.
+rem -prerelease: the VS 18 Insiders toolchain (which the build trees are configured
+rem against) registers as prerelease and would otherwise be skipped for VS2022, whose
+rem older STL cannot link vcpkg libs built by the newer toolset.
+"%VSWHERE%" -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > "%TEMP%\cs_vsinstall.txt"
 set /p VSINSTALL=<"%TEMP%\cs_vsinstall.txt"
 del "%TEMP%\cs_vsinstall.txt" >nul 2>&1
 if not defined VSINSTALL (

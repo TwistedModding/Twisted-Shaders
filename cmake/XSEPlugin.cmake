@@ -131,6 +131,8 @@ if(MSVC)
 		/Zc:trigraphs
 		/Zc:wchar_t
 		/wd4200 # nonstandard extension used : zero-sized array in struct/union
+		/bigobj # heavily-templated TUs (e.g. LightLimitFix/ShadowFormula.cpp) exceed the
+		        # default COFF section limit under /Od (Dev-Fast) builds
 	)
 
 	# /MP (multi-process compilation) only for MSBuild; Ninja handles parallelism itself
