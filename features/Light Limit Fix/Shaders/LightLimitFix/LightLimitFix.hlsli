@@ -163,8 +163,9 @@ namespace LightLimitFix
 	Texture2D<float> ShadowAtlasTex : register(t104);
 	Texture2DArray<float> DirectionalShadowCascades : register(t99);
 
-	// LLF has directional data only for cascades 0/1. The engine mask can be
-	// stale or zeroed under LLF, so pixels past cascade 1 must fade to lit.
+	// Directional cascade data covers CascadeCount cascades (up to 4 with the
+	// ShadowCascadeExtension engine fix). The engine mask can be stale or zeroed
+	// under LLF, so pixels past the last cascade must fade to lit.
 	float GetDirectionalShadow(float3 worldPosition, float3 worldPositionWS, float2x2 rotationMatrix, uint eyeIndex, float engineMaskShadow, out float llfCoverage)
 	{
 		DirectionalShadowLightData shadowLightData = DirectionalShadowLights[0];
@@ -172,35 +173,35 @@ namespace LightLimitFix
 		float shadowMapDepth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(worldPosition, eyeIndex));
 		const float farFallbackShadow = 1.0;
 
-		// Past cascade 1 there is no LLF cascade data.
-		if (shadowMapDepth > shadowLightData.EndSplitDistances.y) {
+		// Past the last cascade there is no directional cascade data.
+		const float cascadeFarDistance = GetShadowCascadeFarDistance(shadowLightData);
+		if (shadowMapDepth > cascadeFarDistance) {
 			llfCoverage = 0.0;
 			return farFallbackShadow;
 		}
 
-		// Blend from LLF PCF deep in cascade 1 toward lit as we approach
-		// cascade 1's far edge, avoiding a hard discontinuity.
+		// Blend from LLF PCF deep in the last cascade toward lit as we approach
+		// its far edge, avoiding a hard discontinuity.
 		//
 		// Previous formula used `dot(worldPosition, worldPosition) /
 		// EndSplitDistances.y` -- dimensionally wrong (length^2 / length)
 		// AND inverted (close pixels got engineMaskShadow, far got LLF).
 		// Because `worldPosition` is camera-relative in Skyrim's vertex
-		// output, that produced a visible ~sqrt(EndSplitDistances.y)-radius
-		// ring around the camera that moved with the player -- a clear
-		// HMD-tracked artifact in VR. Switching to linear `shadowMapDepth`
-		// and reversing the blend direction makes the handoff a smooth
-		// world-anchored transition at the cascade boundary.
-		float fadeFactor = smoothstep(shadowLightData.EndSplitDistances.y * 0.8,
-			shadowLightData.EndSplitDistances.y,
+		// output, that produced a visible ring around the camera that moved
+		// with the player -- a clear HMD-tracked artifact in VR. Switching to
+		// linear `shadowMapDepth` and reversing the blend direction makes the
+		// handoff a smooth world-anchored transition at the cascade boundary.
+		float fadeFactor = smoothstep(cascadeFarDistance * 0.8,
+			cascadeFarDistance,
 			shadowMapDepth);
 		llfCoverage = 1.0 - fadeFactor;
 
-		// Compute cascade blend factor
-		float cascadeSelect = smoothstep(shadowLightData.StartSplitDistances.y, shadowLightData.EndSplitDistances.x, shadowMapDepth);
-
-		// Determine which cascade(s) to sample
-		uint primaryCascade = cascadeSelect;
-		bool needsBlending = (cascadeSelect > 0.0) && (cascadeSelect < 1.0);
+		// Determine which cascade(s) to sample and the blend between them
+		uint primaryCascade;
+		uint secondaryCascade;
+		float cascadeSelect;
+		SelectShadowCascades(shadowLightData, shadowMapDepth, primaryCascade, secondaryCascade, cascadeSelect);
+		bool needsBlending = (cascadeSelect > 0.0) && (secondaryCascade != primaryCascade);
 
 		// Transform ray to light space for primary cascade
 		float3 positionLS = mul(shadowLightData.ShadowProj[primaryCascade], float4(worldPositionWS, 1)).xyz;
@@ -221,8 +222,6 @@ namespace LightLimitFix
 		// Blend with secondary cascade if needed
 		[branch] if (needsBlending)
 		{
-			uint secondaryCascade = 1 - primaryCascade;
-
 			positionLS = mul(shadowLightData.ShadowProj[secondaryCascade], float4(worldPositionWS, 1)).xyz;
 			positionLS.z -= DirectionalBias;
 

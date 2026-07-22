@@ -2,6 +2,7 @@
 
 #include <DDSTextureLoader.h>
 
+#include "EngineFixes/ShadowCascadeExtension.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
@@ -595,9 +596,29 @@ void Deferred::CopyShadowLightData()
 	DirectionalShadowLightData dd{};
 	auto context = globals::d3d::context;
 
-	auto& dirData = sunShadowLight->GetShadowDirectionalLightRuntimeData();
-	dd.EndSplitDistances = { dirData.endSplitDistances[0], dirData.endSplitDistances[1] };
-	dd.StartSplitDistances = { dirData.startSplitDistances[0], dirData.startSplitDistances[1] };
+	// Split distances come from the cascade extension so the relocated 4-slot arrays are
+	// used when the engine patches are live (reading the CommonLib fields directly would
+	// return the dead vanilla slots in that case).
+	float startSplits[4];
+	float endSplits[4];
+	dd.CascadeCount = ShadowCascadeExtension::GetSplitDistances(sunShadowLight, startSplits, endSplits);
+	dd.EndSplitDistances = { endSplits[0], endSplits[1], endSplits[2], endSplits[3] };
+	dd.StartSplitDistances = { startSplits[0], startSplits[1], startSplits[2], startSplits[3] };
+
+	const float cameraNear = *globals::game::cameraNear;
+	const float cameraFar = *globals::game::cameraFar;
+	dd.EndSplitDepths = {
+		ShadowCascadeExtension::WorldDistanceToShadowMapDepth(endSplits[0], cameraNear, cameraFar),
+		ShadowCascadeExtension::WorldDistanceToShadowMapDepth(endSplits[1], cameraNear, cameraFar),
+		ShadowCascadeExtension::WorldDistanceToShadowMapDepth(endSplits[2], cameraNear, cameraFar),
+		ShadowCascadeExtension::WorldDistanceToShadowMapDepth(endSplits[3], cameraNear, cameraFar)
+	};
+	dd.StartSplitDepths = {
+		ShadowCascadeExtension::WorldDistanceToShadowMapDepth(startSplits[0], cameraNear, cameraFar),
+		ShadowCascadeExtension::WorldDistanceToShadowMapDepth(startSplits[1], cameraNear, cameraFar),
+		ShadowCascadeExtension::WorldDistanceToShadowMapDepth(startSplits[2], cameraNear, cameraFar),
+		ShadowCascadeExtension::WorldDistanceToShadowMapDepth(startSplits[3], cameraNear, cameraFar)
+	};
 
 	if (globals::game::isVR)
 		SetShadowCascadeParameters(sunShadowLight->GetVRRuntimeData(), dd);

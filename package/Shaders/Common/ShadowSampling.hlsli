@@ -25,19 +25,57 @@
 // XMMATRIX layout written by XMStoreFloat4x4 on the C++ side.
 struct DirectionalShadowLightData
 {
-	column_major float4x4 ShadowProj[2];
-	column_major float4x4 InvShadowProj[2];
-	float2 EndSplitDistances;
-	float2 StartSplitDistances;
+	column_major float4x4 ShadowProj[4];
+	column_major float4x4 InvShadowProj[4];
+	// World-space cascade split distances, one lane per cascade; lanes at or past
+	// CascadeCount repeat the last cascade's values.
+	float4 EndSplitDistances;
+	float4 StartSplitDistances;
+	// Post-projection depth equivalents (used by the Utility.hlsl shadow mask).
+	float4 EndSplitDepths;
+	float4 StartSplitDepths;
 	// Focus shadow projections (per FocusShadowActor, max 4). Sample at
 	// kSHADOWMAPS slice (4 + i) using FocusShadowProj[i]; only entries with
 	// index < FocusShadowCount are valid.
 	column_major float4x4 FocusShadowProj[4];
 	uint FocusShadowCount;
-	uint3 _pad0;
+	uint CascadeCount;  // directional cascade count in [1..4]; 0 = no directional shadows
+	uint2 _pad0;
 };
 
 StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t98);
+
+// World-space distance at which directional cascade shadows end.
+float GetShadowCascadeFarDistance(DirectionalShadowLightData shadowData)
+{
+	return shadowData.EndSplitDistances[max(shadowData.CascadeCount, 1u) - 1];
+}
+
+// Selects the primary cascade for a linear view depth, the neighbouring cascade to blend
+// toward, and the [0,1] blend factor inside the overlap region between them. Valid for any
+// CascadeCount in [1..4]; callers reject depths past GetShadowCascadeFarDistance first.
+// When no blend applies (deep inside a cascade, or in the last cascade) the secondary
+// equals the primary and the factor is 0.
+void SelectShadowCascades(DirectionalShadowLightData shadowData, float viewDepth,
+	out uint primaryCascade, out uint secondaryCascade, out float cascadeBlendFactor)
+{
+	const uint cascadeCount = max(shadowData.CascadeCount, 1u);
+	primaryCascade = 0;
+	[unroll] for (uint i = 1; i < 4; i++) {
+		if (i < cascadeCount && viewDepth > shadowData.EndSplitDistances[i - 1])
+			primaryCascade = i;
+	}
+	secondaryCascade = min(primaryCascade + 1, cascadeCount - 1);
+	if (secondaryCascade == primaryCascade) {
+		cascadeBlendFactor = 0.0;
+	} else {
+		// The next cascade starts before the current one ends (fSplitOverlap); ramp
+		// across that shared band.
+		const float blendStart = shadowData.StartSplitDistances[secondaryCascade];
+		const float blendEnd = shadowData.EndSplitDistances[primaryCascade];
+		cascadeBlendFactor = saturate((viewDepth - blendStart) / max(blendEnd - blendStart, 1e-4));
+	}
+}
 
 #if defined(VOLUMETRIC_SHADOWS)
 #	include "VolumetricShadows/VolumetricShadows.hlsli"

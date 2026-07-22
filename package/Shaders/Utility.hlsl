@@ -4,6 +4,14 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
+
+#if defined(PSHADER) && defined(RENDER_SHADOWMASK)
+// t98 cascade data (Deferred::CopyShadowLightData): the engine's PerTechnique constants
+// only carry three cascade split planes, so the 4-cascade shadow mask reads the full set
+// from the shared structured buffer. Pixel stage only: the helpers reference lighting
+// functions that don't resolve in the vertex stage.
+#	include "Common/ShadowSampling.hlsli"
+#endif
 #if defined(RENDER_SHADOWMASK) || defined(RENDER_SHADOWMASKSPOT) || defined(RENDER_SHADOWMASKPB) || defined(RENDER_SHADOWMASKDPB)
 #	define RENDER_SHADOWMASK_ANY
 #endif
@@ -279,8 +287,8 @@ cbuffer PerTechnique : register(b0)
 {
 	float4 VPOSOffset : packoffset(c0);
 	float4 ShadowSampleParam : packoffset(c1);    // fPoissonRadiusScale / iShadowMapResolution in z and w
-	float4 EndSplitDistances : packoffset(c2);    // cascade end distances int xyz, cascade count int z
-	float4 StartSplitDistances : packoffset(c3);  // cascade start ditances int xyz, 4 int z
+	float4 EndSplitDistances : packoffset(c2);    // cascade end depths in xyz (.z = LAST cascade's end), cascade count in w
+	float4 StartSplitDistances : packoffset(c3);  // cascade start depths in xyz, focus-shadow base slice (4) in w
 	float4 FocusShadowFadeParam : packoffset(c4);
 }
 
@@ -298,9 +306,15 @@ cbuffer PerGeometry : register(b2)
 	float4 ShadowLightParam : packoffset(c3);  // Falloff in x, ShadowDistance squared in z
 	float4x3 FocusShadowMapProj[4] : packoffset(c4);
 #	if defined(RENDER_SHADOWMASK)
-	float4x3 ShadowMapProj[3] : packoffset(c16);  // 16, 19, 22
+	// 4 cascade slots (16, 19, 22, 25); the engine's WriteShadowProjections fills one per
+	// cascade by reflection, and ShaderCache provides a private constant buffer for the
+	// resulting 28-register PerGeometry (past the engine pool's bounds).
+	float4x3 ShadowMapProj[4] : packoffset(c16);
 #	elif defined(RENDER_SHADOWMASKSPOT) || defined(RENDER_SHADOWMASKPB) || defined(RENDER_SHADOWMASKDPB)
-	float4x4 ShadowMapProj[3] : packoffset(c16);
+	// Only [0] is ever referenced or written for non-directional masks. Declaring [3]
+	// (as vanilla's source did) reflects a 28-register buffer, which indexes past the
+	// engine's 28-entry PerGeometry pool and used to hand these techniques a null buffer.
+	float4x4 ShadowMapProj[1] : packoffset(c16);
 #	endif
 }
 
@@ -452,23 +466,33 @@ PS_OUTPUT main(PS_INPUT input)
 	if (SharedData::InInterior)
 		shadowColor = float4(0, 0, 0, 0);
 
-	if (EndSplitDistances.z >= shadowMapDepth) {
-		float4x3 lightProjectionMatrix = ShadowMapProj[0];
-		float shadowMapThreshold = AlphaTestRef.y;
-		float cascadeIndex = 0;
-		if (2.5 < EndSplitDistances.w && EndSplitDistances.y < shadowMapDepth) {
-			lightProjectionMatrix = ShadowMapProj[2];
-			shadowMapThreshold = AlphaTestRef.z;
-			cascadeIndex = 2;
-		} else if (EndSplitDistances.x < shadowMapDepth) {
-			lightProjectionMatrix = ShadowMapProj[1];
-			shadowMapThreshold = AlphaTestRef.z;
-			cascadeIndex = 1;
+	// Depth-space split planes for up to 4 cascades. The engine cbuffer only has three
+	// end-distance lanes (with 4 cascades .z holds the LAST cascade's end, so cascade 2's
+	// own end is unavailable there); the t98 upload carries the full set. Fall back to
+	// reconstructing the vanilla 3-cascade planes when the upload isn't available yet.
+	const uint cascadeCount = clamp(uint(EndSplitDistances.w), 1u, 4u);
+	DirectionalShadowLightData dirShadowData = DirectionalShadowLights[0];
+	float4 endSplitDepths;
+	float4 startSplitDepths;
+	if (dirShadowData.CascadeCount == cascadeCount) {
+		endSplitDepths = dirShadowData.EndSplitDepths;
+		startSplitDepths = dirShadowData.StartSplitDepths;
+	} else {
+		endSplitDepths = float4(EndSplitDistances.x, EndSplitDistances.y, EndSplitDistances.z, EndSplitDistances.z);
+		startSplitDepths = float4(0.0, StartSplitDistances.y, StartSplitDistances.z, StartSplitDistances.z);
+	}
+
+	if (endSplitDepths[cascadeCount - 1] >= shadowMapDepth) {
+		uint cascadeIndex = 0;
+		[unroll] for (uint ci = 1; ci < 4; ci++) {
+			if (ci < cascadeCount && endSplitDepths[ci - 1] < shadowMapDepth)
+				cascadeIndex = ci;
 		}
+		float shadowMapThreshold = cascadeIndex == 0 ? AlphaTestRef.y : AlphaTestRef.z;
 
 		float shadowVisibility = 0;
 
-		float3 positionLS = mul(transpose(lightProjectionMatrix), float4(positionMS.xyz, 1)).xyz;
+		float3 positionLS = mul(transpose(ShadowMapProj[cascadeIndex]), float4(positionMS.xyz, 1)).xyz;
 
 #			if SHADOWFILTER == 0
 		float shadowMapValue = TexShadowMapSampler.Sample(SampShadowMapSampler, float3(positionLS.xy, cascadeIndex)).x;
@@ -481,24 +505,28 @@ PS_OUTPUT main(PS_INPUT input)
 		shadowVisibility = SampleShadowPCF(TexShadowMapSamplerComp, SampShadowMapSamplerComp, positionLS.xy, cascadeIndex, positionLS.z, rotationMatrix, ShadowSampleParam.z * 0.5);
 #			endif
 
-		if (cascadeIndex < 1 && StartSplitDistances.y < shadowMapDepth) {
-			float cascade1ShadowVisibility = 0;
+		// Blend into the next cascade across the fSplitOverlap band. Vanilla only blended
+		// cascade 0 into 1; with up to 4 cascades every adjacent pair gets the same
+		// treatment so no boundary shows a hard seam.
+		const uint nextCascade = min(cascadeIndex + 1, cascadeCount - 1);
+		if (nextCascade != cascadeIndex && startSplitDepths[nextCascade] < shadowMapDepth) {
+			float nextShadowVisibility = 0;
 
-			float3 cascade1PositionLS = mul(transpose(ShadowMapProj[1]), float4(positionMS.xyz, 1)).xyz;
+			float3 nextPositionLS = mul(transpose(ShadowMapProj[nextCascade]), float4(positionMS.xyz, 1)).xyz;
 
 #			if SHADOWFILTER == 0
-			float cascade1ShadowMapValue = TexShadowMapSampler.Sample(SampShadowMapSampler, float3(cascade1PositionLS.xy, 1)).x;
-			if (cascade1ShadowMapValue >= cascade1PositionLS.z) {
-				cascade1ShadowVisibility = 1;
+			float nextShadowMapValue = TexShadowMapSampler.Sample(SampShadowMapSampler, float3(nextPositionLS.xy, nextCascade)).x;
+			if (nextShadowMapValue >= nextPositionLS.z) {
+				nextShadowVisibility = 1;
 			}
 #			elif SHADOWFILTER == 1
-			cascade1ShadowVisibility = TexShadowMapSamplerComp.SampleCmpLevelZero(SampShadowMapSamplerComp, float3(cascade1PositionLS.xy, 1), cascade1PositionLS.z).x;
+			nextShadowVisibility = TexShadowMapSamplerComp.SampleCmpLevelZero(SampShadowMapSamplerComp, float3(nextPositionLS.xy, nextCascade), nextPositionLS.z).x;
 #			elif SHADOWFILTER == 3
-			cascade1ShadowVisibility = SampleShadowPCF(TexShadowMapSamplerComp, SampShadowMapSamplerComp, cascade1PositionLS.xy, 1, cascade1PositionLS.z, rotationMatrix, ShadowSampleParam.z * 0.5);
+			nextShadowVisibility = SampleShadowPCF(TexShadowMapSamplerComp, SampShadowMapSamplerComp, nextPositionLS.xy, nextCascade, nextPositionLS.z, rotationMatrix, ShadowSampleParam.z * 0.5);
 #			endif
 
-			float cascade1BlendFactor = smoothstep(0, 1, (shadowMapDepth - StartSplitDistances.y) / (EndSplitDistances.x - StartSplitDistances.y));
-			shadowVisibility = lerp(shadowVisibility, cascade1ShadowVisibility, cascade1BlendFactor);
+			float cascadeBlendFactor = smoothstep(0, 1, (shadowMapDepth - startSplitDepths[nextCascade]) / max(endSplitDepths[cascadeIndex] - startSplitDepths[nextCascade], 1e-6));
+			shadowVisibility = lerp(shadowVisibility, nextShadowVisibility, cascadeBlendFactor);
 
 			shadowMapThreshold = AlphaTestRef.z;
 		}

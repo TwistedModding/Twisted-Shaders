@@ -3,6 +3,7 @@
 #include "ShaderTools/BSShaderHooks.h"
 #include "Utils/ExternalEmittance.h"
 
+#include "EngineFixes/ShadowCascadeExtension.h"
 #include "Feature.h"
 #include "Globals.h"
 #include "Menu.h"
@@ -295,6 +296,13 @@ struct IDXGISwapChain_Present
 	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
 	{
 		globals::state->Reset();
+		// Apply a changed iNumSplits at the frame boundary: every cascade accumulator was
+		// drained by this frame's shadowmap renders and the next frame's culling jobs have
+		// not been dispatched, so the whole next frame sees one consistent cascade count.
+		// Switching mid-frame instead leaves shrunk cascades holding already-accumulated
+		// render passes that dangle once the frame's pass pool recycles; growing the count
+		// later renders those stale lists (use-after-free crash).
+		ShadowCascadeExtension::EnforceCascadeCount();
 
 		HRESULT retval = globals::features::hdrDisplay.HandleSwapChainPresent(
 			This,
@@ -432,6 +440,15 @@ struct BSShaderRenderTargets_Create
 	static void thunk()
 	{
 		Util::SetGameSettingValue<std::int32_t>("iNumFocusShadow:Display", iNumFocusShadow, 0);
+		// Re-clamp iNumSplits right before the engine reads it for the shadowmap
+		// depth-stencil array sizes: ArraySize=0 creates a null depth target the engine
+		// later dereferences, and counts above the supported cascade limit overflow
+		// fixed shader arrays.
+		ShadowCascadeExtension::ClampINISetting();
+		// With the cascade extension live, allocate the shadowmap depth-stencil arrays at
+		// the 4-cascade maximum regardless of the current count so the count can be
+		// switched at runtime without recreating render targets.
+		ShadowCascadeExtension::AllocationSizeOverride cascadeAllocationOverride;
 		func();
 		globals::ReInit();
 		globals::state->Setup();

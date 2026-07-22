@@ -114,7 +114,7 @@ namespace ShadowCasterManager
 	{
 		// Each entry advances idx by its shadowMapCount. Worst-case per
 		// light is the directional sun's cascade count (iNumSplits:Display,
-		// INI-capped at 3 by ShadowmapRasterizerFix). 4 is a defensive
+		// INI-capped at 4 by ShadowCascadeExtension), so 4 is an exact
 		// upper bound. With ShadowLightCount user-capped at 127 plus one
 		// sun bookkeeping slot, the walked index never exceeds
 		// (1 + 127) * 4 = 512; add a margin so a transient mismatch

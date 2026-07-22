@@ -6,18 +6,22 @@ Texture2D<unorm float> srcOcclusionDepth : register(t0);
 Texture2DArray<float4> ShadowCascadeMap : register(t1);
 Texture2DArray<float4> ESRAMShadow : register(t3);
 
-// Layout MUST match Deferred::DirectionalShadowLightData (StructureByteStride);
-// only [0].ShadowProj / [0].EndSplitDistances are read, but the trailing Focus
-// fields are kept so the StructuredBuffer stride matches the bound SRV.
+// Layout MUST match Deferred::DirectionalShadowLightData / ShadowSampling.hlsli
+// (StructureByteStride). This CS binds the buffer at t2 (not t98), so it can't
+// include ShadowSampling.hlsli's declaration; the struct is mirrored here and the
+// full field set is kept so the StructuredBuffer stride matches the bound SRV.
 struct DirectionalShadowLightData
 {
-	column_major float4x4 ShadowProj[2];
-	column_major float4x4 InvShadowProj[2];
-	float2 EndSplitDistances;
-	float2 StartSplitDistances;
+	column_major float4x4 ShadowProj[4];
+	column_major float4x4 InvShadowProj[4];
+	float4 EndSplitDistances;
+	float4 StartSplitDistances;
+	float4 EndSplitDepths;
+	float4 StartSplitDepths;
 	column_major float4x4 FocusShadowProj[4];
 	uint FocusShadowCount;
-	uint3 _pad0;
+	uint CascadeCount;
+	uint2 _pad0;
 };
 StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t2);
 
@@ -116,10 +120,17 @@ static const float3 noise3D[32] = {
 		float ndcDepth = FrameBuffer::GetShadowDepth(jitteredMS);
 		float linearDepth = SharedData::GetScreenDepth(ndcDepth);
 
-		if (linearDepth > 0 && linearDepth < shadowData.EndSplitDistances.y) {
+		uint cascadeCount = max(shadowData.CascadeCount, 1u);
+		float cascadeFarDistance = shadowData.EndSplitDistances[cascadeCount - 1];
+		if (linearDepth > 0 && linearDepth < cascadeFarDistance) {
 			float3 positionWS = jitteredMS + FrameBuffer::CameraPosAdjust.xyz;
 
-			uint cascadeIndex = (linearDepth > shadowData.EndSplitDistances.x) ? 1u : 0u;
+			// Pick the last cascade whose start plane the sample is past.
+			uint cascadeIndex = 0;
+			[unroll] for (uint ci = 1; ci < 4; ci++) {
+				if (ci < cascadeCount && linearDepth > shadowData.EndSplitDistances[ci - 1])
+					cascadeIndex = ci;
+			}
 
 			float3 positionLS = mul(shadowData.ShadowProj[cascadeIndex], float4(positionWS, 1)).xyz;
 
@@ -129,7 +140,7 @@ static const float3 noise3D[32] = {
 			float esramShadow = ESRAMShadow.SampleCmpLevelZero(comparisonSampler, float3(positionLS.xy, cascadeIndex), positionLS.z);
 			shadowSample = min(cascadeShadow, esramShadow);
 
-			float fade = saturate(linearDepth / shadowData.EndSplitDistances.y);
+			float fade = saturate(linearDepth / cascadeFarDistance);
 			float fadeFactor = 1.0 - pow(fade * fade, 8);
 			shadowSample = lerp(1.0, shadowSample, fadeFactor);
 		}

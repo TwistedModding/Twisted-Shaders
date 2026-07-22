@@ -1,5 +1,6 @@
 #include "DynamicSettings.h"
 
+#include "EngineFixes/ShadowCascadeExtension.h"
 #include "Globals.h"
 #include "Util.h"
 #include "Utils/UI.h"
@@ -122,6 +123,15 @@ void DynamicSettings::DataLoaded()
 	intSettings.clear();
 	intSettings.emplace_back("iMinGrassSize:Grass", 1, 400, 501114, 359422,
 		T(TKEY("tooltip_min_grass_size"), "Default is 20; raising it to 40+ thins dense grass for a large performance gain. Only affects cells loaded after the change."));
+
+	// The Setting object's value field (IDs verified on 1.5.97 / 1.6.1170) doubles as the
+	// desired cascade count: ShadowCascadeExtension::EnforceCascadeCount applies it to the
+	// live directional light every frame before shadowmap rendering, so the slider takes
+	// effect instantly. The upper bound is what the engine allocated for at boot (4 with
+	// the extension's patches, otherwise the value iNumSplits had at startup).
+	intSettings.emplace_back("iNumSplits:Display", 1,
+		static_cast<int>(ShadowCascadeExtension::RuntimeMaxCascades()), 513757, 391727,
+		T(TKEY("tooltip_num_splits"), "Number of directional shadow cascades. Applies instantly. Default is 2; higher counts sharpen nearby shadows at the same shadowmap resolution and extend usable shadow distance, at the cost of extra shadowmap rendering."));
 }
 
 void DynamicSettings::SetShadowMapResolution(int a_value)

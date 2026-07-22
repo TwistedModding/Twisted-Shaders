@@ -39,7 +39,7 @@ struct ShadowmapRasterizerFix : EngineFix
 	 */
 	static void CloneRasterStates(RasterStatePtr* inputArray, int cascade);
 
-	static constexpr uint maxCascades = 3;
+	static constexpr uint maxCascades = 4;
 
 	static inline RasterStatePtr* gRasterStates = nullptr;
 	static inline RasterStatePtr backupGameRasterStates[kMaxStates] = {};
@@ -57,6 +57,12 @@ struct ShadowmapRasterizerFix : EngineFix
 	static constexpr float thirdCascadeDepthBiasClamp = 0.015f;
 	static constexpr float thirdCascadeSlopeScaleBias = 3.8f;
 
+	// The fourth cascade (iNumSplits=4 via ShadowCascadeExtension) covers the largest
+	// distance range per texel, so it gets the far-cascade bias values.
+	static constexpr int fourthCascadeDepthBias = 100;
+	static constexpr float fourthCascadeDepthBiasClamp = 0.015f;
+	static constexpr float fourthCascadeSlopeScaleBias = 3.8f;
+
 	struct ShadowMapRasterizerDescriptor
 	{
 		int rasterDepthBias;
@@ -73,7 +79,8 @@ struct ShadowmapRasterizerFix : EngineFix
 	static constexpr ShadowMapRasterizerDescriptor cascadeDescriptors[maxCascades] = {
 		{ firstCascadeDepthBias, firstCascadeDepthBiasClamp, firstCascadeSlopeScaleBias },
 		{ secondCascadeDepthBias, secondCascadeDepthBiasClamp, secondCascadeSlopeScaleBias },
-		{ thirdCascadeDepthBias, thirdCascadeDepthBiasClamp, thirdCascadeSlopeScaleBias }
+		{ thirdCascadeDepthBias, thirdCascadeDepthBiasClamp, thirdCascadeSlopeScaleBias },
+		{ fourthCascadeDepthBias, fourthCascadeDepthBiasClamp, fourthCascadeSlopeScaleBias }
 	};
 
 	struct BSShadowDirectionalLight_RenderShadowmaps_RenderCascade

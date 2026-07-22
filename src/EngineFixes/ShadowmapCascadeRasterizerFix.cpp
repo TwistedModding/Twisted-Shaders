@@ -19,8 +19,9 @@ void ShadowmapRasterizerFix::Install()
 void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCascade::thunk(RE::BSShadowDirectionalLight* light, void* a_descriptor, void* arg2, uint32_t flags)
 {
 	// The engine writes the cascade index into the shadowmap descriptor right before this call;
-	// read it rather than counting calls so we can never desync from the engine's own loop (its
-	// cascade count is not capped at 3 like ours). The descriptor layout differs per runtime.
+	// read it rather than counting calls so we can never desync from the engine's own loop
+	// (ShadowCascadeExtension caps iNumSplits at maxCascades, but a stale INI mid-session or
+	// the VL pass reusing indices must not run past our arrays). The layout differs per runtime.
 	const auto index = globals::game::isVR ?
 	                       static_cast<RE::BSShadowLight::ShadowmapDescriptorVR*>(a_descriptor)->shadowmapIndex :
 	                       static_cast<RE::BSShadowLight::ShadowmapDescriptor*>(a_descriptor)->shadowmapIndex;

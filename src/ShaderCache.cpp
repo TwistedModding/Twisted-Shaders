@@ -1898,6 +1898,49 @@ namespace SIE
 			return shaderBlob;
 		}
 
+		// The engine's constant-buffer pools are fixed arrays indexed by the reflected
+		// buffer size in 16-byte registers: 20 PerTechnique / 10 PerMaterial / 28
+		// PerGeometry entries per shader class, laid out back to back in .data. A
+		// reflected size at or past the pool bound (e.g. Utility's RENDER_SHADOWMASK*
+		// permutations, whose PerGeometry is exactly 28 registers) indexes into the
+		// neighbouring pool and hands the engine a wrong-size buffer to map, so such
+		// sizes get a private dynamic buffer of the exact size instead.
+		inline constexpr size_t kConstantBufferPoolSizes[3] = { 20, 10, 28 };
+
+		ID3D11Buffer* GetConstantBufferForReflectedSize(ID3D11Buffer** a_pool, size_t a_poolCount,
+			size_t a_sizeInRegisters)
+		{
+			if (a_sizeInRegisters < a_poolCount) {
+				if (auto* pooled = a_pool[a_sizeInRegisters])
+					return pooled;
+			}
+
+			// Shader compilation runs on worker threads; guard the private-buffer cache.
+			static std::mutex privateBufferMutex;
+			static std::unordered_map<size_t, winrt::com_ptr<ID3D11Buffer>> privateBuffers;
+
+			std::lock_guard lock{ privateBufferMutex };
+			auto it = privateBuffers.find(a_sizeInRegisters);
+			if (it == privateBuffers.end()) {
+				D3D11_BUFFER_DESC desc{};
+				desc.ByteWidth = static_cast<UINT>(a_sizeInRegisters * 16);
+				desc.Usage = D3D11_USAGE_DYNAMIC;
+				desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+				desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+				winrt::com_ptr<ID3D11Buffer> buffer;
+				if (const auto hr = globals::d3d::device->CreateBuffer(&desc, nullptr, buffer.put());
+					FAILED(hr)) {
+					logger::error(
+						"Failed to create private constant buffer for {} registers (hr=0x{:08X})",
+						a_sizeInRegisters, static_cast<std::uint32_t>(hr));
+					return nullptr;
+				}
+				Util::SetResourceName(buffer.get(), "ShaderCache::PrivateConstantBuffer[%zu]", a_sizeInRegisters);
+				it = privateBuffers.emplace(a_sizeInRegisters, std::move(buffer)).first;
+			}
+			return it->second.get();
+		}
+
 		std::unique_ptr<RE::BSGraphics::VertexShader> CreateVertexShader(ID3DBlob& shaderData,
 			const RE::BSShader& shader, uint32_t descriptor)
 		{
@@ -1932,21 +1975,24 @@ namespace SIE
 					ShaderClass::Vertex, descriptor, shader);
 				if (bufferSizes[0] != 0) {
 					newShader->constantBuffers[0].buffer =
-						(REX::W32::ID3D11Buffer*)perTechniqueBuffersArray.get()[bufferSizes[0]];
+						(REX::W32::ID3D11Buffer*)GetConstantBufferForReflectedSize(
+							perTechniqueBuffersArray.get(), kConstantBufferPoolSizes[0], bufferSizes[0]);
 				} else {
 					newShader->constantBuffers[0].buffer = nullptr;
 					newShader->constantBuffers[0].data = bufferData.get();
 				}
 				if (bufferSizes[1] != 0) {
 					newShader->constantBuffers[1].buffer =
-						(REX::W32::ID3D11Buffer*)perMaterialBuffersArray.get()[bufferSizes[1]];
+						(REX::W32::ID3D11Buffer*)GetConstantBufferForReflectedSize(
+							perMaterialBuffersArray.get(), kConstantBufferPoolSizes[1], bufferSizes[1]);
 				} else {
 					newShader->constantBuffers[1].buffer = nullptr;
 					newShader->constantBuffers[1].data = bufferData.get();
 				}
 				if (bufferSizes[2] != 0) {
 					newShader->constantBuffers[2].buffer =
-						(REX::W32::ID3D11Buffer*)perGeometryBuffersArray.get()[bufferSizes[2]];
+						(REX::W32::ID3D11Buffer*)GetConstantBufferForReflectedSize(
+							perGeometryBuffersArray.get(), kConstantBufferPoolSizes[2], bufferSizes[2]);
 				} else {
 					newShader->constantBuffers[2].buffer = nullptr;
 					newShader->constantBuffers[2].data = bufferData.get();
@@ -1985,21 +2031,24 @@ namespace SIE
 					ShaderClass::Pixel, descriptor, shader);
 				if (bufferSizes[0] != 0) {
 					newShader->constantBuffers[0].buffer =
-						(REX::W32::ID3D11Buffer*)perTechniqueBuffersArray.get()[bufferSizes[0]];
+						(REX::W32::ID3D11Buffer*)GetConstantBufferForReflectedSize(
+							perTechniqueBuffersArray.get(), kConstantBufferPoolSizes[0], bufferSizes[0]);
 				} else {
 					newShader->constantBuffers[0].buffer = nullptr;
 					newShader->constantBuffers[0].data = bufferData.get();
 				}
 				if (bufferSizes[1] != 0) {
 					newShader->constantBuffers[1].buffer =
-						(REX::W32::ID3D11Buffer*)perMaterialBuffersArray.get()[bufferSizes[1]];
+						(REX::W32::ID3D11Buffer*)GetConstantBufferForReflectedSize(
+							perMaterialBuffersArray.get(), kConstantBufferPoolSizes[1], bufferSizes[1]);
 				} else {
 					newShader->constantBuffers[1].buffer = nullptr;
 					newShader->constantBuffers[1].data = bufferData.get();
 				}
 				if (bufferSizes[2] != 0) {
 					newShader->constantBuffers[2].buffer =
-						(REX::W32::ID3D11Buffer*)perGeometryBuffersArray.get()[bufferSizes[2]];
+						(REX::W32::ID3D11Buffer*)GetConstantBufferForReflectedSize(
+							perGeometryBuffersArray.get(), kConstantBufferPoolSizes[2], bufferSizes[2]);
 				} else {
 					newShader->constantBuffers[2].buffer = nullptr;
 					newShader->constantBuffers[2].data = bufferData.get();

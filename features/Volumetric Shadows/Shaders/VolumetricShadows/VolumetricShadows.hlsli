@@ -57,6 +57,9 @@ namespace VolumetricShadows
 		return shadow * rcpSampleCount;
 	}
 
+	// NOTE: the VSM pipeline (SharedShadowMap mips, one per cascade) processes exactly two
+	// cascades by design, so this intentionally keeps the 2-cascade selection and range cap
+	// (EndSplitDistances.xy lane semantics are unchanged with the 4-cascade extension).
 	float GetVSMShadow3D(float3 startPosition, float3 endPosition, float noise, uint baseSampleCount, out float surfaceShadow)
 	{
 		DirectionalShadowLightData directionalShadowLightData = DirectionalShadowLights[0];

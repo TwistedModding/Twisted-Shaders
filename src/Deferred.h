@@ -25,10 +25,16 @@ public:
 
 	struct alignas(16) DirectionalShadowLightData
 	{
-		float4x4 ShadowProj[2];
-		float4x4 InvShadowProj[2];
-		float2 EndSplitDistances;
-		float2 StartSplitDistances;
+		float4x4 ShadowProj[4];
+		float4x4 InvShadowProj[4];
+		// World-space cascade split distances, one lane per cascade. Lanes at or past
+		// CascadeCount repeat the last cascade's values so shaders may index any lane.
+		float4 EndSplitDistances;
+		float4 StartSplitDistances;
+		// Post-projection depth equivalents of the split distances, used by passes that
+		// compare against non-linear depth (the Utility.hlsl shadow mask).
+		float4 EndSplitDepths;
+		float4 StartSplitDepths;
 		// Focus shadow projection matrices, written by SCM each frame for the
 		// active FocusShadowActors (player + tracked NPCs, max 4). Each matrix
 		// projects world-space to the focus shadow's clip space; HLSL samples
@@ -36,14 +42,16 @@ public:
 		// shadow. FocusShadowCount in [0..4]; entries beyond it are ignored.
 		float4x4 FocusShadowProj[4];
 		uint FocusShadowCount;
-		uint pad0[3];
+		// Directional cascade count in [0..4]; 0 means no directional shadows this frame.
+		uint CascadeCount;
+		uint pad0[2];
 	};
 	STATIC_ASSERT_ALIGNAS_16(DirectionalShadowLightData);
 	// Size guard catches silent layout drift between this and the HLSL mirror
 	// in ShadowSampling.hlsli; any size change here corrupts every uploaded
 	// directional shadow record so we want it to fail at compile time.
-	// 8 float4x4 (Shadow + Inv + Focus) + 2 float4 (splits + FocusCount/pad).
-	static_assert(sizeof(DirectionalShadowLightData) == 8 * sizeof(float4x4) + 2 * sizeof(float4),
+	// 12 float4x4 (Shadow + Inv + Focus) + 5 float4 (splits + depths + counts/pad).
+	static_assert(sizeof(DirectionalShadowLightData) == 12 * sizeof(float4x4) + 5 * sizeof(float4),
 		"DirectionalShadowLightData layout drifted from ShadowSampling.hlsli mirror");
 
 	struct alignas(16) ShadowLightData
