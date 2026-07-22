@@ -4,6 +4,7 @@
 #include "Utils/ExternalEmittance.h"
 
 #include "EngineFixes/ShadowCascadeExtension.h"
+#include "EngineFixes/ShadowResolution.h"
 #include "Feature.h"
 #include "Globals.h"
 #include "Menu.h"
@@ -303,6 +304,10 @@ struct IDXGISwapChain_Present
 		// render passes that dangle once the frame's pass pool recycles; growing the count
 		// later renders those stale lists (use-after-free crash).
 		ShadowCascadeExtension::EnforceCascadeCount();
+		// Same frame-boundary reasoning for a changed iShadowMapResolution: the prior frame's
+		// shadow renders are submitted and the next frame's have not started, so swapping the
+		// shadowmap depth-stencil textures is safe.
+		ShadowResolution::Apply();
 
 		HRESULT retval = globals::features::hdrDisplay.HandleSwapChainPresent(
 			This,
