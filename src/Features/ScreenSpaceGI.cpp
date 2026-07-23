@@ -699,9 +699,13 @@ void ScreenSpaceGI::DrawSSGI()
 	auto imageSpaceManager = RE::ImageSpaceManager::GetSingleton();
 	auto& BSImagespaceShaderISSAOBlurH = imageSpaceManager->GetRuntimeData().BSImagespaceShaderISSAOBlurH;
 
-	// Toggle vanilla SSAO
-	static bool* enableSSAO = reinterpret_cast<bool*>(reinterpret_cast<uintptr_t>(BSImagespaceShaderISSAOBlurH.get()) + 0x50LL);
-	*enableSSAO = settings.EnableVanillaSSAO;
+	// Toggle vanilla SSAO. Write the INI setting as well so the choice survives an
+	// ImageSpaceManager reinit, and re-fetch the shader object each call instead of
+	// caching a static pointer into an instance the manager can recreate.
+	if (auto* setting = RE::GetINISetting("bSAOEnable:Display"))
+		setting->data.b = settings.EnableVanillaSSAO;
+	if (auto* saoBlur = BSImagespaceShaderISSAOBlurH.get())
+		*reinterpret_cast<bool*>(reinterpret_cast<uintptr_t>(saoBlur) + 0x50LL) = settings.EnableVanillaSSAO;
 
 	if (!(settings.Enabled && ShadersOK())) {
 		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
