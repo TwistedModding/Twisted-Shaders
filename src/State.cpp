@@ -49,6 +49,17 @@ void State::UpdateSkyShaderPermutation(RE::BSRenderPass* a_pass)
 	if (skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_SUN ||
 		skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_SUN_GLARE) {
 		permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsSun);
+
+		// Sky.hlsl alphas sun/glare pixels out when the t17 depth reads nearer than the
+		// sprite, so a stale t17 binding (any feature that redirected it and didn't
+		// restore, e.g. cloud layers rendered into the reflection cubemap) silently
+		// erases the sun, its glare, and the god rays sourced from it. Rebind the scene
+		// depth for every main-view sun pass; reflection passes keep whatever depth the
+		// reflection path bound.
+		if (!(permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections))) {
+			auto* sceneDepth = Util::GetCurrentSceneDepthSRV(true);
+			globals::d3d::context->PSSetShaderResources(17, 1, &sceneDepth);
+		}
 	}
 }
 

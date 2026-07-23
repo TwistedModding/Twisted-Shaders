@@ -157,8 +157,23 @@ void CloudShadows::SkyShaderHacks()
 				side = i;
 				break;
 			}
-		if (side == -1)
+		if (side == -1) {
+			// Main-view cloud pass: an earlier reflection-cubemap pass rebound t17 to the
+			// cubemap depth and nothing restores it, so the sky shader's depth occlusion
+			// (clouds here, sun/glare in their passes) tests against the wrong buffer and
+			// alphas the geometry out - the "missing sun and god rays" bug. Restore the
+			// scene depth before the engine draws.
+			auto* sceneDepth = Util::GetCurrentSceneDepthSRV(true);
+			context->PSSetShaderResources(17, 1, &sceneDepth);
+			// Release the queried COM references on this early-return path too.
+			for (int i = 0; i < 3; ++i) {
+				if (rtvs[i])
+					rtvs[i]->Release();
+			}
+			if (dsv)
+				dsv->Release();
 			return;
+		}
 
 		CheckResourcesSide(side);
 
