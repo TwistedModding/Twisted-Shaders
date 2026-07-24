@@ -10,13 +10,25 @@
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Skylighting::Settings,
+	EnableSkylighting,
 	MaxZenith,
 	MinDiffuseVisibility,
 	MinSpecularVisibility)
 
 void Skylighting::LoadSettings(json& o_json)
 {
+	const bool previousEnableSkylighting = settings.EnableSkylighting;
 	settings = o_json;
+
+	// A loaded config can flip EnableSkylighting; stop stale occlusion state from
+	// leaking across the transition the same way the settings-UI toggle does.
+	if (previousEnableSkylighting != settings.EnableSkylighting) {
+		inOcclusion = false;
+		if (globals::d3d::device && globals::game::renderer)
+			ResetSkylighting();
+		else
+			queuedResetSkylighting = true;
+	}
 }
 
 void Skylighting::SaveSettings(json& o_json)
@@ -44,6 +56,17 @@ void Skylighting::ResetSkylighting()
 
 void Skylighting::DrawSettings()
 {
+	// Shader defines and precipitation hooks are startup-time, so a true load/unload
+	// toggle isn't safe; this just gates updates/shading at runtime instead.
+	if (ImGui::Checkbox(T(TKEY("enable_skylighting"), "Enable Skylighting"), &settings.EnableSkylighting)) {
+		inOcclusion = false;
+		ResetSkylighting();
+	}
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("enable_skylighting_tooltip"), "Runtime-safe toggle. Keeps shaders and hooks loaded, but disables Skylighting updates and shading until re-enabled."));
+
+	ImGui::Separator();
+
 	ImGui::Text("%s", T(TKEY("min_visibility_desc"), "Minimum visibility values. Diffuse darkens objects. Specular removes the sky from reflections."));
 	ImGui::SliderFloat(T(TKEY("diffuse_min_visibility"), "Diffuse Min Visibility"), &settings.MinDiffuseVisibility, 0.01f, 1.f, "%.2f");
 	ImGui::SliderFloat(T(TKEY("specular_min_visibility"), "Specular Min Visibility"), &settings.MinSpecularVisibility, 0.01f, 1.f, "%.2f");
@@ -187,6 +210,10 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 	if (!a_inWorld)
 		return Skylighting::SkylightingCB{};
 
+	// Zeroed CB leaves Enabled at 0, so every shader-side sample reads unoccluded.
+	if (!IsRuntimeActive())
+		return Skylighting::SkylightingCB{};
+
 	if (globals::state->isMapMenuOpen)
 		return Skylighting::SkylightingCB{};
 
@@ -210,6 +237,7 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		.OcclusionViewProj = OcclusionTransform,
 		.OcclusionDir = OcclusionDir,
 		.PosOffset = cellOrigin - eyePos,
+		.Enabled = 1u,
 		.ArrayOrigin = {
 			((int)cellID.x - probeArrayDims[0] / 2) % probeArrayDims[0],
 			((int)cellID.y - probeArrayDims[1] / 2) % probeArrayDims[1],
@@ -222,6 +250,16 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 
 void Skylighting::Prepass()
 {
+	// Unbind the probe array so consumers that sample t50 unconditionally read
+	// nothing rather than a stale probe set from before the toggle.
+	if (!IsRuntimeActive()) {
+		if (auto context = globals::d3d::context) {
+			ID3D11ShaderResourceView* srv = nullptr;
+			context->PSSetShaderResources(50, 1, &srv);
+		}
+		return;
+	}
+
 	if (globals::state->isMapMenuOpen)
 		return;
 
@@ -392,6 +430,13 @@ RE::BSShaderProperty::RenderPassArray* Skylighting::BSLightingShaderProperty_Get
 	[[maybe_unused]] RE::BSGraphics::BSShaderAccumulator* accumulator)
 {
 	auto& skylighting = globals::features::skylighting;
+
+	// Disabled at runtime: skip the occlusion render pass entirely and leave the
+	// vanilla precipitation-occlusion behaviour untouched.
+	if (!skylighting.IsRuntimeActive()) {
+		skylighting.inOcclusion = false;
+		return func(property, geometry, renderMode, accumulator);
+	}
 
 	auto batch = accumulator->GetRuntimeData().batchRenderer;
 	batch->geometryGroups[14]->flags &= ~1;

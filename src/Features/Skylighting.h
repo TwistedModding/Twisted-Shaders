@@ -27,6 +27,15 @@ public:
 
 	virtual bool HasShaderDefine(RE::BSShader::Type) override { return true; };
 
+	/**
+	 * @brief Whether Skylighting should update and shade this frame.
+	 *
+	 * Shader defines and the precipitation-occlusion hooks are decided at load time, so
+	 * a real load/unload toggle is not safe at runtime. This gates the per-frame work
+	 * (probe updates, occlusion rendering, shading) instead, leaving the pipeline intact.
+	 */
+	bool IsRuntimeActive() const { return loaded && settings.EnableSkylighting; }
+
 	virtual void RestoreDefaultSettings() override;
 	/** @brief Draws the ImGui settings panel for Skylighting configuration. */
 	virtual void DrawSettings() override;
@@ -51,6 +60,7 @@ public:
 
 	struct Settings
 	{
+		bool EnableSkylighting = true;
 		float MaxZenith = 3.1415926f / 4.f;  // 45 deg
 		float MinDiffuseVisibility = 0.1f;
 		float MinSpecularVisibility = 0.1f;
@@ -62,7 +72,7 @@ public:
 		float4 OcclusionDir;
 
 		float3 PosOffset;  // cell origin in camera model space
-		uint _pad0;
+		uint Enabled;      // 0 makes every shader-side sample fall back to unoccluded
 		uint ArrayOrigin[3];  // xyz: array origin, w: max accum frames
 		uint _pad1;
 		int ValidMargin[4];
