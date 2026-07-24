@@ -90,6 +90,11 @@ public:
 		float WaterFresnelMultiplier;
 		float WaterReflectionAmount;
 		float EnbPadding;
+
+		// Keeps the field count a multiple of 4 after the upstream unused-setting
+		// removal, so alignas(16) adds no implicit tail padding (C4324 under /WX).
+		float StructPadding0;
+		float StructPadding1;
 	};
 
 	bool enableEffect = false;

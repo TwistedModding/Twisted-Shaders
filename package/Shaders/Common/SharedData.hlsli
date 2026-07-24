@@ -350,6 +350,9 @@ namespace SharedData
 		float WaterFresnelMultiplier;
 		float WaterReflectionAmount;
 		float EnbPadding;
+
+		float StructPadding0;
+		float StructPadding1;
 	};
 	struct TerrainBlendingSettings
 	{
