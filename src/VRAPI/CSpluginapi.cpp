@@ -220,10 +220,8 @@ namespace CSPluginAPI
 				stagedSettings.upscaleMethod.load(std::memory_order_acquire));
 		}
 
-		if (stagedSettings.renderAtUpscaleResChanged.exchange(false, std::memory_order_acq_rel)) {
-			globals::features::upscaling.SetRenderAtUpscaleRes(
-				stagedSettings.renderAtUpscaleRes.load(std::memory_order_acquire));
-		}
+		// renderAtUpscaleRes has no backing feature in this build (PerfMode's
+		// render-target hook is not ported); its staging slots stay inert.
 	}
 
 	unsigned int CSInterface001::getBuildNumber()
@@ -263,13 +261,10 @@ namespace CSPluginAPI
 
 	UpscalePreset CSInterface001::GetUpscalePreset()
 	{
-		auto& upscaling = globals::features::upscaling;
-		// While PerfMode's render-target hook is active the boot-latched preset is the
-		// one actually rendering; report it rather than a pending selection.
-		const uint32_t mode = upscaling.perfMode.IsHookActive() ?
-		                          upscaling.bootSnapshot.Boot(&Upscaling::Settings::qualityMode) :
-		                          upscaling.settings.qualityMode;
-		return static_cast<UpscalePreset>(std::min(mode, static_cast<uint32_t>(Upscaling::QualityMode::kUltraPerformance)));
+		// No PerfMode render-target hook in this build; the live setting is authoritative.
+		// Quality modes are raw uints here: 0=Native AA .. 4=Ultra Performance.
+		const uint32_t mode = globals::features::upscaling.settings.qualityMode;
+		return static_cast<UpscalePreset>(std::min(mode, 4u));
 	}
 
 	void CSInterface001::SetUpscalePreset(UpscalePreset preset)
@@ -299,22 +294,23 @@ namespace CSPluginAPI
 			StageUint(stagedSettings.dlssProfile, stagedSettings.dlssProfileChanged, *presetDLSS);
 	}
 
+	// Render-at-upscale-res (PerfMode) is not ported to this build. The interface
+	// slots stay for ABI compatibility and report the mode as unavailable.
 	bool CSInterface001::GetRenderAtUpscaleResEnabled()
 	{
-		return globals::features::upscaling.settings.renderAtUpscaleRes;
+		return false;
 	}
 
-	void CSInterface001::SetRenderAtUpscaleResEnabled(bool enabled)
+	void CSInterface001::SetRenderAtUpscaleResEnabled(bool)
 	{
-		StageBool(stagedSettings.renderAtUpscaleRes, stagedSettings.renderAtUpscaleResChanged, enabled);
 	}
 
 	bool CSInterface001::GetRenderAtUpscaleResActive()
 	{
-		return globals::features::upscaling.perfMode.IsHookActive();
+		return false;
 	}
 
-	void CSInterface001::SetVRUpscalingTransitionProfile(bool renderScaleModeEnabled, UpscalePreset preset, DLSSProfile profile)
+	void CSInterface001::SetVRUpscalingTransitionProfile([[maybe_unused]] bool renderScaleModeEnabled, UpscalePreset preset, DLSSProfile profile)
 	{
 		// No dynamic relatch staging in this build: validate everything, then stage the
 		// plain settings writes together (restart-gated fields apply on next boot).
@@ -323,7 +319,7 @@ namespace CSPluginAPI
 		if (!qualityMode || !presetDLSS)
 			return;
 
-		StageBool(stagedSettings.renderAtUpscaleRes, stagedSettings.renderAtUpscaleResChanged, renderScaleModeEnabled);
+		// renderScaleModeEnabled is accepted but inert: no PerfMode in this build.
 		StageUint(stagedSettings.upscalePreset, stagedSettings.upscalePresetChanged, *qualityMode);
 		StageUint(stagedSettings.dlssProfile, stagedSettings.dlssProfileChanged, *presetDLSS);
 	}
@@ -339,7 +335,7 @@ namespace CSPluginAPI
 			StageUint(stagedSettings.upscaleMethod, stagedSettings.upscaleMethodChanged, *value);
 	}
 
-	void CSInterface001::SetVRUpscalingTransitionProfileForMethod(UpscaleMethod method, bool renderScaleModeEnabled, UpscalePreset preset, DLSSProfile profile)
+	void CSInterface001::SetVRUpscalingTransitionProfileForMethod(UpscaleMethod method, [[maybe_unused]] bool renderScaleModeEnabled, UpscalePreset preset, DLSSProfile profile)
 	{
 		const auto methodValue = ValidateUpscaleMethod(method);
 		const auto qualityMode = UpscalePresetToQualityMode(preset);
@@ -348,7 +344,7 @@ namespace CSPluginAPI
 			return;
 
 		StageUint(stagedSettings.upscaleMethod, stagedSettings.upscaleMethodChanged, *methodValue);
-		StageBool(stagedSettings.renderAtUpscaleRes, stagedSettings.renderAtUpscaleResChanged, renderScaleModeEnabled);
+		// renderScaleModeEnabled is accepted but inert: no PerfMode in this build.
 		StageUint(stagedSettings.upscalePreset, stagedSettings.upscalePresetChanged, *qualityMode);
 		StageUint(stagedSettings.dlssProfile, stagedSettings.dlssProfileChanged, *presetDLSS);
 	}

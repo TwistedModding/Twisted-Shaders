@@ -128,13 +128,7 @@ public:
 	// (cross-feature clamps, method-slot selection) apply the same way regardless of caller.
 	// Mirrors LoadSettings' bound: qualityMode has 5 valid QualityMode values (0-4).
 	void SetQualityMode(uint qualityMode) { settings.qualityMode = std::min(qualityMode, 4u); }
-	void SetPresetDLSS(uint presetDLSS)
-	{
-		settings.presetDLSS = presetDLSS;
-		// Mirrors LoadSettings: FoveatedRender's preset compatibility clamp depends on this field.
-		foveatedRender.ClampSettings();
-	}
-	void SetRenderAtUpscaleRes(bool enabled) { settings.renderAtUpscaleRes = enabled; }
+	void SetPresetDLSS(uint presetDLSS) { settings.presetDLSS = presetDLSS; }
 	// Mirrors GetUpscaleMethod()'s no-PerfMode branch: without DLSS, the no-DLSS preference is
 	// edited instead, and an out-of-range/DLSS method coerces to FSR.
 	void SetPreferredUpscaleMethod(uint method)
