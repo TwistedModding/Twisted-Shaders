@@ -1,4 +1,6 @@
 #include "LightLimitFix.h"
+
+#include "LightLimitFix/ShadowCasterInternal.h"
 #include "Effect11.h"
 #include "Features/InverseSquareLighting/Common.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
@@ -1474,4 +1476,9 @@ void LightLimitFix::Hooks::BSWaterShader_SetupGeometry::thunk(RE::BSShader* This
 	auto& singleton = globals::features::lightLimitFix;
 	singleton.BSLightingShader_SetupGeometry_Before(Pass);
 	singleton.BSLightingShader_SetupGeometry_After(Pass);
+}
+
+void LightLimitFix::DrawVRPerformanceSettings()
+{
+	ShadowCasterManager::DrawImpactCullControls(settings.ShadowSettings);
 }

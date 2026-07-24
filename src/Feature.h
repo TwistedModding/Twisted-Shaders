@@ -164,6 +164,22 @@ public:
 
 	virtual void DrawSettings() {}
 
+	/**
+	 * @brief Hub view: draw this feature's performance-relevant controls on the central
+	 * Performance page. Controls bind directly to feature settings, so the hub and the
+	 * feature panel are two views of one state. Overrides render controls only; the hub
+	 * draws the section header. (VR-prefixed names kept for open-shaders sync parity.)
+	 */
+	virtual void DrawVRPerformanceSettings() {}
+
+	/** @brief Section label the Performance hub draws (as a jump link to this feature's
+	 *         panel) above its controls. Empty (default) draws no section at all. */
+	virtual std::string GetVRPerformanceSectionLabel() { return ""; }
+
+	/** @brief Sort key for the Performance hub (lower draws first); default puts
+	 *         unranked features last so the order reflects perf impact, not registration. */
+	virtual int GetVRPerformanceOrder() const { return 1000; }
+
 	/** @brief Draws the UI shown when this feature failed to load. */
 	virtual void DrawUnloadedUI();
 

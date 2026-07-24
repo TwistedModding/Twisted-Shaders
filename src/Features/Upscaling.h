@@ -119,6 +119,10 @@ public:
 
 	// Feature interface overrides
 	virtual void DrawSettings() override;
+	/** @brief Hub view: the upscale preset slider, bound to the same setting DrawSettings shows. */
+	void DrawVRPerformanceSettings() override;
+	std::string GetVRPerformanceSectionLabel() override { return GetDisplayName(); }
+	int GetVRPerformanceOrder() const override { return 10; }
 	virtual void SaveSettings(json& o_json) override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;

@@ -450,6 +450,10 @@ namespace ShadowCasterManager
 	/// Re-applies engine cached shadow-distance values after slider edit.
 	void RefreshEngineShadowDistanceCache();
 
+	/// Impact Cull preset buttons and sliders, shared by the Advanced panel and
+	/// the central Performance page (both bind the same Settings fields).
+	void DrawImpactCullControls(Settings& settings);
+
 	/// Setting lookup in Display INI pref collection.
 	RE::Setting* GetDisplaySetting(const char* a_name);
 }

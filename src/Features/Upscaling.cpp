@@ -584,6 +584,22 @@ void Upscaling::PostPostLoad()
 	logger::info("[Upscaling] Installed hooks");
 }
 
+void Upscaling::DrawVRPerformanceSettings()
+{
+	// The upscale preset is only meaningful when an upscaler is active; match the same
+	// gate DrawSettings uses so the hub doesn't show an inert value for None/TAA.
+	const auto upscaleMethod = GetUpscaleMethod();
+	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA) {
+		// Same 0=Native AA .. 4=Ultra Performance mapping as DrawSettings' slider.
+		static constexpr const char* kPresetNames[5] = { "Native AA", "Quality", "Balanced", "Performance", "Ultra Performance" };
+		const int nameIndex = std::clamp(static_cast<int>(settings.qualityMode), 0, 4);
+		const std::string label = std::format("{} ( {:.2f}x )", kPresetNames[nameIndex], (resolutionScale.x + resolutionScale.y) * 0.5f);
+		ImGui::SliderInt(T(TKEY("upscale_preset"), "Upscale Preset"), (int*)&settings.qualityMode, 0, 4, label.c_str());
+	} else {
+		ImGui::TextDisabled("%s", T(TKEY("perf_hub_no_upscaler"), "No upscaler active (None/TAA); the preset has no effect."));
+	}
+}
+
 #undef I18N_KEY_PREFIX
 
 Upscaling::UpscaleMethod Upscaling::GetUpscaleMethod() const
