@@ -288,6 +288,9 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	uint32_t effectFailed = EffectManager::GetSingleton().IsInitialized() ? EffectManager::GetSingleton().GetFailedEffectCount() : 0;
 
 	if (shaderCache->IsCompiling()) {
+		// Upstream open-shaders gates the routine compile readout behind a VR
+		// immersion setting; this build has no VR HUD suppression, so it always shows.
+		const bool hideRoutineHud = false;
 		ImGui::SetNextWindowPos(ImVec2(pos, pos));
 		if (!ImGui::Begin("ShaderCompilationInfo", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
 			ImGui::End();
