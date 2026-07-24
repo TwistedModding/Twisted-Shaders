@@ -621,16 +621,35 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
         VERBATIM
     )
 
-    # Only copy shaders when HLSL files change; copy individually so unchanged
-    # files do not get their timestamps updated.
+    # Only copy shaders when a file in the shader trees changes; copy
+    # individually so unchanged files do not get their timestamps updated.
+    #
+    # CONFIGURE_DEPENDS is required because the copy commands are baked at
+    # configure time: without it a newly added asset (feature .ini, preset
+    # .json, .dds, font) gets no copy command at all until something else
+    # forces a reconfigure. These trees are already walked by the
+    # CONFIGURE_DEPENDS globs for HLSL_FILES and FEATURE_CONFIG_FILES, so the
+    # marginal VerifyGlobs cost is small.
     file(
         GLOB_RECURSE _package_shaders
         LIST_DIRECTORIES FALSE
+        CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/package/Shaders/*"
     )
     # Exclude test files from production packages
     list(FILTER _package_shaders EXCLUDE REGEX "/Tests/")
     set(_shader_copy_cmds)
+
+    # Every file the copy commands consume, accumulated so the stamp below can
+    # depend on all of them. This must be the full copied set and not just
+    # ${HLSL_FILES}: with only HLSL in DEPENDS, a change to an .ini/.json/.dds
+    # never invalidated copy_shaders.stamp, so the rule did not run and the
+    # stale file stayed in the AIO. That is silently fatal for feature .ini
+    # files - Feature::Load parses Version from the *deployed* .ini and
+    # validates it against the minimum baked into FeatureVersions.h (which does
+    # use CONFIGURE_DEPENDS), so a bumped feature would ship a stale .ini and
+    # fail to load with a version mismatch.
+    set(_shader_copy_inputs ${_package_shaders})
 
     set(_feature_shader_paths)
     foreach(_fpath IN LISTS FEATURE_PATHS)
@@ -669,9 +688,11 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
             file(
                 GLOB_RECURSE _feat_shaders
                 LIST_DIRECTORIES FALSE
+                CONFIGURE_DEPENDS
                 "${_fpath}/Shaders/*"
             )
             list(FILTER _feat_shaders EXCLUDE REGEX "/Tests/")
+            list(APPEND _shader_copy_inputs ${_feat_shaders})
             append_copy_if_different(_shader_copy_cmds _feat_shaders "${_fpath}/Shaders" "${AIO_DIR}/Shaders")
         endif()
     endforeach()
@@ -683,7 +704,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
             ${_shader_copy_cmds}
         COMMAND ${CMAKE_COMMAND} -E touch copy_shaders.stamp
         DEPENDS
-            ${HLSL_FILES}
+            ${_shader_copy_inputs}
             ${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake
             ${_aio_feature_shader_paths_file}
         COMMENT "Copying changed shaders into AIO/Shaders"
