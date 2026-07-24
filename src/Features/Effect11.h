@@ -57,29 +57,12 @@ public:
 
 		uint EnableCloudsScattering;
 		uint EnableCloudsLightingFromMoon;
-		uint ScatteringColorHDRWeighting;
-		float SkyScatteringAtmosphereThickness;
-
-		float SkyScatteringHorizonRange;
 		float SkyScatteringIntensity;
 		float SkyScatteringAmount;
-		float SkyScatteringDustVolume;
-
-		float SkyScatteringDustDensity;
-		float SkyScatteringDustDarkening;
-		float SkyScatteringShadowAmount;
-		float SkyScatteringColorFromSun;
 
 		float3 SkyScatteringColor;
-		float SkyScatteringAirGlowIntensity;
+		float SkyScatteringColorFromSun;
 
-		float SkyScatteringAirGlowRange;
-		float SkyScatteringSunGlowIntensity;
-		float SkyScatteringSunGlowRange;
-		float SkyScatteringMoonGlowAmount;
-
-		float SkyScatteringMoonGlowRange;
-		float SkyScatteringPadding;  // vacated by CloudsLightingSunMinIntensity removal; keeps 16-byte rows aligned
 		float SkyScatteringCloudsLightingSunMultiplier;
 		float SkyScatteringCloudsLightingMoonIntensity;
 
@@ -91,10 +74,10 @@ public:
 		uint EnableRain;
 		float RainMotionStretch;
 		float RainMotionTransparency;
-		uint pad0;
-
 		float FireIntensity;
 		float FireCurve;
+		uint pad0;
+
 		uint EnableWater;
 		float WaterWavesAmplitude;
 
