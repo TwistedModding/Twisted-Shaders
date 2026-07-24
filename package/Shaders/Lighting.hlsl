@@ -98,6 +98,10 @@ struct VS_OUTPUT
 	float4 FogParam: COLOR1;
 
 	float3 ModelPosition: TEXCOORD12;
+#if defined(SKINNED)
+	// WeightPaint (SMPToggle): summed weight of the highlighted bones
+	float WeightPaintHeat: TEXCOORD13;
+#endif  // SKINNED
 };
 #ifdef VSHADER
 
@@ -179,6 +183,16 @@ VS_OUTPUT main(VS_INPUT input)
 		float4(mul(inputPosition, transpose(previousWorldMatrix)), 1);
 
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
+
+	// WeightPaint (SMPToggle): per-vertex heat = summed weight of palette
+	// slots selected in Permutation::WeightPaintMask.
+	uint4 wpSlots = uint4(255.01.xxxx * input.BoneIndices.xyzw);
+	float4 wpHits = float4(
+		(Permutation::WeightPaintMask[wpSlots.x >> 5u] >> (wpSlots.x & 31u)) & 1u,
+		(Permutation::WeightPaintMask[wpSlots.y >> 5u] >> (wpSlots.y & 31u)) & 1u,
+		(Permutation::WeightPaintMask[wpSlots.z >> 5u] >> (wpSlots.z & 31u)) & 1u,
+		(Permutation::WeightPaintMask[wpSlots.w >> 5u] >> (wpSlots.w & 31u)) & 1u);
+	vsout.WeightPaintHeat = dot(wpHits, input.BoneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
 	float4 viewPos = mul(ViewProj, worldPosition);
@@ -3232,6 +3246,20 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		psout.Diffuse.xyz = Color::LinearToSrgb(psout.Diffuse.xyz);
 	}
 #	endif
+
+#if defined(SKINNED)
+	// WeightPaint (SMPToggle): BodySlide-style weight shading. The deferred
+	// composite resolves Albedo * GI + Diffuse, so tint both channels to stay
+	// visible under any lighting.
+	[branch] if ((Permutation::ExtraFeatureDescriptor & (1u << 14)) != 0 && input.WeightPaintHeat > 0.01) {
+		float wpT = saturate(input.WeightPaintHeat);
+		float3 wpColor = float3(saturate(wpT * 2.0), saturate(2.0 - wpT * 2.0), 0.08);
+		psout.Diffuse.xyz = lerp(psout.Diffuse.xyz, wpColor, 0.7);
+#	if defined(DEFERRED)
+		psout.Albedo.xyz = lerp(psout.Albedo.xyz, wpColor, 0.7);
+#	endif
+	}
+#endif  // SKINNED
 
 #if defined(OIT)
 #if OIT == 3 && !defined(DEFERRED)

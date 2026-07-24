@@ -100,6 +100,10 @@ namespace Permutation
 		uint ExtraFeatureDescriptor;
 
 		float EffectRadius;
+		float3 pad0;
+
+		// WeightPaint (SMPToggle): bitmask over the draw's bone palette slots
+		uint4 WeightPaintMask;
 	};
 
 }

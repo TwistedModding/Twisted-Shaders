@@ -1,6 +1,7 @@
 #include "Deferred.h"
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
+#include "WeightPaint.h"
 #include "Globals.h"
 #include "Hooks.h"
 #include "I18n/I18n.h"
@@ -87,6 +88,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				Hooks::Install();
 				EngineFix::InstallOnPostPostLoadFixes();
 				FrameAnnotations::OnPostPostLoad();
+				WeightPaint::Install();
 
 				auto shaderCache = globals::shaderCache;
 

@@ -829,4 +829,9 @@ void Deferred::Hooks::Renderer_ResetState::thunk(void* This)
 	ID3D11Buffer* buffers[3] = { state->permutationCB->CB(), state->sharedDataCB->CB(), state->featureDataCB->CB() };
 	context->PSSetConstantBuffers(4, 3, buffers);
 	context->CSSetConstantBuffers(5, 2, buffers + 1);
+	// WeightPaint (SMPToggle): the Lighting VERTEX shader reads
+	// Permutation::WeightPaintMask. VS b4 is unused by the engine (VS
+	// occupies b0-b2, b9, b10, b12) — bind ONLY the permutation CB there;
+	// b5/b6 belong to Effect11/GrassCollision in the vertex stage.
+	context->VSSetConstantBuffers(4, 1, buffers);
 }

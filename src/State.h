@@ -348,6 +348,7 @@ public:
 		OITMultiplicative      = 1 << 11,
 		OITDepthWrite          = 1 << 12,
 		OITDisabled            = 1 << 13,
+		WeightPaint            = 1 << 14,
 	};
 
 	bool inWorld = false;
@@ -381,11 +382,16 @@ public:
 		float EffectRadius;
 		float3 pad0;
 
+		// WeightPaint (SMPToggle): bitmask over the draw's bone palette slots
+		uint WeightPaintMask[4] = {};
+
 		bool operator==(const PermutationCB& other) const
 		{
 			return PixelShaderDescriptor == other.PixelShaderDescriptor &&
 			       ExtraShaderDescriptor == other.ExtraShaderDescriptor &&
-			       ExtraFeatureDescriptor == other.ExtraFeatureDescriptor && EffectRadius == other.EffectRadius;
+			       ExtraFeatureDescriptor == other.ExtraFeatureDescriptor && EffectRadius == other.EffectRadius &&
+			       WeightPaintMask[0] == other.WeightPaintMask[0] && WeightPaintMask[1] == other.WeightPaintMask[1] &&
+			       WeightPaintMask[2] == other.WeightPaintMask[2] && WeightPaintMask[3] == other.WeightPaintMask[3];
 		}
 	};
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);
