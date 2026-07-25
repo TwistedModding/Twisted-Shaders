@@ -42,6 +42,7 @@ struct VS_OUTPUT
 
 #if !defined(OCCLUSION) && !defined(MOONMASK) && !defined(HORIZFADE)
 	float4 SkyBlendColor0: TEXCOORD5;
+	float4 SkyBlendColor1: TEXCOORD7;
 	float4 SkyBlendColor2: TEXCOORD6;
 #endif
 
@@ -117,6 +118,7 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.Color.xyz = VParams * skyColor;
 	vsout.Color.w = BlendColor[0].w * input.Color.w;
 	vsout.SkyBlendColor0 = float4(BlendColor[0].xyz * VParams, 0);
+	vsout.SkyBlendColor1 = float4(BlendColor[1].xyz * VParams, 0);
 	vsout.SkyBlendColor2 = float4(BlendColor[2].xyz * VParams, 0);
 #	endif      // OCCLUSION MOONMASK HORIZFADE
 
@@ -192,6 +194,24 @@ float ComputeProceduralSun(float2 uv)
 	return corona + disk;
 }
 
+// Absolute term covers kMAIN quantization, relative term survives tonemap compression of bright sky.
+float3 ApplySkyDither(float3 color, float2 pixelCoord)
+{
+	const float absoluteStep = 1.5 / 255.0;
+	const float relativeStep = 0.03;
+	float3 noise = Random::TriDither(pixelCoord, SharedData::FrameCount);
+	return color + noise * (absoluteStep + abs(color) * relativeStep);
+}
+
+// Smoothstep weights keep the curve C1 at the middle stop; a two-segment lerp kinks into a Mach band.
+float3 BlendSkyGradient(float3 horizonColor, float3 middleColor, float3 zenithColor, float gradientPosition)
+{
+	float horizonWeight = smoothstep(0.5, 1.0, gradientPosition);
+	float zenithWeight = 1.0 - smoothstep(0.0, 0.5, gradientPosition);
+	float middleWeight = 1.0 - horizonWeight - zenithWeight;
+	return zenithColor * zenithWeight + middleColor * middleWeight + horizonColor * horizonWeight;
+}
+
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
@@ -230,20 +250,20 @@ PS_OUTPUT main(PS_INPUT input)
 	float skyBrightnessMultiplier = SharedData::csUtilitySettings.skyBrightness;
 
 #		if defined(DITHER)
-	// Zero-mean analytic dither; ISHDR applies the final 8-bit TPDF dither downstream.
-	float skyDither = (Random::InterleavedGradientNoise(input.Position.xy) - 0.5) * (3.0 / 255.0);
-
+	// Dither is applied to the final value, outside the brightness multiply, so the
+	// noise amplitude stays matched to the output quantization step instead of being
+	// scaled along with the color. ISHDR still applies the 8-bit TPDF dither downstream.
 #			ifdef TEX
-	psout.Color.xyz = (Color::Sky(input.Color.xyz) * baseColor.xyz + skyScale) * skyBrightnessMultiplier + skyDither;
+	psout.Color.xyz = ApplySkyDither((Color::Sky(input.Color.xyz) * baseColor.xyz + skyScale) * skyBrightnessMultiplier, input.Position.xy);
 	psout.Color.w = baseColor.w * input.Color.w;
 #			else
 	float3 skyGradientColor = input.Color.xyz;
 	if (SharedData::enbSettings.UseProceduralGradientWeights) {
 		float3 viewDirection = normalize(input.WorldPosition.xyz);
 		float gradientPosition = pow(1.0 - saturate(viewDirection.z), SharedData::enbSettings.ProceduralGradientWeightCurve);
-		skyGradientColor = lerp(input.SkyBlendColor2.xyz, input.SkyBlendColor0.xyz, gradientPosition);
+		skyGradientColor = BlendSkyGradient(input.SkyBlendColor0.xyz, input.SkyBlendColor1.xyz, input.SkyBlendColor2.xyz, gradientPosition);
 	}
-	psout.Color.xyz = (Color::Sky(skyGradientColor) + skyScale) * skyBrightnessMultiplier + skyDither;
+	psout.Color.xyz = ApplySkyDither((Color::Sky(skyGradientColor) + skyScale) * skyBrightnessMultiplier, input.Position.xy);
 	psout.Color.w = input.Color.w;
 #			endif  // TEX
 
