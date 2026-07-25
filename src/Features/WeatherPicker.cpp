@@ -91,15 +91,28 @@ void WeatherPicker::SaveSettings(json& o_json)
 	o_json = WeatherDetailsWindow;
 }
 
+// The weather lock and the time guard live in EditorWindow but are driven by whichever of the two
+// features is loaded. CS Editor owns them when present; these mirrors keep the Lock and Pause Time
+// controls working when Weather Picker is enabled on its own. Without the hooks LockWeather only
+// sets its atomics and the engine immediately overrides the weather again; without the event sink
+// a paused timescale hangs sleep/wait and fast travel.
+void WeatherPicker::PostPostLoad()
+{
+	if (!globals::features::csEditor.loaded)
+		EditorWindow::InstallWeatherLockHooks();
+}
+
 void WeatherPicker::DataLoaded()
 {
 	s_dataAvailable = true;
+	if (!globals::features::csEditor.loaded)
+		EditorWindow::MenuOpenCloseEventHandler::Register();
 }
 
 void WeatherPicker::Prepass()
 {
 	if (!globals::features::csEditor.loaded)
-		CSEditor::UpdateWeatherLockAndTime();
+		EditorWindow::MaintainWeatherLock();
 }
 
 void WeatherPicker::EnsureWeatherListLoaded()

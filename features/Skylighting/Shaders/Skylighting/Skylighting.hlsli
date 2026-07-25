@@ -177,7 +177,10 @@ namespace Skylighting
 		if (SharedData::InInterior)
 			return 1.0;
 
-		float3 biasedNormal = normalize(float3(evalNormal.xy, max(0.0, evalNormal.z)));
+		float3 candidateNormal = float3(evalNormal.xy, max(0.0, evalNormal.z));
+		float3 biasedNormal = dot(candidateNormal, candidateNormal) > 1e-6
+			? normalize(candidateNormal)
+			: float3(0, 0, 1);
 		float fadeOutFactor = GetFadeOutFactor(positionMS);
 		float skylightingDiffuse = EvaluateDiffuse(skylightingSH, biasedNormal, fadeOutFactor);
 

@@ -28,6 +28,7 @@ public:
 				T("feature.cs_editor.key_feature_3", "Real-time editing and previewing of effects") } };
 	}
 
+	virtual void PostPostLoad() override;
 	virtual void DataLoaded() override;
 	virtual void Prepass() override;
 
@@ -35,7 +36,6 @@ public:
 
 	static void OpenEditorWindow();
 	static void ToggleEditorWindow();
-	static void UpdateWeatherLockAndTime();
 
 	void LerpWeather(RE::TESWeather*, RE::TESWeather*, float);
 

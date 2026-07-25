@@ -16,9 +16,16 @@ namespace
 	constexpr const char* kJsonExtension = ".json";
 }
 
+void CSEditor::PostPostLoad()
+{
+	// Before the game loop starts, so no call site can be executing while it is rewritten.
+	EditorWindow::InstallWeatherLockHooks();
+}
+
 void CSEditor::DataLoaded()
 {
 	s_dataAvailable = true;
+	EditorWindow::MenuOpenCloseEventHandler::Register();
 }
 
 bool CSEditor::HasWidgetJsonFiles()
@@ -167,21 +174,8 @@ void CSEditor::Prepass()
 	if (ShouldPreloadEditorResources()) {
 		EnsureDataLoaded();
 	}
-	UpdateWeatherLockAndTime();
-}
 
-void CSEditor::UpdateWeatherLockAndTime()
-{
-	auto editorWindow = EditorWindow::GetSingleton();
-	if (editorWindow->IsWeatherLocked()) {
-		auto lockedWeather = editorWindow->GetLockedWeather();
-		auto sky = globals::game::sky;
-		if (sky && lockedWeather && sky->currentWeather != lockedWeather) {
-			sky->ForceWeather(lockedWeather, false);
-		}
-	}
-
-	editorWindow->UpdateTimeState();
+	EditorWindow::MaintainWeatherLock();
 }
 
 void CSEditor::LerpWeather(RE::TESWeather* oldWeather, RE::TESWeather* newWeather, float currentWeatherPct)
