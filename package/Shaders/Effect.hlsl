@@ -686,11 +686,6 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float screenNoise = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
 
-#	if !defined(IS_VOLUMETRIC_FOG) && !defined(GRAYSCALE_TO_COLOR)
-	if (SharedData::enbSettings.Enable && !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject))
-		propertyColor *= SharedData::enbSettings.ParticleIntensity;
-#	endif
-
 #	if defined(LIGHTING)
 	propertyColor = GetLightingColor(input.MSPosition.xyz, input.WorldPosition.xyz, input.Position.xy, shadowVariance);
 
@@ -718,6 +713,11 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 	}
 	uint totalLightCount = numStrictLights + numClusteredLights;
+
+	// Matches the legacy 4-light path above, which already scales its point-light
+	// contribution by this setting. Without it the influence slider silently does
+	// nothing whenever the clustered path is the one actually running.
+	float clusteredPointScale = SharedData::enbSettings.Enable ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
 
 	[loop] for (uint i = 0; i < totalLightCount; i++)
 	{
@@ -756,13 +756,20 @@ PS_OUTPUT main(PS_INPUT input)
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * 0.5 * light.fade * Color::EffectLightingMult();
-		propertyColor += lightColor;
+		propertyColor += lightColor * clusteredPointScale;
 	}
 
 #		endif
 #	elif defined(MEMBRANE)
 	propertyColor *= 0;
 	lightingInfluence = 0;
+#	endif
+
+	// Applied after lighting: on the LIGHTING path GetLightingColor above assigns
+	// propertyColor outright, so scaling it beforehand was discarded entirely.
+#	if !defined(IS_VOLUMETRIC_FOG) && !defined(GRAYSCALE_TO_COLOR)
+	if (SharedData::enbSettings.Enable && !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject))
+		propertyColor *= SharedData::enbSettings.ParticleIntensity;
 #	endif
 
 	float4 baseTexColor = float4(1, 1, 1, 1);
