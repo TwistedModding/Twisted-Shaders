@@ -686,6 +686,16 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float screenNoise = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
 
+	// Classified once and reused by the ADDBLEND grade below: fire is an additive, soft draw
+	// carrying both grayscale-remap flags. Runtime test rather than a #if, because those flags
+	// are descriptor bits rather than compile-time defines.
+	bool isFire = false;
+#	if defined(ADDBLEND) && defined(SOFT)
+	if (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToColor &&
+		Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToAlpha)
+		isFire = true;
+#	endif
+
 #	if defined(LIGHTING)
 	propertyColor = GetLightingColor(input.MSPosition.xyz, input.WorldPosition.xyz, input.Position.xy, shadowVariance);
 
@@ -767,8 +777,9 @@ PS_OUTPUT main(PS_INPUT input)
 
 	// Applied after lighting: on the LIGHTING path GetLightingColor above assigns
 	// propertyColor outright, so scaling it beforehand was discarded entirely.
-#	if !defined(IS_VOLUMETRIC_FOG) && !defined(GRAYSCALE_TO_COLOR)
-	if (SharedData::enbSettings.Enable && !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject))
+	// Fire is excluded because it gets its own curve/intensity grade further down.
+#	if !defined(IS_VOLUMETRIC_FOG)
+	if (SharedData::enbSettings.Enable && !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject) && !isFire)
 		propertyColor *= SharedData::enbSettings.ParticleIntensity;
 #	endif
 
@@ -899,12 +910,10 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 blendedColor = lightColor * (1 - fogFactor);
 #			endif
 	if (SharedData::enbSettings.Enable) {
-		// ENB classifies by object properties: additive draws with GRAYSCALE_TO_COLOR are FIRE; anything else is LIGHTSPRITE.
-#			if !defined(GRAYSCALE_TO_COLOR)
-		blendedColor *= SharedData::enbSettings.LightSpriteIntensity;
-#			else
-		blendedColor = pow(max(blendedColor, 0.0), SharedData::enbSettings.FireCurve) * SharedData::enbSettings.FireIntensity;
-#			endif
+		if (isFire)
+			blendedColor = pow(max(blendedColor, 0.0), SharedData::enbSettings.FireCurve) * SharedData::enbSettings.FireIntensity;
+		else
+			blendedColor *= SharedData::enbSettings.LightSpriteIntensity;
 	}
 #		elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 #			if defined(EXP_HEIGHT_FOG)

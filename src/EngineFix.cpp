@@ -1,16 +1,19 @@
 ﻿#include "EngineFix.h"
 
+#include "EngineFixes/EffectShaderNoDecalsFix.h"
 #include "EngineFixes/ShadowCascadeExtension.h"
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
 #include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
 
 const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 {
+	static EffectShaderNoDecalsFix effectShaderNoDecalsFix;
 	static ShadowCascadeExtension shadowCascadeExtension;
 	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
 	static ShadowmapRasterizerFix shadowmapRasterizerFix;
 
 	static std::vector<EngineFix*> fixes = {
+		&effectShaderNoDecalsFix,
 		// The cascade extension must install before the other shadow fixes: it clamps
 		// iNumSplits and relocates the split-distance arrays they operate around.
 		&shadowCascadeExtension,

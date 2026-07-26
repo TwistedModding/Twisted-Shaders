@@ -298,43 +298,42 @@ namespace SharedData
 		float CloudsEdgeIntensity;
 		float CloudsEdgeMoonMultiplier;
 
-		float VolumetricRaysDesaturation;
-		float3 VolumetricRaysColorFilter;
-
-		uint UseProceduralGradientWeights;
-		float ProceduralGradientWeightCurve;
 		uint EnableProceduralSun;
 		float ProceduralSunDiskRadiusSq;
-
 		float ProceduralSunDiskEdgeScale;
 		float ProceduralSunGlowIntensity;
+
 		float ProceduralSunCoronaFalloff;
 		float ProceduralSunCoronaScale;
+		uint UseProceduralGradientWeights;
+		float ProceduralGradientWeightCurve;
 
 		float ParticleIntensity;
 		float ParticleLightingInfluence;
 		float ParticleAmbientInfluence;
 		float ParticlePointLightingInfluence;
 
-		uint EnableCloudsScattering;
-		uint EnableCloudsLightingFromMoon;
-		float SkyScatteringIntensity;
-		float SkyScatteringAmount;
-
-		float3 SkyScatteringColor;
-		float SkyScatteringColorFromSun;
-
-		float SkyScatteringCloudsLightingSunMultiplier;
-		float SkyScatteringCloudsLightingMoonIntensity;
-
 		uint EnableVolumetricRays;
 		float VolumetricRaysIntensity;
 		float VolumetricRaysExtinction;
 		float VolumetricRaysSkyColorAmount;
 
+		float VolumetricRaysDesaturation;
+		float3 VolumetricRaysColorFilter;
+
+		uint EnableCloudsScattering;
+		float SkyScatteringIntensity;
+		float SkyScatteringAmount;
+		float SkyScatteringColorFromSun;
+
+		float3 SkyScatteringColor;
+		float SkyScatteringCloudsLightingSunMultiplier;
+
+		float SkyScatteringCloudsLightingMoonIntensity;
 		uint EnableRain;
 		float RainMotionStretch;
 		float RainMotionTransparency;
+
 		float FireIntensity;
 		float FireCurve;
 		uint pad0;
@@ -354,6 +353,7 @@ namespace SharedData
 
 		float StructPadding0;
 		float StructPadding1;
+		uint pad1;
 	};
 	struct TerrainBlendingSettings
 	{

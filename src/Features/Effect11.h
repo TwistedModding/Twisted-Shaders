@@ -37,43 +37,42 @@ public:
 		float CloudsEdgeIntensity;
 		float CloudsEdgeMoonMultiplier;
 
-		float VolumetricRaysDesaturation;
-		float3 VolumetricRaysColorFilter;
-
-		uint UseProceduralGradientWeights;
-		float ProceduralGradientWeightCurve;
 		uint EnableProceduralSun;
 		float ProceduralSunDiskRadiusSq;
-
 		float ProceduralSunDiskEdgeScale;
 		float ProceduralSunGlowIntensity;
+
 		float ProceduralSunCoronaFalloff;
 		float ProceduralSunCoronaScale;
+		uint UseProceduralGradientWeights;
+		float ProceduralGradientWeightCurve;
 
 		float ParticleIntensity;
 		float ParticleLightingInfluence;
 		float ParticleAmbientInfluence;
 		float ParticlePointLightingInfluence;
 
-		uint EnableCloudsScattering;
-		uint EnableCloudsLightingFromMoon;
-		float SkyScatteringIntensity;
-		float SkyScatteringAmount;
-
-		float3 SkyScatteringColor;
-		float SkyScatteringColorFromSun;
-
-		float SkyScatteringCloudsLightingSunMultiplier;
-		float SkyScatteringCloudsLightingMoonIntensity;
-
 		uint EnableVolumetricRays;
 		float VolumetricRaysIntensity;
 		float VolumetricRaysExtinction;
 		float VolumetricRaysSkyColorAmount;
 
+		float VolumetricRaysDesaturation;
+		float3 VolumetricRaysColorFilter;
+
+		uint EnableCloudsScattering;
+		float SkyScatteringIntensity;
+		float SkyScatteringAmount;
+		float SkyScatteringColorFromSun;
+
+		float3 SkyScatteringColor;
+		float SkyScatteringCloudsLightingSunMultiplier;
+
+		float SkyScatteringCloudsLightingMoonIntensity;
 		uint EnableRain;
 		float RainMotionStretch;
 		float RainMotionTransparency;
+
 		float FireIntensity;
 		float FireCurve;
 		uint pad0;
@@ -91,11 +90,19 @@ public:
 		float WaterReflectionAmount;
 		float EnbPadding;
 
-		// Keeps the field count a multiple of 4 after the upstream unused-setting
-		// removal, so alignas(16) adds no implicit tail padding (C4324 under /WX).
+		// Keeps the field count a multiple of 4, so alignas(16) adds no implicit tail
+		// padding (C4324 under /WX). pad1 replaces the removed EnableCloudsLightingFromMoon;
+		// without it the struct lands at 220 bytes and the warning fires.
 		float StructPadding0;
 		float StructPadding1;
+		uint pad1;
 	};
+
+	// FeatureData (b6) is a flat shared cbuffer, so this struct's size is load-bearing for
+	// every feature declared after it. Lock it: alignas(16) makes a %16 assert vacuous, and
+	// C4324 only catches the tail-padding case, so assert the exact size against the
+	// SharedData.hlsli mirror instead.
+	static_assert(sizeof(PerFrame) == 224, "Effect11::PerFrame must stay in sync with ENBSettings in SharedData.hlsli");
 
 	bool enableEffect = false;
 
@@ -108,7 +115,6 @@ public:
 
 	std::unique_ptr<Texture2D> vlTexA;
 	std::unique_ptr<Texture2D> vlTexB;
-	// Depth each half-res texel raymarched with; the bilateral blur + upsample weight against it.
 	std::unique_ptr<Texture2D> vlDepthHalf;
 	std::unique_ptr<ConstantBuffer> vlBlurCB;
 
@@ -121,7 +127,6 @@ public:
 
 	virtual void DrawSettings() override;
 	virtual void SetupResources() override;
-	virtual void Reset() override;
 	virtual void Prepass() override;
 	virtual void ClearShaderCache() override;
 
