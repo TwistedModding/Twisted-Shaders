@@ -17,6 +17,13 @@ namespace
 {
 	constexpr uint MAX_LIGHTS = 1024;
 
+	// Lambert diffuse normalization. A particle's emissive color is an intensity, but the
+	// light buffer wants radiance, so it carries a 1/PI factor the old code omitted --
+	// particle lights were roughly PI times too bright and read as glowing blobs rather
+	// than light sources. Applied to both the clustered and billboard paths so the two
+	// stay on the same scale; the Brightness sliders remain the user-facing trim on top.
+	constexpr float PARTICLE_LIGHT_LAMBERT_NORM = 1.0f / 3.14159265358979323846f;
+
 	bool IsNearWhiteTint(const RE::NiColorA& a_color)
 	{
 		const float avg = (a_color.red + a_color.green + a_color.blue) / 3.0f;
@@ -678,7 +685,7 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 						color.y *= particleRuntimeData.color[p].green;
 						color.z *= particleRuntimeData.color[p].blue;
 					}
-					clusteredLight.color += Saturation(color, settings.ParticleLightsSaturation) * alpha * settings.ParticleBrightness;
+					clusteredLight.color += Saturation(color, settings.ParticleLightsSaturation) * alpha * settings.ParticleBrightness * PARTICLE_LIGHT_LAMBERT_NORM;
 
 					clusteredLight.radius += radius * particleLight.radiusMult * settings.ParticleRadius;
 
@@ -696,7 +703,7 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 
 			light.color = Saturation(light.color, settings.ParticleLightsSaturation);
 
-			light.color *= particleLight.color.alpha * settings.BillboardBrightness;
+			light.color *= particleLight.color.alpha * settings.BillboardBrightness * PARTICLE_LIGHT_LAMBERT_NORM;
 			light.radius = particleLight.node->worldBound.radius * particleLight.radiusMult * settings.BillboardRadius * 0.5f;
 
 			auto position = particleLight.node->world.translate;
