@@ -140,6 +140,19 @@ void LightLimitFix::DrawSettings()
 	// table -- no scrolling required to find the headline numbers.
 	ImGui::SeparatorText(T("feature.light_limit_fix.shadow_limit_fix_active_casters", "Shadow Limit Fix -- Active Casters"));
 
+	// Belongs with the shadow-map settings, not Contact Shadows: this biases the
+	// point/spot shadow-map lookup and applies whether or not contact shadows run.
+	ImGui::SliderFloat(T("feature.light_limit_fix.shadow_normal_offset", "Shadow Normal Offset"), &settings.ShadowNormalOffset, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s",
+			T("feature.light_limit_fix.shadow_normal_offset_tooltip",
+				"Pushes the shadow lookup along the surface normal for shadow-casting point and spot lights, "
+				"scaled by the filter kernel's size and by how edge-on the light is. "
+				"Fixes the striping that appears on curved surfaces such as bodies, which the engine's "
+				"constant depth bias cannot cover at grazing angles. "
+				"0 disables it. Too high detaches shadows from where objects meet surfaces."));
+	}
+
 	ImGui::Checkbox(T("feature.light_limit_fix.show_shadow_overlay", "Show Shadow Overlay"), &settings.ShowShadowOverlay);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s",
@@ -206,19 +219,6 @@ void LightLimitFix::DrawSettings()
 					"`1 - (lightDist/radius)^2` at the pixel is below this threshold. "
 					"Strict lights are always raymarched regardless of this threshold. "
 					"Higher = larger perf win, may drop subtle shadows from weak lights at their reach edge."));
-		}
-
-		ImGui::Spacing();
-
-		ImGui::SliderFloat(T("feature.light_limit_fix.shadow_normal_offset", "Shadow Normal Offset"), &settings.ShadowNormalOffset, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s",
-				T("feature.light_limit_fix.shadow_normal_offset_tooltip",
-					"Pushes the shadow lookup along the surface normal for shadow-casting point and spot lights, "
-					"scaled by the filter kernel's size and by how edge-on the light is. "
-					"Fixes the striping that appears on curved surfaces such as bodies, which the engine's "
-					"constant depth bias cannot cover at grazing angles. "
-					"0 disables it. Too high detaches shadows from where objects meet surfaces."));
 		}
 
 		ImGui::TreePop();
