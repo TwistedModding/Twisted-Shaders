@@ -347,6 +347,55 @@ float SampleDualParaboloidShadowPCF(Texture2DArray<float4> tex, SamplerCompariso
 	return visibility / 8.0;
 }
 
+#	if defined(RENDER_SHADOWMASKPB) || defined(RENDER_SHADOWMASKDPB)
+// Normal-offset shadow bias for the point-light shadow masks.
+//
+// The engine's only bias on this path is AlphaTestRef.y, a constant subtracted from the
+// depth compare and scaled by fShadowDirectionalBiasScale. A constant cannot track the
+// depth gradient across the filter kernel, which grows without bound towards grazing
+// incidence -- so a curved surface such as a body always has a band that acnes, and
+// raising the constant until the band disappears buys detached shadows instead.
+//
+// Offsetting the LOOKUP along the surface normal removes the acne without touching the
+// depth compare, so contact stays attached and the INI can sit at 0.
+//
+// This pass carries no normal interpolant, so the geometric normal comes from the screen
+// derivatives of the light-space position. That is legal here: the shadow mask is a plain
+// geometry pass, not a divergent loop, so the quad derivatives are well defined.
+float3 ApplyShadowNormalOffset(float3 positionLS)
+{
+	const float scale = SharedData::lightLimitFixSettings.ShadowNormalOffset;
+	[branch] if (scale <= 0.0)
+		return positionLS;
+
+	float3 normalLS = cross(ddx(positionLS), ddy(positionLS));
+	const float lenSq = dot(normalLS, normalLS);
+	// A flat derivative means no usable plane to offset along.
+	[branch] if (lenSq < 1e-12)
+		return positionLS;
+	normalLS *= rsqrt(lenSq);
+
+	// The light sits at the light-space origin, so the ray is just -position.
+	const float dist = length(positionLS);
+	const float3 toLight = -positionLS / max(dist, 1e-4);
+
+	// cross() gives an arbitrary winding; face it towards the light.
+	normalLS *= sign(dot(normalLS, toLight));
+
+	const float NdotL = saturate(dot(normalLS, toLight));
+	// Grazing incidence needs the most offset; the floor keeps a little face-on, where the
+	// paraboloid's per-vertex depth still disagrees with the per-pixel compare.
+	const float grazing = sqrt(saturate(1.0 - NdotL * NdotL)) + 0.15;
+
+	// A paraboloid texel's world size grows with distance from the light, so the offset
+	// tracks distance. The coefficient is ~a few texels at typical shadow map sizes; the
+	// Shadow Normal Offset setting is the user-facing trim on top.
+	const float kOffsetPerUnitDistance = 0.009;
+
+	return positionLS + normalLS * (dist * kOffsetPerUnitDistance * grazing * scale);
+}
+#	endif
+
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
@@ -599,8 +648,15 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float shadowVisibility = 0;
 
+	// Computed in uniform control flow: ApplyShadowNormalOffset takes screen derivatives, and
+	// a quad that straddles the hemisphere test below would otherwise sample them under
+	// divergence. The guarded w also keeps a degenerate pixel from feeding NaN to its quad
+	// neighbours through ddx/ddy. Offset before the UV and depth compare are derived, so this
+	// moves the whole lookup rather than just biasing depth.
+	const float safeW = abs(unadjustedPositionLS.w) < 1e-6 ? 1e-6 : unadjustedPositionLS.w;
+	const float3 positionLS = ApplyShadowNormalOffset(unadjustedPositionLS.xyz / safeW);
+
 	if (unadjustedPositionLS.z * 0.5 + 0.5 >= 0) {
-		float3 positionLS = unadjustedPositionLS.xyz / unadjustedPositionLS.w;
 		float3 lightDirection = normalize(normalize(positionLS) + float3(0, 0, 1));
 		float2 shadowMapUv = lightDirection.xy / lightDirection.z * 0.5 + 0.5;
 		float shadowMapCompareValue = saturate(length(positionLS) / ShadowLightParam.x) - AlphaTestRef.y;
@@ -621,6 +677,8 @@ PS_OUTPUT main(PS_INPUT input)
 	shadowColor.xyzw = fadeFactor * shadowVisibility;
 #		elif defined(RENDER_SHADOWMASKDPB)
 	float3 positionLS = mul(transpose(ShadowMapProj[0]), float4(positionMS.xyz, 1)).xyz;
+	// Offset before the hemisphere select and the UV/depth derivation below.
+	positionLS = ApplyShadowNormalOffset(positionLS);
 
 	bool lowerHalf = positionLS.z * 0.5 + 0.5 < 0;
 	float3 normalizedPositionLS = normalize(positionLS);
