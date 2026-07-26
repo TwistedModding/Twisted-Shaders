@@ -420,6 +420,19 @@ bool LightLimitFix::CheckParticleLights(RE::BSRenderPass* a_pass, uint32_t)
 	if (!shaderCache->IsEnabled())
 		return true;
 
+	// Only soft, depth-tested, additively-blended geometry emits a particle light. Ported
+	// from the upstream billboard particle-light work: without this, opaque and
+	// alpha-blended effect meshes that merely happen to match a ParticleLights config
+	// (impact decals, blood, non-glowing sprites) also spawn lights.
+	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+	if (!a_pass->shaderProperty->flags.any(Flag::kSoftEffect, Flag::kZBufferTest))
+		return true;
+
+	auto* alphaProperty = static_cast<RE::NiAlphaProperty*>(a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get());
+	if (!alphaProperty || !alphaProperty->GetAlphaBlending() ||
+		alphaProperty->GetDestBlendMode() != RE::NiAlphaProperty::AlphaFunction::kOne)
+		return true;
+
 	auto reference = GetParticleLightConfigs(a_pass);
 	if (reference.valid) {
 		if (AddParticleLight(a_pass, reference))
