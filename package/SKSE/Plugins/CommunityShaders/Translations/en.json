@@ -1277,6 +1277,8 @@
     "feature.light_limit_fix.shadow_limit_fix_header": "Shadow Limit Fix",
     "feature.light_limit_fix.shadow_map_resolution": "Shadow Map Resolution",
     "feature.light_limit_fix.shadow_map_resolution_tooltip": "Drives iShadowMapResolution:Display in SkyrimPrefs.ini.\nAffects both omni/spot shadow slices and the sun cascade\ntexture; per-slice VRAM scales as resolution^2 * 4 bytes\n(4 / 16 / 64 / 256 MB at 1024 / 2048 / 4096 / 8192).\nRequires a game restart to take effect.",
+    "feature.light_limit_fix.shadow_normal_offset": "Shadow Normal Offset",
+    "feature.light_limit_fix.shadow_normal_offset_tooltip": "Pushes the shadow lookup along the surface normal for shadow-casting point and spot lights, scaled by the filter kernel's size and by how edge-on the light is. Fixes the striping that appears on curved surfaces such as bodies, which the engine's constant depth bias cannot cover at grazing angles. 0 disables it. Too high detaches shadows from where objects meet surfaces.",
     "feature.light_limit_fix.shadow_slots_active": "Shadow slots: %u active",
     "feature.light_limit_fix.shadow_vram_label": "Shadow VRAM       :",
     "feature.light_limit_fix.shadow_vram_overlay": "%.0f / %.0f MB  -  shadows %.0f MB (%u slices)",

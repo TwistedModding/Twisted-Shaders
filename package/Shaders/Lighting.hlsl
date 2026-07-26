@@ -2598,7 +2598,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		bool shadowCoverage = false;
 		if (inWorld && !inReflection) {
 			if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
-				shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, shadowCoverage);
+				// Geometric normal, not the normal-mapped one: the offset should follow the
+				// surface, not the texture's high-frequency detail.
+				shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, vertexNormal.xyz, lightDirection, rotationMatrix, shadowCoverage);
 				lightShadow *= shadowComponent;
 			}
 		}

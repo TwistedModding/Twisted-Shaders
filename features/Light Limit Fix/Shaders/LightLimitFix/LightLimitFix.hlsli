@@ -9,6 +9,29 @@ namespace LightLimitFix
 	// Shadow Radius for PCF
 	static const float PCFRadius2D = 0.002;
 
+	// Normal-offset shadow bias.
+	//
+	// The depth bias applied in GetSpotlightShadow / GetOmnidirectionalShadow is a constant
+	// in light space with no slope term, so the bias it needs -- which grows with the depth
+	// gradient across the filter kernel -- is only met near face-on incidence. A curved
+	// surface such as a body sweeps every angle, so some band of it is always under-biased
+	// and the shadow map's texel lattice shows through as stripes.
+	//
+	// The kernel makes this worse: its offsets are added in normalized slice UV before the
+	// tile/atlas mapping, so its world extent does not shrink on higher-resolution tiles,
+	// while the bias is divided by tileScale. Full-class tiles -- the ones handed to the
+	// nearest, most prominent lights -- therefore get the least bias for the same error.
+	//
+	// Offsetting the receiver along its normal by roughly the kernel's world footprint
+	// removes the band geometrically, without the peter-panning a large constant would cause.
+	// Kernel world extent is ~PCFRadius2D * distance for both the projective and paraboloid
+	// paths, which is close enough given the offset is user-scalable.
+	static const float NormalOffsetKernelScale = 2.0;
+	// Keeps a small offset even face-on. The paraboloid paths write depth per vertex and
+	// sample it per pixel, and length() is convex, so triangle interiors carry an error the
+	// grazing term alone would not cover.
+	static const float NormalOffsetGrazingFloor = 0.15;
+
 	cbuffer StrictLightData : register(b3)
 	{
 		uint NumStrictLights;
@@ -511,7 +534,7 @@ namespace LightLimitFix
 	// read is safe -- it falls into the `ShadowLightParam.y == 0` branch below
 	// and returns 1.0. The `hasCoverage` flag tells the caller whether the
 	// sample was real, so suppression still works correctly upstream.
-	float GetShadowLightShadow(uint shadowIndex, float3 worldPositionWS, float2x2 rotationMatrix, out bool hasCoverage)
+	float GetShadowLightShadow(uint shadowIndex, float3 worldPositionWS, float3 worldNormal, float3 lightDirectionWS, float2x2 rotationMatrix, out bool hasCoverage)
 	{
 		hasCoverage = shadowIndex < SharedData::lightLimitFixSettings.ShadowMapSlots;
 
@@ -522,7 +545,23 @@ namespace LightLimitFix
 
 		float4 positionLS = mul(shadowLightData.ShadowProj, float4(worldPositionWS, 1));
 
-		[branch] if (shadowLightData.ShadowLightParam.x == 0)
+		const bool isSpot = shadowLightData.ShadowLightParam.x == 0;
+
+		[branch] if (SharedData::lightLimitFixSettings.ShadowNormalOffset > 0.0)
+		{
+			// Spot carries view depth in w; the paraboloid paths measure radially.
+			const float distToLight = isSpot ? max(abs(positionLS.w), 1e-4) : length(positionLS.xyz);
+			const float NdotL = saturate(dot(worldNormal, normalize(lightDirectionWS)));
+			const float grazing = sqrt(saturate(1.0 - NdotL * NdotL)) + NormalOffsetGrazingFloor;
+			const float offsetWS = PCFRadius2D * distToLight * NormalOffsetKernelScale * grazing *
+			                       SharedData::lightLimitFixSettings.ShadowNormalOffset;
+
+			// ShadowProj is linear, so displacing the world position is equivalent to adding
+			// the transformed direction -- avoids a second full projection of the position.
+			positionLS += mul(shadowLightData.ShadowProj, float4(worldNormal * offsetWS, 0.0));
+		}
+
+		[branch] if (isSpot)
 		{
 			float shadowBaseVisibility = GetSpotlightShadow(shadowLightData, shadowIndex, positionLS, rotationMatrix);
 			positionLS.xyz /= positionLS.w;

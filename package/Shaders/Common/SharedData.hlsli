@@ -95,7 +95,8 @@ namespace SharedData
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
 		uint EnableParticleContactShadows;
-		uint pad0;
+		// Repurposed from a pad slot, so the cbuffer layout is unchanged.
+		float ShadowNormalOffset;
 	};
 
 	struct WetnessEffectsSettings

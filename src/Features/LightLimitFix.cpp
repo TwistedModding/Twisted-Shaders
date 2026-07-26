@@ -99,6 +99,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ContactShadowThickness,
 	ContactShadowDepthFade,
 	ContactShadowMinIntensity,
+	ShadowNormalOffset,
 	ShowShadowOverlay,
 	ShadowSettings,
 	EnableParticleContactShadows,
@@ -205,6 +206,19 @@ void LightLimitFix::DrawSettings()
 					"`1 - (lightDist/radius)^2` at the pixel is below this threshold. "
 					"Strict lights are always raymarched regardless of this threshold. "
 					"Higher = larger perf win, may drop subtle shadows from weak lights at their reach edge."));
+		}
+
+		ImGui::Spacing();
+
+		ImGui::SliderFloat(T("feature.light_limit_fix.shadow_normal_offset", "Shadow Normal Offset"), &settings.ShadowNormalOffset, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s",
+				T("feature.light_limit_fix.shadow_normal_offset_tooltip",
+					"Pushes the shadow lookup along the surface normal for shadow-casting point and spot lights, "
+					"scaled by the filter kernel's size and by how edge-on the light is. "
+					"Fixes the striping that appears on curved surfaces such as bodies, which the engine's "
+					"constant depth bias cannot cover at grazing angles. "
+					"0 disables it. Too high detaches shadows from where objects meet surfaces."));
 		}
 
 		ImGui::TreePop();
@@ -418,6 +432,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);
 	perFrame.EnableLightsVisualisation = EnableLightsVisualisation;
 	perFrame.LightsVisualisationMode = LightsVisualisationMode;
+	perFrame.ShadowNormalOffset = sanitizeFloat(settings.ShadowNormalOffset, 0.0f, 4.0f);
 	return perFrame;
 }
 

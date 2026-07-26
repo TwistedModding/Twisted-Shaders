@@ -114,7 +114,8 @@ public:
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
 		uint EnableParticleContactShadows;
-		uint pad0;
+		// Repurposed from a pad slot, so the cbuffer layout is unchanged.
+		float ShadowNormalOffset;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16
@@ -369,6 +370,12 @@ public:
 		// (1 - (lightDist/radius)^2) at the pixel is below this threshold. Strict
 		// lights always raymarch. 0 = never skip; 1 = always skip.
 		float ContactShadowMinIntensity = 0.25f;
+
+		// Normal-offset shadow bias for shadow-casting point/spot lights, as a multiplier
+		// on the PCF kernel's world footprint. The engine's constant depth bias has no
+		// slope term, so grazing incidence is always under-biased -- visible as striping
+		// on curved surfaces like bodies. 0 disables and restores the old behaviour.
+		float ShadowNormalOffset = 1.0f;
 
 		/// Show the shadow caster overlay (suppression / debug-override table)
 		/// independently of the visualization mode and suppression state.

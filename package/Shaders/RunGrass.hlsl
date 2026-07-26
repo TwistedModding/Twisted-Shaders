@@ -692,7 +692,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
-					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, shadowCoverage);
+					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, normalize(input.VertexNormal.xyz), lightDirection, rotationMatrix, shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
 
@@ -915,7 +915,7 @@ PS_OUTPUT main(PS_INPUT input)
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
-					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, shadowCoverage);
+					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, normalize(input.VertexNormal.xyz), lightDirection, rotationMatrix, shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
 
