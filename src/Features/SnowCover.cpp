@@ -287,14 +287,16 @@ void SnowCover::CheckFireSource(RE::BSRenderPass* a_pass, uint32_t a_descriptor)
 	if (a_pass->shaderProperty->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get())
 		return;
 
-	// Mirrors the FIRE classification in Effect.hlsl: an additive draw with
-	// GRAYSCALE_TO_COLOR is fire, anything else is a light sprite. Keep the two in
-	// sync -- a CPU rule that disagrees with the shader melts snow around effects
-	// the shader is not grading as fire.
+	// Mirrors the FIRE classification in Effect.hlsl: an additive, soft draw carrying BOTH
+	// grayscale-remap flags is fire; anything else is a light sprite. Keep the two in sync --
+	// a CPU rule that disagrees with the shader melts snow around effects the shader is not
+	// grading as fire.
 	using EffectFlags = SIE::ShaderCache::EffectShaderFlags;
 	const bool addBlend = a_descriptor & static_cast<uint32_t>(EffectFlags::AddBlend);
-	const bool grayscale = a_descriptor & static_cast<uint32_t>(EffectFlags::GrayscaleToColor);
-	if (!addBlend || !grayscale)
+	const bool soft = a_descriptor & static_cast<uint32_t>(EffectFlags::Soft);
+	const bool grayscaleToColor = a_descriptor & static_cast<uint32_t>(EffectFlags::GrayscaleToColor);
+	const bool grayscaleToAlpha = a_descriptor & static_cast<uint32_t>(EffectFlags::GrayscaleToAlpha);
+	if (!addBlend || !soft || !grayscaleToColor || !grayscaleToAlpha)
 		return;
 
 	// Impact effects (arrow hits, weapon strikes, blood, sparks) are additive too; only
