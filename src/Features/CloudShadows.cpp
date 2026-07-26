@@ -22,12 +22,9 @@ void CloudShadows::DrawSettings()
 							  "Smooths the cloud occlusion cubemap over time. The cubemap updates one face per frame, so shadows and cloud scattering can visibly flash when the sun sits behind a cloud edge; smoothing spreads those steps over a few frames."));
 	}
 
-	if (globals::features::effect11.loaded) {
-		auto& enb = globals::features::effect11;
-		if (enb.enableEffect) {
-			ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Settings are currently managed by ENB.");
-			return;
-		}
+	if (IsDrivenByENB()) {
+		ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Settings are currently managed by ENB.");
+		return;
 	}
 
 	ImGui::SliderFloat(T(TKEY("opacity"), "Opacity"), &settings.Opacity, 0.0f, 4.0f, "%.1f");
@@ -65,19 +62,19 @@ CloudShadows::Settings CloudShadows::GetCommonBufferData()
 
 	auto data = settings;
 
-	if (globals::features::effect11.loaded) {
-		auto& enb = globals::features::effect11;
-		if (enb.enableEffect) {
-			auto& settingManager = SettingManager::GetSingleton();
-			if (settingManager.GetValue<bool>("EnableCloudShadows", "EFFECT")) {
-				data.Opacity = settingManager.GetInterpolatedTimeOfDayValue("Amount", "CLOUDSHADOWS");
-			} else {
-				data.Opacity = 0.0f;
-			}
-		}
-	}
+	if (IsDrivenByENB())
+		data.Opacity = SettingManager::GetSingleton().GetInterpolatedTimeOfDayValue("Amount", "CLOUDSHADOWS");
 
 	return data;
+}
+
+bool CloudShadows::IsDrivenByENB()
+{
+	auto& enb = globals::features::effect11;
+	if (!enb.loaded || !enb.enableEffect)
+		return false;
+
+	return SettingManager::GetSingleton().GetValue<bool>("EnableCloudShadows", "EFFECT");
 }
 
 void CloudShadows::CheckResourcesSide(int side)
