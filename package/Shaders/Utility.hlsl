@@ -396,6 +396,45 @@ float3 ApplyShadowNormalOffset(float3 positionLS)
 }
 #	endif
 
+#	if defined(RENDER_SHADOWMASKSPOT)
+// Normal-offset bias for the spot-light shadow mask.
+//
+// Same intent as the point-light version, but spot lights project to NDC rather than to a
+// light space with the light at the origin, so the offset has to be applied to the model
+// position and re-projected -- offsetting the post-divide coordinate would move the lookup
+// by an amount that varies with perspective.
+//
+// The direction towards the light comes from the projection itself: light-space depth is
+// dot(M[2], float4(p, 1)), so its gradient with respect to p is M[2].xyz, and moving along
+// -M[2].xyz is the direction that reduces depth, i.e. towards the light.
+float3 ApplySpotShadowNormalOffset(float3 positionMS, float viewDepth)
+{
+	const float scale = SharedData::lightLimitFixSettings.ShadowNormalOffset;
+	[branch] if (scale <= 0.0)
+		return positionMS;
+
+	float3 normalMS = cross(ddx(positionMS), ddy(positionMS));
+	const float lenSq = dot(normalMS, normalMS);
+	[branch] if (lenSq < 1e-12)
+		return positionMS;
+	normalMS *= rsqrt(lenSq);
+
+	const float4x4 lightTransform = transpose(ShadowMapProj[0]);
+	const float3 toLight = -normalize(lightTransform[2].xyz);
+
+	normalMS *= sign(dot(normalMS, toLight));
+
+	const float NdotL = saturate(dot(normalMS, toLight));
+	const float grazing = sqrt(saturate(1.0 - NdotL * NdotL)) + 0.15;
+
+	// w of the unprojected position is the depth along the spot's forward axis, which is the
+	// distance that a shadow texel's world footprint scales with.
+	const float kOffsetPerUnitDepth = 0.009;
+
+	return positionMS + normalMS * (abs(viewDepth) * kOffsetPerUnitDepth * grazing * scale);
+}
+#	endif
+
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
@@ -606,7 +645,14 @@ PS_OUTPUT main(PS_INPUT input)
 		shadowColor.xyzw = lerp(1.0 * !SharedData::InInterior, shadowVisibility, fadeFactor);
 	}
 #		elif defined(RENDER_SHADOWMASKSPOT)
-	float4 positionLS = mul(transpose(ShadowMapProj[0]), float4(positionMS.xyz, 1));
+	// Project once to recover the depth along the spot's forward axis, offset the model
+	// position along the surface normal, then re-project so the UV and the depth compare are
+	// both taken at the offset point. Computed in uniform control flow, so the derivatives
+	// inside are well defined.
+	const float4 unoffsetPositionLS = mul(transpose(ShadowMapProj[0]), float4(positionMS.xyz, 1));
+	const float3 offsetPositionMS = ApplySpotShadowNormalOffset(positionMS.xyz, unoffsetPositionLS.w);
+
+	float4 positionLS = mul(transpose(ShadowMapProj[0]), float4(offsetPositionMS, 1));
 	positionLS.xyz /= positionLS.w;
 	float2 shadowMapUv = positionLS.xy * 0.5 + 0.5;
 	float shadowBaseVisibility = 0;
