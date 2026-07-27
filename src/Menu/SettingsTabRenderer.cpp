@@ -516,6 +516,27 @@ void SettingsTabRenderer::RenderBehaviorTab()
 			ImGui::TextUnformatted(T("menu.settings.tooltip_hover_delay_tooltip", "Time in seconds to wait before a tooltip appears when hovering over an item."));
 		}
 
+		// Skip confirmation when clearing shader cache (UI behavior, not a shader setting).
+		auto& menuSettings = globals::menu->GetSettings();
+		bool skipConfirmation = menuSettings.SkipClearCacheConfirmation;
+		if (ImGui::Checkbox(T("menu.settings.skip_clear_cache_dialogue", "Skip Clear Cache Confirmation"), &skipConfirmation)) {
+			menuSettings.SkipClearCacheConfirmation = skipConfirmation;
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("menu.settings.skip_clear_cache_dialogue_tooltip", "When checked, the shader cache will be cleared immediately without asking for confirmation."));
+		}
+
+		bool smartClearDefault = menuSettings.SmartClearShaderCacheDefault;
+		if (ImGui::Checkbox(T("menu.settings.smart_clear_default", "Smart Clear by Default"), &smartClearDefault)) {
+			menuSettings.SmartClearShaderCacheDefault = smartClearDefault;
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("menu.settings.smart_clear_default_tooltip",
+								  "When checked, the Clear Shader Cache buttons clear only the shaders drawing "
+								  "the current scene, and Shift-click performs a full clear. When unchecked, "
+								  "the roles are reversed."));
+		}
+
 		if (ImGui::Checkbox(T("menu.settings.use_custom_cursor", "Use Custom Theme Cursor"), &themeSettings.UseCustomCursor)) {
 			globals::menu->pendingCursorReload = true;
 		}
