@@ -138,20 +138,23 @@ void LightLimitFix::DrawSettings()
 	// table below. Same layout as the overlay so testers see the same
 	// thing in both views with the stats above the (potentially long)
 	// table -- no scrolling required to find the headline numbers.
-	ImGui::SeparatorText(T("feature.light_limit_fix.shadow_limit_fix_active_casters", "Shadow Limit Fix -- Active Casters"));
+	// Own section, above the Active Casters diagnostics: this is a quality setting people
+	// reach for when they see shadow striping, so it should not be buried among the
+	// overlay toggle and the (potentially long) caster table.
+	ImGui::SeparatorText(T("feature.light_limit_fix.shadow_quality_header", "Shadow Quality"));
 
-	// Belongs with the shadow-map settings, not Contact Shadows: this biases the
-	// point/spot shadow-map lookup and applies whether or not contact shadows run.
 	ImGui::SliderFloat(T("feature.light_limit_fix.shadow_normal_offset", "Shadow Normal Offset"), &settings.ShadowNormalOffset, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s",
 			T("feature.light_limit_fix.shadow_normal_offset_tooltip",
-				"Pushes the shadow lookup along the surface normal for shadow-casting point and spot lights, "
-				"scaled by the filter kernel's size and by how edge-on the light is. "
-				"Fixes the striping that appears on curved surfaces such as bodies, which the engine's "
-				"constant depth bias cannot cover at grazing angles. "
-				"0 disables it. Too high detaches shadows from where objects meet surfaces."));
+				"Fixes the striping (shadow acne) that appears on curved surfaces such as bodies under "
+				"shadow-casting point and spot lights.\n\n"
+				"Pushes the shadow lookup along the surface normal rather than biasing depth, so shadows "
+				"stay attached where objects meet surfaces instead of detaching the way a depth bias does.\n\n"
+				"Default 1.0. 0 disables it. Too high starts to detach shadows and can leak light at edges."));
 	}
+
+	ImGui::SeparatorText(T("feature.light_limit_fix.shadow_limit_fix_active_casters", "Shadow Limit Fix -- Active Casters"));
 
 	ImGui::Checkbox(T("feature.light_limit_fix.show_shadow_overlay", "Show Shadow Overlay"), &settings.ShowShadowOverlay);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
