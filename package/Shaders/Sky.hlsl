@@ -181,6 +181,7 @@ cbuffer AlphaTestRefCB : register(b11)
 
 Texture2D<float> TexDepthSampler : register(t17);
 
+#if defined(EFFECTS11)
 float ComputeProceduralSun(float2 uv)
 {
 	float2 p = uv * 2.0 - 1.0;
@@ -193,6 +194,7 @@ float ComputeProceduralSun(float2 uv)
 
 	return corona + disk;
 }
+#endif
 
 // Absolute term covers kMAIN quantization, relative term survives tonemap compression of bright sky.
 float3 ApplySkyDither(float3 color, float2 pixelCoord)
@@ -239,7 +241,7 @@ PS_OUTPUT main(PS_INPUT input)
 	baseColor.xyz *= hdrSunGain;
 #		endif
 
-#		if defined(TEX)
+#		if defined(TEX) && defined(EFFECTS11)
 	if (SharedData::enbSettings.EnableProceduralSun && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsSun)) {
 		baseColor.xyz = ComputeProceduralSun(input.TexCoord0.xy);
 		baseColor.w = input.Color.w;
@@ -258,11 +260,13 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.Color.w = baseColor.w * input.Color.w;
 #			else
 	float3 skyGradientColor = input.Color.xyz;
+#			if defined(EFFECTS11)
 	if (SharedData::enbSettings.UseProceduralGradientWeights) {
 		float3 viewDirection = normalize(input.WorldPosition.xyz);
 		float gradientPosition = pow(1.0 - saturate(viewDirection.z), SharedData::enbSettings.ProceduralGradientWeightCurve);
 		skyGradientColor = BlendSkyGradient(input.SkyBlendColor0.xyz, input.SkyBlendColor1.xyz, input.SkyBlendColor2.xyz, gradientPosition);
 	}
+#			endif
 	psout.Color.xyz = ApplySkyDither((Color::Sky(skyGradientColor) + skyScale) * skyBrightnessMultiplier, input.Position.xy);
 	psout.Color.w = input.Color.w;
 #			endif  // TEX
@@ -279,7 +283,7 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.Color.w = input.TexCoord2.x * (baseColor.w * input.Color.w);
 #		else
 
-#		if defined(CLOUDS)
+#		if defined(CLOUDS) && defined(EFFECTS11)
 	if (SharedData::enbSettings.EnableSky)
 		baseColor.xyz = pow(abs(baseColor.xyz), SharedData::enbSettings.CloudsCurve);
 #		endif
@@ -287,7 +291,7 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.Color.w = input.Color.w * baseColor.w;
 	psout.Color.xyz = (Color::Sky(input.Color.xyz) * baseColor.xyz + skyScale) * skyBrightnessMultiplier;
 
-#			if defined(CLOUDS)
+#			if defined(CLOUDS) && defined(EFFECTS11)
 	if (SharedData::enbSettings.EnableSky) {
 		float3 cloudColor = psout.Color.xyz;
 		float3 viewDirection = normalize(input.WorldPosition.xyz);
@@ -296,11 +300,12 @@ PS_OUTPUT main(PS_INPUT input)
 
 		float cloudLuminance = dot(cloudColor.xyz, 1.0 / 3.0);
 
-		float sunShadow = 0.0;
-		float masserShadow = 0.0;
-		float secundaShadow = 0.0;
-		
+		float sunShadow = 1.0;
+		float masserShadow = 1.0;
+		float secundaShadow = 1.0;
+
 		if (SharedData::enbSettings.EnableCloudsScattering){
+#			if defined(CLOUD_SHADOWS)
 			// Static per-frame dither: animating with FrameCount jittered the 8-sample
 			// cloud-scatter estimate frame to frame, reading as shimmer/flicker (Bottle 0e4fc9f93).
 			float screenNoise = Random::InterleavedGradientNoise(input.Position.xy);
@@ -309,6 +314,8 @@ PS_OUTPUT main(PS_INPUT input)
 			const float rcpSampleCount = 1.0 / float(sampleCount);
 
 			if (SharedData::SunColor.w > 0.0) {
+				sunShadow = 0.0;
+
 				for (uint i = 0; i < sampleCount; i++) {
 					float t = (float(i) + screenNoise) * rcpSampleCount;
 					float3 samplePosition = normalize(lerp(viewDirection, SharedData::SunDirection.xyz, t * 0.1));
@@ -318,6 +325,8 @@ PS_OUTPUT main(PS_INPUT input)
 			}
 
 			if (SharedData::MasserColor.w > 0.0) {
+				masserShadow = 0.0;
+
 				for (uint i = 0; i < sampleCount; i++) {
 					float t = (float(i) + screenNoise) * rcpSampleCount;
 					float3 samplePosition = normalize(lerp(viewDirection, SharedData::MasserDirection.xyz, t * 0.1));
@@ -326,6 +335,8 @@ PS_OUTPUT main(PS_INPUT input)
 				masserShadow = 1.0 - masserShadow * rcpSampleCount;
 			}
 			if (SharedData::SecundaColor.w > 0.0) {
+				secundaShadow = 0.0;
+
 				for (uint i = 0; i < sampleCount; i++) {
 					float t = (float(i) + screenNoise) * rcpSampleCount;
 					float3 samplePosition = normalize(lerp(viewDirection, SharedData::SecundaDirection.xyz, t * 0.1));
@@ -333,6 +344,7 @@ PS_OUTPUT main(PS_INPUT input)
 				}
 				secundaShadow = 1.0 - secundaShadow * rcpSampleCount;
 			}
+#			endif
 
 			float3 sunScatterColor = SharedData::enbSettings.SkyScatteringColor * SharedData::enbSettings.SkyScatteringIntensity * lerp(1.0, SharedData::SunColor.xyz, SharedData::enbSettings.SkyScatteringColorFromSun);
 			float sunLighting = saturate(dot(viewDirection, SharedData::SunDirection.xyz));

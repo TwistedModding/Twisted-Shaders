@@ -7,7 +7,7 @@
 #include "Features/CloudShadows.h"
 #include "Features/CustomDoF.h"
 #include "Features/DynamicCubemaps.h"
-#include "Features/Effect11.h"
+#include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
@@ -99,7 +99,7 @@ namespace globals
 		ExtendedTranslucency extendedTranslucency{};
 		Upscaling upscaling{};
 		HDRDisplay hdrDisplay{};
-		Effect11 effect11{};
+		Effects11 effects11{};
 		CustomDoF customDoF{};
 		RenderDoc renderDoc{};
 		RemoteControl remoteControl{};

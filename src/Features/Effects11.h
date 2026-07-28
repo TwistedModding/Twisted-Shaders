@@ -5,23 +5,25 @@
 #include <memory>
 #include <winrt/base.h>
 
-struct Effect11 : Feature
+struct Effects11 : Feature
 {
 public:
-	virtual inline std::string GetName() override { return "Effect11"; }
-	virtual inline std::string GetShortName() override { return "Effect11"; }
+	virtual inline std::string GetName() override { return "Effects11"; }
+	virtual inline std::string GetShortName() override { return "Effects11"; }
+	virtual inline std::string GetDisplayName() override { return "Effects 11"; }
 	virtual std::string_view GetCategory() const override { return "Post-Processing"; }
+	virtual inline std::string_view GetShaderDefineName() override { return "EFFECTS11"; }
+	virtual inline bool HasShaderDefine(RE::BSShader::Type) override { return true; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return {
-			"Effect11 provides a framework for loading and executing ENBSeries-compatible FX effect files.\n"
-			"This allows for advanced post-processing effects and visual enhancements using DirectX 11 Effect (.fx) files.",
-			{ "ENBSeries-compatible FX support",
-				"DirectX 11 Effect file loading",
-				"Advanced post-processing pipeline",
-				"Custom technique execution",
-				"Dynamic UI variable system" }
+			T("feature.effects11.description", "Effects 11 provides a framework for loading and executing ENBSeries-compatible FX effect files.\nThis allows for advanced post-processing effects and visual enhancements using DirectX 11 Effect (.fx) files."),
+			{ T("feature.effects11.key_feature_1", "ENBSeries-compatible FX support"),
+				T("feature.effects11.key_feature_2", "DirectX 11 Effect file loading"),
+				T("feature.effects11.key_feature_3", "Advanced post-processing pipeline"),
+				T("feature.effects11.key_feature_4", "Custom technique execution"),
+				T("feature.effects11.key_feature_5", "Dynamic UI variable system") }
 		};
 	}
 
@@ -110,8 +112,8 @@ public:
 	ID3D11PixelShader* applyVolumetricRaysPS = nullptr;
 	ID3D11ComputeShader* blurHCS = nullptr;
 	ID3D11ComputeShader* blurVCS = nullptr;
-	ID3D11BlendState* additiveBlendState = nullptr;
-	ID3D11BlendState* alphaBlendState = nullptr;
+	winrt::com_ptr<ID3D11BlendState> additiveBlendState;
+	winrt::com_ptr<ID3D11BlendState> alphaBlendState;
 
 	std::unique_ptr<Texture2D> vlTexA;
 	std::unique_ptr<Texture2D> vlTexB;

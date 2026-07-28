@@ -34,7 +34,7 @@ struct VS_OUTPUT
 #if defined(ENVCUBE)
 	float4 PrecipitationOcclusionTexCoord: TEXCOORD1;
 #endif
-#if defined(ENVCUBE) && defined(RAIN)
+#if defined(ENVCUBE) && defined(RAIN) && defined(EFFECTS11)
 	float2 RaindropData: TEXCOORD2;
 #endif
 };
@@ -96,10 +96,15 @@ VS_OUTPUT main(VS_INPUT input)
 	float4 viewPosition = mul(WorldViewProj, msPosition);
 #		if defined(RAIN)
 	float3 rainVelocity = Velocity.xyz;
+#		if defined(EFFECTS11)
 	if (SharedData::enbSettings.EnableRain) {
-		float3 normVel = normalize(rainVelocity);
-		rainVelocity = lerp(normVel, rainVelocity, SharedData::enbSettings.RainMotionStretch);
+		float velLen = length(rainVelocity);
+		if (velLen > 0) {
+			float3 normVel = rainVelocity / velLen;
+			rainVelocity = lerp(normVel, rainVelocity, SharedData::enbSettings.RainMotionStretch);
+		}
 	}
+#		endif
 	float4 adjustedMsPosition = msPosition - float4(rainVelocity, 0);
 	float positionBlendParam = 0.5 * (1 + input.TexCoord1.y);
 	float4 adjustedViewPosition = mul(WorldViewProj, adjustedMsPosition);
@@ -191,11 +196,8 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.Color.xyz = color.xyz;
 #	endif
 
-#		if defined(RAIN)
-	float2 uv = input.TexCoord1.xy;
-    uv.xy *= 2.0; // UV fix
-	uv.xy *= 0.5; // UV unfix
-	vsout.RaindropData.xy = uv * 0.5 + 0.5;
+#		if defined(ENVCUBE) && defined(RAIN) && defined(EFFECTS11)
+	vsout.RaindropData.xy = input.TexCoord1.xy * 0.5 + 0.5;
 #		endif
 
 	return vsout;
@@ -234,7 +236,7 @@ Texture2D<float4> TexGrayscaleTexture : register(t1);
 Texture2D<float4> TexPrecipitationOcclusionTexture : register(t2);
 Texture2D<float4> TexUnderwaterMask : register(t3);
 #	endif
-#	if defined(ENVCUBE) && defined(RAIN)
+#	if defined(ENVCUBE) && defined(RAIN) && defined(EFFECTS11)
 Texture2D<float4> TexRaindropNormals : register(t80);
 #	endif
 
@@ -285,7 +287,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
-#	if defined(RAIN) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(ENVCUBE) && defined(RAIN) && defined(DYNAMIC_CUBEMAPS) && defined(EFFECTS11)
 if (SharedData::enbSettings.EnableRain) {
 	float4 raindropNormal = TexRaindropNormals.Sample(SampSourceTexture, input.RaindropData.xy);
     float alpha = saturate(raindropNormal.w * (1.0 - SharedData::enbSettings.RainMotionTransparency));

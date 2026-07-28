@@ -3,7 +3,7 @@
 
 #include "Features/LightLimitFix.h"
 
-#include "Features/Effect11.h"
+#include "Features/Effects11.h"
 #include "Globals.h"
 #include "Shadercache.h"
 #include "Util.h"
@@ -430,14 +430,15 @@ bool LightLimitFix::CheckParticleLights(RE::BSRenderPass* a_pass, uint32_t)
 	// Only soft, depth-tested, additively-blended geometry emits a particle light. Ported
 	// from the upstream billboard particle-light work: without this, opaque and
 	// alpha-blended effect meshes that merely happen to match a ParticleLights config
-	// (impact decals, blood, non-glowing sprites) also spawn lights.
+	// (impact decals, blood, non-glowing sprites) also spawn lights. Both flags are
+	// required and the alpha config must match the classic additive-particle setup
+	// exactly (effect11sh2 "more strict checks").
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-	if (!a_pass->shaderProperty->flags.any(Flag::kSoftEffect, Flag::kZBufferTest))
+	if (!a_pass->shaderProperty->flags.all(Flag::kSoftEffect, Flag::kZBufferTest))
 		return true;
 
 	auto* alphaProperty = static_cast<RE::NiAlphaProperty*>(a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get());
-	if (!alphaProperty || !alphaProperty->GetAlphaBlending() ||
-		alphaProperty->GetDestBlendMode() != RE::NiAlphaProperty::AlphaFunction::kOne)
+	if (!alphaProperty || alphaProperty->alphaFlags != 4109)
 		return true;
 
 	auto reference = GetParticleLightConfigs(a_pass);
@@ -617,7 +618,7 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 			continue;
 
 		float3 baseColor{ particleLight.color.red, particleLight.color.green, particleLight.color.blue };
-		if (auto& enbpp = globals::features::effect11; enbpp.enableEffect)
+		if (auto& enbpp = globals::features::effects11; enbpp.enableEffect)
 			enbpp.OverridePointLightColor(baseColor);
 
 		if (!particleLight.billboard) {

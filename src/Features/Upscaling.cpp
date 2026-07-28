@@ -2,7 +2,7 @@
 
 #include "../I18n/I18n.h"
 #include "Deferred.h"
-#include "Effect11/D3D11StateBackup.h"
+#include "Effects11/D3D11StateBackup.h"
 #include "HDRDisplay.h"
 #include "Hooks.h"
 #include "State.h"
@@ -1425,7 +1425,7 @@ void Upscaling::FillMenuCameraMotionVectors()
 	cameraMotionVectorsCB->Update(cbData);
 
 	{
-		Effect11Util::D3D11FullStateBackup stateScope;
+		Effects11Util::D3D11FullStateBackup stateScope;
 		stateScope.Save(context);
 
 		context->IASetInputLayout(nullptr);

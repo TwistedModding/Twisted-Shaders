@@ -3,8 +3,9 @@
 #include "../I18n/I18n.h"
 #include "State.h"
 
-#include "Effect11.h"
-#include "Effect11/SettingManager.h"
+#include "Effects11.h"
+#include "Effects11/SettingManager.h"
+#include "Globals.h"
 #include "Utils/Game.h"
 
 #define I18N_KEY_PREFIX "feature.linear_lighting."
@@ -46,10 +47,10 @@ namespace
 
 void LinearLighting::DrawSettings()
 {
-	if (globals::features::effect11.loaded) {
-		auto& enb = globals::features::effect11;
+	if (globals::features::effects11.loaded) {
+		auto& enb = globals::features::effects11;
 		if (enb.enableEffect) {
-			ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Settings are currently managed by ENB.");
+			ImGui::TextColored(globals::menu->GetSettings().Theme.StatusPalette.Warning, "%s", T("common.settings_managed_by_enb", "Settings are currently managed by ENB."));
 			return;
 		}
 	}
@@ -123,7 +124,7 @@ void LinearLighting::Prepass()
 	if (!settings.enableLinearLighting || isMainLoadingMenu)
 		return;
 
-	auto imageSpaceManager = RE::ImageSpaceManager::GetSingleton();
+	auto imageSpaceManager = globals::game::imageSpaceManager;
 	if (!imageSpaceManager)
 		return;
 
@@ -179,8 +180,8 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	data.waterGamma = settings.waterGamma;
 	data.vlGamma = settings.vlGamma;
 
-	if (globals::features::effect11.loaded) {
-		auto& enb = globals::features::effect11;
+	if (globals::features::effects11.loaded) {
+		auto& enb = globals::features::effects11;
 		if (enb.enableEffect) {
 			data.enableLinearLighting = false;
 			data.lightGamma = 1.0f;
@@ -210,8 +211,8 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	data.otherEffectMult = settings.otherEffectMult;
 
 	// Override multipliers to neutral values when ENB PP is active
-	if (globals::features::effect11.loaded) {
-		auto& enb = globals::features::effect11;
+	if (globals::features::effects11.loaded) {
+		auto& enb = globals::features::effects11;
 		if (enb.enableEffect) {
 			data.vanillaDiffuseColorMult = 1.0f;
 			data.ambientMult = 1.0f;

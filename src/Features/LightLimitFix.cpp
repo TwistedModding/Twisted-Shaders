@@ -1,7 +1,7 @@
 #include "LightLimitFix.h"
 
 #include "LightLimitFix/ShadowCasterInternal.h"
-#include "Effect11.h"
+#include "Effects11.h"
 #include "Features/InverseSquareLighting/Common.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
@@ -711,7 +711,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 			SetPointLightTypeFlags(light, bsLight);
 			light.fade *= bsLight->lodDimmer;
 
-			auto& enbpp = globals::features::effect11;
+			auto& enbpp = globals::features::effects11;
 			if (inWorld && enbpp.enableEffect)
 				enbpp.OverridePointLightColor(light.color);
 
@@ -1040,7 +1040,7 @@ void LightLimitFix::UpdateLights()
 					SetPointLightTypeFlags(light, bsLight);
 					light.fade *= bsLight->lodDimmer;
 
-					auto& enbpp = globals::features::effect11;
+					auto& enbpp = globals::features::effects11;
 					if (enbpp.enableEffect)
 						enbpp.OverridePointLightColor(light.color);
 
@@ -1091,7 +1091,7 @@ void LightLimitFix::UpdateLights()
 				SetPointLightTypeFlags(light, shadowLight);
 				light.fade *= shadowLight->lodDimmer;
 
-				auto& enbpp = globals::features::effect11;
+				auto& enbpp = globals::features::effects11;
 				if (enbpp.enableEffect)
 					enbpp.OverridePointLightColor(light.color);
 

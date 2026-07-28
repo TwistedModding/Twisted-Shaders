@@ -38,7 +38,7 @@ class Profiler;
 struct CSEditor;
 struct CSUtility;
 struct DynamicSettings;
-struct Effect11;
+struct Effects11;
 struct CustomDoF;
 struct ExponentialHeightFog;
 struct HDRDisplay;
@@ -132,7 +132,7 @@ namespace globals
 		extern ExtendedTranslucency extendedTranslucency;
 		extern Upscaling upscaling;
 		extern HDRDisplay hdrDisplay;
-		extern Effect11 effect11;
+		extern Effects11 effects11;
 		extern CustomDoF customDoF;
 		extern RenderDoc renderDoc;
 		extern RemoteControl remoteControl;

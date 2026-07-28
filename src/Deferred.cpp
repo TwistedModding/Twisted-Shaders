@@ -9,7 +9,7 @@
 
 #include "Features/CSEditor.h"
 #include "Features/DynamicCubemaps.h"
-#include "Features/Effect11.h"
+#include "Features/Effects11.h"
 #include "Features/IBL.h"
 #include "Features/OrderIndependentTransparency.h"
 #include "Features/ScreenSpaceGI.h"
@@ -416,7 +416,8 @@ void Deferred::DeferredPasses()
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
 
-	globals::features::effect11.DrawVolumetricRays();
+	if (globals::features::effects11.loaded)
+		globals::features::effects11.DrawVolumetricRays();
 }
 
 void Deferred::EndDeferred()

@@ -517,12 +517,14 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float2 screenPo
 	float3 ambientColor;
 	ShadowSampling::ExtractLighting(color, dirColor, ambientColor);
 
+#		if defined(EFFECTS11)
 	if (SharedData::enbSettings.Enable) {
 		dirColor = ShadowSampling::GetDirectionalLighting();
 		ambientColor = ShadowSampling::GetAmbientLighting();
 		dirColor *= SharedData::enbSettings.ParticleLightingInfluence;
 		ambientColor *= SharedData::enbSettings.ParticleAmbientInfluence;
 	}
+#		endif
 
 	float3 viewDirection = normalize(worldPosition.xyz);
 
@@ -576,7 +578,11 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float2 screenPo
 	{
 		float4 lightDistanceSquared = (PLightPositionX[0] - msPosition.xxxx) * (PLightPositionX[0] - msPosition.xxxx) + (PLightPositionY[0] - msPosition.yyyy) * (PLightPositionY[0] - msPosition.yyyy) + (PLightPositionZ[0] - msPosition.zzzz) * (PLightPositionZ[0] - msPosition.zzzz);
 		float4 lightFadeMul = 1.0.xxxx - saturate(PLightingRadiusInverseSquared * lightDistanceSquared);
+#		if defined(EFFECTS11)
 		float pointScale = SharedData::enbSettings.Enable ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
+#		else
+		float pointScale = 1.0;
+#		endif
 		color.x += dot(Color::PointLight(PLightColorR.xxx).x * lightFadeMul * Color::EffectLightingMult(), 1.0.xxxx) * pointScale;
 		color.y += dot(Color::PointLight(PLightColorG.xxx).x * lightFadeMul * Color::EffectLightingMult(), 1.0.xxxx) * pointScale;
 		color.z += dot(Color::PointLight(PLightColorB.xxx).x * lightFadeMul * Color::EffectLightingMult(), 1.0.xxxx) * pointScale;
@@ -686,14 +692,20 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float screenNoise = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
 
-	// Classified once and reused by the ADDBLEND grade below: fire is an additive, soft draw
-	// carrying both grayscale-remap flags. Runtime test rather than a #if, because those flags
-	// are descriptor bits rather than compile-time defines.
+#	if defined(EFFECTS11)
+	// Classified once and reused by the ADDBLEND grade below: fire is an additive draw
+	// carrying both grayscale-remap flags, or an indexed ember particle. Runtime test for
+	// the flag pair because those are descriptor bits rather than compile-time defines.
 	bool isFire = false;
-#	if defined(ADDBLEND) && defined(SOFT)
+#		if defined(ADDBLEND)
+#			if defined(SOFT)
 	if (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToColor &&
 		Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToAlpha)
 		isFire = true;
+#			elif defined(PARTICLES) && defined(TEXCOORD_INDEX) && defined(INDEXED_TEXTURE)
+	isFire = true;
+#			endif
+#		endif
 #	endif
 
 #	if defined(LIGHTING)
@@ -727,7 +739,11 @@ PS_OUTPUT main(PS_INPUT input)
 	// Matches the legacy 4-light path above, which already scales its point-light
 	// contribution by this setting. Without it the influence slider silently does
 	// nothing whenever the clustered path is the one actually running.
+#	if defined(EFFECTS11)
 	float clusteredPointScale = SharedData::enbSettings.Enable ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
+#	else
+	float clusteredPointScale = 1.0;
+#	endif
 
 	[loop] for (uint i = 0; i < totalLightCount; i++)
 	{
@@ -778,7 +794,7 @@ PS_OUTPUT main(PS_INPUT input)
 	// Applied after lighting: on the LIGHTING path GetLightingColor above assigns
 	// propertyColor outright, so scaling it beforehand was discarded entirely.
 	// Fire is excluded because it gets its own curve/intensity grade further down.
-#	if !defined(IS_VOLUMETRIC_FOG)
+#	if defined(EFFECTS11) && !defined(IS_VOLUMETRIC_FOG)
 	if (SharedData::enbSettings.Enable && !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject) && !isFire)
 		propertyColor *= SharedData::enbSettings.ParticleIntensity;
 #	endif
@@ -909,12 +925,14 @@ PS_OUTPUT main(PS_INPUT input)
 #			else
 	float3 blendedColor = lightColor * (1 - fogFactor);
 #			endif
+#			if defined(EFFECTS11)
 	if (SharedData::enbSettings.Enable) {
 		if (isFire)
 			blendedColor = pow(max(blendedColor, 0.0), SharedData::enbSettings.FireCurve) * SharedData::enbSettings.FireIntensity;
 		else
 			blendedColor *= SharedData::enbSettings.LightSpriteIntensity;
 	}
+#			endif
 #		elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 #			if defined(EXP_HEIGHT_FOG)
 	float3 blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * vanillaFogFactor).xxx);
@@ -973,13 +991,13 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.Albedo = float4(psout.Diffuse.xyz, finalColor.w);
 	psout.Reflectance = float4(psout.Diffuse.xyz, finalColor.w);
 	psout.Masks = float4(Color::RGBToLuminance(psout.Diffuse.xyz).xxx, finalColor.w);
-	psout.Masks2 = float4(1, 0, 0, finalColor.w);
+	psout.Masks2 = float4(0, 0, 0, finalColor.w);
 #		else
 	psout.Albedo = float4(psout.Diffuse.xyz * !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject), finalColor.w);
 	psout.Specular = float4(0, 0, 0, finalColor.w);
 	psout.Reflectance = float4(0, 0, 0, finalColor.w);
 	psout.Masks = float4(0, 0, 0, finalColor.w);
-	psout.Masks2 = float4(1, 0, 0, finalColor.w);
+	psout.Masks2 = float4(0, 0, 0, finalColor.w);
 #		endif
 
 #	elif defined(MOTIONVECTORS_NORMALS)

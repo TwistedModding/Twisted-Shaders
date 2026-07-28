@@ -1,8 +1,9 @@
 #include "CloudShadows.h"
 
-#include "Effect11.h"
-#include "Effect11/SettingManager.h"
+#include "Effects11.h"
+#include "Effects11/SettingManager.h"
 #include "../I18n/I18n.h"
+#include "Globals.h"
 #include "State.h"
 #include "Utils/D3D.h"
 
@@ -23,7 +24,7 @@ void CloudShadows::DrawSettings()
 	}
 
 	if (IsDrivenByENB()) {
-		ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Settings are currently managed by ENB.");
+		ImGui::TextColored(globals::menu->GetSettings().Theme.StatusPalette.Warning, "%s", T("common.settings_managed_by_enb", "Settings are currently managed by ENB."));
 		return;
 	}
 
@@ -62,19 +63,22 @@ CloudShadows::Settings CloudShadows::GetCommonBufferData()
 
 	auto data = settings;
 
-	if (IsDrivenByENB())
-		data.Opacity = SettingManager::GetSingleton().GetInterpolatedTimeOfDayValue("Amount", "CLOUDSHADOWS");
+	if (IsDrivenByENB()) {
+		auto& settingManager = SettingManager::GetSingleton();
+		if (settingManager.GetValue<bool>("EnableCloudShadows", "EFFECT")) {
+			data.Opacity = settingManager.GetInterpolatedTimeOfDayValue("Amount", "CLOUDSHADOWS");
+		} else {
+			data.Opacity = 0.0f;
+		}
+	}
 
 	return data;
 }
 
 bool CloudShadows::IsDrivenByENB()
 {
-	auto& enb = globals::features::effect11;
-	if (!enb.loaded || !enb.enableEffect)
-		return false;
-
-	return SettingManager::GetSingleton().GetValue<bool>("EnableCloudShadows", "EFFECT");
+	auto& enb = globals::features::effects11;
+	return enb.loaded && enb.enableEffect;
 }
 
 void CloudShadows::CheckResourcesSide(int side)
@@ -384,6 +388,7 @@ void CloudShadows::EarlyPrepass()
 		PropagateToCompletion(previouslyRenderedSide);
 		previouslyRenderedSide = -1;
 	}
+	globalRenderedMask = 0;
 
 	auto sky = globals::game::sky;
 	if (!sky || (sky->mode.get() != RE::Sky::Mode::kFull) || !sky->currentClimate)

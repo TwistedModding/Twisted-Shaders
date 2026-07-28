@@ -283,15 +283,19 @@ void SettingManager::SetValueInternal(uint32_t id, const T& value)
 			for (uint32_t linkedID : entry->weatherIDs) {
 				auto& data = weatherData[linkedID];
 				if (data.size() < allSettings.size()) {
+					auto oldSize = data.size();
 					data.resize(allSettings.size());
-					// Initialize with current values from allSettings
-					for (size_t i = 0; i < allSettings.size(); ++i) {
+					for (size_t i = oldSize; i < allSettings.size(); ++i) {
 						data[i] = allSettings[i].currentValue;
 					}
 				}
 				data[id] = value;
 			}
 		} else {
+			// Write the base value rather than per-weather data: the target weather is
+			// unmanaged here, and GetValueInternal ignores weatherData entries whose
+			// weather WeatherManager no longer tracks, so a per-weather write would be
+			// read-ignored and the edit silently lost.
 			setting.currentValue = value;
 		}
 		return;
