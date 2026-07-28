@@ -6,6 +6,9 @@
 #include "State.h"
 #include "Utils/D3D.h"
 
+#include <cmath>
+#include <numbers>
+
 #define I18N_KEY_PREFIX "feature.skylighting."
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -44,6 +47,12 @@ void Skylighting::RestoreDefaultSettings()
 void Skylighting::ResetSkylighting()
 {
 	auto context = globals::d3d::context;
+
+	// Unit SH (constant 1.0 visibility): fresh probes read as fully visible sky
+	// instead of whatever the driver left in the texture.
+	const float unitSH[4] = { std::sqrt(4.0f * std::numbers::pi_v<float>), 0.0f, 0.0f, 0.0f };
+	context->ClearUnorderedAccessViewFloat(texProbeArray->uav.get(), unitSH);
+
 	UINT clr[1] = { 0 };
 	context->ClearUnorderedAccessViewUint(texAccumFramesArray->uav.get(), clr);
 	context->ClearUnorderedAccessViewUint(texShadowBitmask->uav.get(), clr);
@@ -155,6 +164,8 @@ void Skylighting::SetupResources()
 		texShadowVisibility->CreateSRV(srvDesc);
 		texShadowVisibility->CreateUAV(uavDesc);
 	}
+
+	ResetSkylighting();
 
 	{
 		D3D11_SAMPLER_DESC samplerDesc = {};
@@ -275,7 +286,7 @@ void Skylighting::Prepass()
 
 	auto context = globals::d3d::context;
 
-	{
+	if (probeUpdateCompute) {
 		auto renderer = globals::game::renderer;
 		auto& esramDepthStencil = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM];
 
