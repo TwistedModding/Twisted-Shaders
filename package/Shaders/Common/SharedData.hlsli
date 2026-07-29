@@ -434,6 +434,20 @@ namespace SharedData
 		float pad;
 	};
 
+	struct BloomSettings
+	{
+		uint Enabled;
+		float EnhancementIntensity;
+		float HaloRadius;
+		float HaloSpread;
+
+		float BloomSaturation;
+		float3 BloomTint;
+		float CompressionThreshold;
+		float CompressionCeiling;
+		float2 pad;
+	};
+
 	struct SnowCoverSettings
 	{
 		float Month;
@@ -511,6 +525,7 @@ namespace SharedData
 		SkinData skinData;
 		VanillaFresnelSettings vanillaFresnelSettings;
 		SnowCoverSettings snowCoverSettings;
+		BloomSettings bloomSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);
