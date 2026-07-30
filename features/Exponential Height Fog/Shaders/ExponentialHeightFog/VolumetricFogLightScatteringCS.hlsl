@@ -10,37 +10,19 @@ RWTexture3D<float4> LightScattering : register(u0);
 #include "Common/Random.hlsli"
 #include "ExponentialHeightFog/VolumetricFogCSCommon.hlsli"
 #include "IBL/IBL.hlsli"
-#if defined(TERRAIN_SHADOWS)
-#	include "TerrainShadows/TerrainShadows.hlsli"
-#endif
-#if defined(CLOUD_SHADOWS)
-#	include "CloudShadows/CloudShadows.hlsli"
-#endif
+
+// Declares DirectionalShadowLightData and DirectionalShadowLights (t98). Must precede the
+// LightLimitFix include, whose GetDirectionalShadow uses both plus GetShadowCascadeFarDistance.
+// Also pulls TerrainShadows/CloudShadows under the same defines this file used to include
+// them by hand; neither has an include guard, so including them again here redefines them.
+#include "Common/ShadowSampling.hlsli"
+
 #if defined(LIGHT_LIMIT_FIX)
 #	include "LightLimitFix/LightLimitFix.hlsli"
 #	include "InverseSquareLighting/InverseSquareLighting.hlsli"
 #endif
 #define SKYLIGHTING_PROBE_REGISTER t50
 #include "Skylighting/Skylighting.hlsli"
-
-// Layout MUST match Deferred::DirectionalShadowLightData / ShadowSampling.hlsli
-// (StructureByteStride). Mirrored here rather than included because this CS uses its
-// own bindings; only [0] is read, but the full field set keeps the stride correct.
-struct DirectionalShadowLightData
-{
-	column_major float4x4 ShadowProj[4];
-	column_major float4x4 InvShadowProj[4];
-	float4 EndSplitDistances;
-	float4 StartSplitDistances;
-	float4 EndSplitDepths;
-	float4 StartSplitDepths;
-	column_major float4x4 FocusShadowProj[4];
-	uint FocusShadowCount;
-	uint CascadeCount;
-	uint2 _pad0;
-};
-
-StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t98);
 
 // 4D PCG hash matching UE's Rand4DPCG32 (jcgt.org/published/0009/03/02/)
 uint4 Rand4DPCG32(int4 p)
