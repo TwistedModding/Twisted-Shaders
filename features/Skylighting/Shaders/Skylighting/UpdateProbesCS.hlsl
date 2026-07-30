@@ -10,6 +10,9 @@ Texture2DArray<float4> ESRAMShadow : register(t3);
 // (StructureByteStride). This CS binds the buffer at t2 (not t98), so it can't
 // include ShadowSampling.hlsli's declaration; the struct is mirrored here and the
 // full field set is kept so the StructuredBuffer stride matches the bound SRV.
+// Must stay byte-identical to the canonical mirror in ShadowSampling.hlsli --
+// a StructuredBuffer bind matches on element stride, not on a matching prefix,
+// so dropping the trailing fields misreads every element past the first.
 struct DirectionalShadowLightData
 {
 	column_major float4x4 ShadowProj[4];

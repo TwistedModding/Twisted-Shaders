@@ -26,6 +26,9 @@ RWTexture3D<float4> LightScattering : register(u0);
 // Layout MUST match Deferred::DirectionalShadowLightData / ShadowSampling.hlsli
 // (StructureByteStride). Mirrored here rather than included because this CS uses its
 // own bindings; only [0] is read, but the full field set keeps the stride correct.
+// Must stay byte-identical to the canonical mirror in ShadowSampling.hlsli --
+// a StructuredBuffer bind matches on element stride, not on a matching prefix,
+// so dropping the trailing fields misreads every element past the first.
 struct DirectionalShadowLightData
 {
 	column_major float4x4 ShadowProj[4];

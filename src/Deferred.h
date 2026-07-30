@@ -57,7 +57,29 @@ public:
 	// directional shadow record so we want it to fail at compile time.
 	// 12 float4x4 (Shadow + Inv + Focus) + 6 float4 (splits + depths + counts/pad + fade).
 	static_assert(sizeof(DirectionalShadowLightData) == 12 * sizeof(float4x4) + 6 * sizeof(float4),
-		"DirectionalShadowLightData layout drifted from ShadowSampling.hlsli mirror");
+		"DirectionalShadowLightData layout drifted from its HLSL mirrors in ShadowSampling.hlsli, "
+		"UpdateProbesCS.hlsl, and VolumetricFogLightScatteringCS.hlsl");
+	// The size guard only catches drift that changes the total size, not a reorder that
+	// preserves it. The mirrors declare this struct field-for-field and bind it as a
+	// StructuredBuffer, so a size-preserving swap would silently misread every record.
+	static_assert(offsetof(DirectionalShadowLightData, ShadowProj) == 0,
+		"HLSL mirror drifted: ShadowProj offset");
+	static_assert(offsetof(DirectionalShadowLightData, InvShadowProj) == 4 * sizeof(float4x4),
+		"HLSL mirror drifted: InvShadowProj offset");
+	static_assert(offsetof(DirectionalShadowLightData, EndSplitDistances) == 8 * sizeof(float4x4),
+		"HLSL mirror drifted: EndSplitDistances offset");
+	static_assert(offsetof(DirectionalShadowLightData, StartSplitDistances) == 8 * sizeof(float4x4) + sizeof(float4),
+		"HLSL mirror drifted: StartSplitDistances offset");
+	static_assert(offsetof(DirectionalShadowLightData, EndSplitDepths) == 8 * sizeof(float4x4) + 2 * sizeof(float4),
+		"HLSL mirror drifted: EndSplitDepths offset");
+	static_assert(offsetof(DirectionalShadowLightData, StartSplitDepths) == 8 * sizeof(float4x4) + 3 * sizeof(float4),
+		"HLSL mirror drifted: StartSplitDepths offset");
+	static_assert(offsetof(DirectionalShadowLightData, FocusShadowProj) == 8 * sizeof(float4x4) + 4 * sizeof(float4),
+		"HLSL mirror drifted: FocusShadowProj offset");
+	static_assert(offsetof(DirectionalShadowLightData, FocusShadowCount) == 12 * sizeof(float4x4) + 4 * sizeof(float4),
+		"HLSL mirror drifted: FocusShadowCount offset");
+	static_assert(offsetof(DirectionalShadowLightData, CascadeFade) == 12 * sizeof(float4x4) + 5 * sizeof(float4),
+		"HLSL mirror drifted: CascadeFade offset");
 
 	struct alignas(16) ShadowLightData
 	{
