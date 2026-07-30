@@ -26,9 +26,6 @@ RWTexture3D<float4> LightScattering : register(u0);
 // Layout MUST match Deferred::DirectionalShadowLightData / ShadowSampling.hlsli
 // (StructureByteStride). Mirrored here rather than included because this CS uses its
 // own bindings; only [0] is read, but the full field set keeps the stride correct.
-// Must stay byte-identical to the canonical mirror in ShadowSampling.hlsli --
-// a StructuredBuffer bind matches on element stride, not on a matching prefix,
-// so dropping the trailing fields misreads every element past the first.
 struct DirectionalShadowLightData
 {
 	column_major float4x4 ShadowProj[4];
@@ -347,11 +344,9 @@ float4 ComputeLightScattering(uint3 coord, float3 cellOffset)
 	float extinction = materialScatteringAndExtinction.w;
 
 	float3 viewDirection = normalize(positionWS);
-
-	// Directional light uses isotropic phase (1/4PI) in the volume to avoid angular aliasing
-	// at the coarse froxel XY resolution. The actual per-pixel HG phase is applied at full
-	// resolution during compositing in SampleVolumetricFog().
-	float directionalPhase = 1.0f / (4.0f * Math::PI);
+	float phase = ExponentialHeightFog::HenyeyGreenstein(
+		dot(normalize(SharedData::DirLightDirection.xyz), viewDirection),
+		SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution);
 
 	float directionalShadow = SampleDirectionalShadow(positionWS) *
 	                          SampleDirectionalWorldShadow(positionWS);
@@ -359,7 +354,7 @@ float4 ComputeLightScattering(uint3 coord, float3 cellOffset)
 		SharedData::DirLightColor.xyz *
 		SharedData::exponentialHeightFogSettings.volumetricDirectionalScatteringIntensity *
 		directionalShadow *
-		directionalPhase *
+		phase *
 		materialScatteringAndExtinction.rgb;
 
 	float3 skyScattering = ComputeSkyLightScattering(positionWS, viewDirection) *
