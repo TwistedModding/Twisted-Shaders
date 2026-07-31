@@ -50,6 +50,9 @@ namespace Util
 	 */
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program = "main");
 
+	/** @brief Re-arms shaders that CompileShader gave up on after repeated failures. */
+	void ResetFailedShaderCompiles();
+
 	/**
 	 * @brief Apply an alpha-blended highlight tint to a texture via CPU staging copy.
 	 * @param texture The texture to tint.

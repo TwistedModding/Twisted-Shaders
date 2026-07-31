@@ -2431,6 +2431,8 @@ namespace SIE
 
 	void ShaderCache::Clear()
 	{
+		// Let feature shaders that CompileShader gave up on be attempted again.
+		Util::ResetFailedShaderCompiles();
 		{
 			std::lock_guard lockGuardV(vertexShadersMutex);
 			for (auto& shaders : vertexShaders) {

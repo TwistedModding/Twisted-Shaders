@@ -110,21 +110,21 @@ namespace Util
 	{
 		HRESULT Open([[maybe_unused]] D3D_INCLUDE_TYPE IncludeType, LPCSTR pFileName, [[maybe_unused]] LPCVOID pParentData, LPCVOID* ppData, UINT* pBytes) override
 		{
-			std::filesystem::path filePath = pFileName;
-			filePath = L"Data\\Shaders" / filePath;
+			// pFileName arrives as written in the HLSL #include, so it uses forward slashes and
+			// joining it here yields a mixed-separator path ("Data\Shaders\Common/Color.hlsli").
+			// usvfs matches its virtual mappings on backslash-normalized paths, so the mixed form
+			// misses the mapping, falls through to the real Data folder (which holds no CS
+			// shaders) and fails every time. ShaderCache's own include handler avoids this
+			// because it canonicalizes; normalize here too.
+			std::filesystem::path filePath = std::filesystem::path(L"Data\\Shaders") / pFileName;
+			filePath = filePath.lexically_normal().make_preferred();
 
-			// Include opens go through MO2's usvfs when running modded; during the mass
-			// recompile after a cache invalidation those opens can transiently fail (fxc
-			// then reports X1507 and the whole compile fails). Three quick attempts were
-			// not enough under a full recompile, so back off further before giving up --
-			// still cheap next to compiling the shader, and losing the race here breaks
-			// that shader for the whole session.
-			constexpr int maxAttempts = 10;
+			// usvfs opens can still fail transiently under a parallel recompile, so retry briefly.
 			std::ifstream file;
 			int attempts = 0;
-			for (; attempts < maxAttempts && !file.is_open(); ++attempts) {
+			for (; attempts < 3 && !file.is_open(); ++attempts) {
 				if (attempts)
-					std::this_thread::sleep_for(std::chrono::milliseconds(std::min(10 * attempts, 100)));
+					std::this_thread::sleep_for(std::chrono::milliseconds(5 * attempts));
 				file.open(filePath, std::ios::binary);
 			}
 			if (!file.is_open()) {
@@ -156,6 +156,22 @@ namespace Util
 			return S_OK;
 		}
 	};
+
+	namespace
+	{
+		// Features re-request a shader every frame while it is null, so a shader that keeps
+		// failing costs a full fxc parse per frame -- enough to drop the game to a fraction of
+		// a frame per second. Cap the attempts and let the feature run without it instead.
+		constexpr int maxCompileAttempts = 3;
+		std::mutex failedCompileMutex;
+		std::unordered_map<std::string, int> failedCompiles;
+	}
+
+	void ResetFailedShaderCompiles()
+	{
+		std::scoped_lock lock(failedCompileMutex);
+		failedCompiles.clear();
+	}
 
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
 	{
@@ -225,6 +241,14 @@ namespace Util
 			logger::error("Failed to compile shader; {} does not exist", str);
 			return nullptr;
 		}
+		const std::string failKey = str + "|" + ProgramType + "|" + Program + "|" + DefinesToString(macros);
+		{
+			std::scoped_lock lock(failedCompileMutex);
+			auto it = failedCompiles.find(failKey);
+			if (it != failedCompiles.end() && it->second >= maxCompileAttempts)
+				return nullptr;
+		}
+
 		logger::debug("Compiling {} with {}", str, DefinesToString(macros));
 		HRESULT compileResult = D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, &shaderBlob, &shaderErrors);
 		// X1507 (failed to open source file) is a transient MO2/usvfs open failure, not a
@@ -244,7 +268,18 @@ namespace Util
 		}
 		if (FAILED(compileResult)) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? static_cast<char*>(shaderErrors->GetBufferPointer()) : "Unknown error");
+			int failures = 0;
+			{
+				std::scoped_lock lock(failedCompileMutex);
+				failures = ++failedCompiles[failKey];
+			}
+			if (failures >= maxCompileAttempts)
+				logger::error("[CompileShader] Giving up on {} after {} failed attempts; it will not be retried until the shader cache is cleared", str, failures);
 			return nullptr;
+		}
+		{
+			std::scoped_lock lock(failedCompileMutex);
+			failedCompiles.erase(failKey);
 		}
 		if (shaderErrors)
 			logger::debug("Shader logs:\n{}", static_cast<char*>(shaderErrors->GetBufferPointer()));
