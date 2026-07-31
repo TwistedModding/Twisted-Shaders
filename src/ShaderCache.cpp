@@ -300,8 +300,8 @@ namespace SIE
 	public:
 		// Captured include paths (normalized)
 		std::vector<std::string> includes;
-		// Owned buffers for include contents; kept alive for the lifetime of this handler
-		std::vector<std::vector<char>> buffers;
+		// Cache entries handed out via ppData; kept alive for the lifetime of this handler
+		std::vector<std::shared_ptr<const std::vector<char>>> buffers;
 		std::filesystem::path baseDir;
 
 		TrackingIncludeHandler(const std::filesystem::path& base) :
@@ -322,38 +322,19 @@ namespace SIE
 #endif
 				includes.push_back(pathStr);
 
-				// Read file into owned buffer. Open via the ORIGINAL parent-relative path, not the
-				// canonicalized one: under MO2's usvfs, Data/Shaders is a virtual merge of several
-				// mod folders, and canonicalization can resolve the directory to ONE physical origin
-				// that lacks the include (root D3DCompileFromFile opens stay on the virtual path,
-				// which is why the root file loads while includes were failing with X1507).
-				// usvfs opens can also fail transiently under the parallel recompile storm after a
-				// cache invalidation, so retry briefly before giving up.
-				std::ifstream ifs;
-				for (int attempt = 0; attempt < 3 && !ifs.is_open(); ++attempt) {
-					if (attempt)
-						std::this_thread::sleep_for(std::chrono::milliseconds(5 * attempt));
-					ifs.open(includePath, std::ios::binary | std::ios::ate);
-					if (!ifs.is_open()) {
-						// Fall back to the canonical path (covers the inverse arrangement).
-						ifs.open(pathStr, std::ios::binary | std::ios::ate);
-					}
-				}
-				if (!ifs.is_open()) {
+				// Read via the ORIGINAL parent-relative path, not the canonicalized one: under
+				// MO2's usvfs, Data/Shaders is a virtual merge of several mod folders, and
+				// canonicalization can resolve the directory to ONE physical origin that lacks
+				// the include. Fall back to the canonical path (covers the inverse arrangement).
+				auto data = Util::ReadIncludeFile(includePath);
+				if (!data)
+					data = Util::ReadIncludeFile(pathStr);
+				if (!data) {
 					logger::error("Include open failed for '{}' (tried '{}' and '{}')", pFileName, includePath.string(), pathStr);
 					return E_FAIL;
 				}
-				std::streamsize size = ifs.tellg();
-				if (size < 0)
-					return E_FAIL;
-				ifs.seekg(0, std::ios::beg);
-				std::vector<char> buf(static_cast<size_t>(size));
-				if (size > 0) {
-					if (!ifs.read(buf.data(), size))
-						return E_FAIL;
-				}
-				buffers.push_back(std::move(buf));
-				const auto& storage = buffers.back();
+				buffers.push_back(std::move(data));
+				const auto& storage = *buffers.back();
 				*ppData = storage.empty() ? nullptr : storage.data();
 				*pBytes = static_cast<UINT>(storage.size());
 				return S_OK;

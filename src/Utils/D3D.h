@@ -54,6 +54,20 @@ namespace Util
 	void ResetFailedShaderCompiles();
 
 	/**
+	 * @brief Read a shader include file through the shared include cache.
+	 *
+	 * Reads via Win32 rather than CRT streams: the plugin links the dynamic CRT, so
+	 * ifstream opens draw from the process-wide UCRT file table, which the game can
+	 * exhaust during save load — every CRT open then fails while Win32 opens still work.
+	 * Contents are cached and revalidated by timestamp; if the open fails mid-session
+	 * the last-good copy is served so the compile survives a disk/VFS hiccup.
+	 *
+	 * @param path Path to the include file (relative paths resolve against the game CWD).
+	 * @return The file contents, or nullptr if unreadable and never read before.
+	 */
+	std::shared_ptr<const std::vector<char>> ReadIncludeFile(const std::filesystem::path& path);
+
+	/**
 	 * @brief Apply an alpha-blended highlight tint to a texture via CPU staging copy.
 	 * @param texture The texture to tint.
 	 * @param isHighlighted When false the function is a no-op.

@@ -106,53 +106,123 @@ namespace Util
 		Resource->SetPrivateData(WKPDID_D3DDebugObjectNameT, len, buffer);
 	}
 
+	// Shared include-file cache backing both this file's CustomInclude and ShaderCache's
+	// TrackingIncludeHandler. See ReadIncludeFile's doc comment for why reads go through
+	// Win32 instead of CRT streams.
+	namespace
+	{
+		struct IncludeFileEntry
+		{
+			std::shared_ptr<const std::vector<char>> data;
+			uint64_t mtime;  // FILETIME as uint64; 0 = unknown, never matches
+		};
+		std::mutex includeFileMutex;
+		std::unordered_map<std::wstring, IncludeFileEntry> includeFileCache;
+		std::atomic<int> includeFailLogCount{ 0 };
+
+		uint64_t QueryFileMTime(const wchar_t* path)
+		{
+			WIN32_FILE_ATTRIBUTE_DATA attr{};
+			if (!GetFileAttributesExW(path, GetFileExInfoStandard, &attr))
+				return 0;
+			return (static_cast<uint64_t>(attr.ftLastWriteTime.dwHighDateTime) << 32) | attr.ftLastWriteTime.dwLowDateTime;
+		}
+
+		std::shared_ptr<const std::vector<char>> ReadFileWin32(const wchar_t* path, DWORD& lastError)
+		{
+			HANDLE handle = INVALID_HANDLE_VALUE;
+			// usvfs opens can fail transiently under a parallel recompile, so retry briefly.
+			for (int attempt = 0; attempt < 3 && handle == INVALID_HANDLE_VALUE; ++attempt) {
+				if (attempt)
+					std::this_thread::sleep_for(std::chrono::milliseconds(5 * attempt));
+				handle = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+					nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+			}
+			if (handle == INVALID_HANDLE_VALUE) {
+				lastError = GetLastError();
+				return nullptr;
+			}
+			LARGE_INTEGER size{};
+			if (!GetFileSizeEx(handle, &size) || size.QuadPart > UINT32_MAX) {
+				lastError = GetLastError();
+				CloseHandle(handle);
+				return nullptr;
+			}
+			auto buffer = std::make_shared<std::vector<char>>(static_cast<size_t>(size.QuadPart));
+			size_t total = 0;
+			while (total < buffer->size()) {
+				DWORD chunk = 0;
+				if (!ReadFile(handle, buffer->data() + total, static_cast<DWORD>(buffer->size() - total), &chunk, nullptr) || chunk == 0) {
+					lastError = GetLastError();
+					CloseHandle(handle);
+					return nullptr;
+				}
+				total += chunk;
+			}
+			CloseHandle(handle);
+			lastError = 0;
+			return buffer;
+		}
+	}
+
+	std::shared_ptr<const std::vector<char>> ReadIncludeFile(const std::filesystem::path& path)
+	{
+		// Normalize separators (usvfs matches mappings on backslash-normalized paths); the
+		// cache key is additionally lowercased so both include handlers share one entry
+		// per file, while opens keep the original case for case-sensitive directories.
+		const std::wstring normalized = path.lexically_normal().make_preferred().wstring();
+		std::wstring key = normalized;
+		std::transform(key.begin(), key.end(), key.begin(), ::towlower);
+
+		const uint64_t mtime = QueryFileMTime(normalized.c_str());
+		if (mtime) {
+			std::scoped_lock lock(includeFileMutex);
+			auto it = includeFileCache.find(key);
+			if (it != includeFileCache.end() && it->second.mtime == mtime)
+				return it->second.data;
+		}
+
+		DWORD lastError = 0;
+		if (auto data = ReadFileWin32(normalized.c_str(), lastError)) {
+			std::scoped_lock lock(includeFileMutex);
+			includeFileCache[key] = { data, mtime };
+			return data;
+		}
+
+		std::scoped_lock lock(includeFileMutex);
+		auto it = includeFileCache.find(key);
+		if (it != includeFileCache.end()) {
+			if (includeFailLogCount.fetch_add(1, std::memory_order_relaxed) < 8)
+				logger::warn("[ReadIncludeFile] Open failed (Win32 error {}), serving cached copy: {}", lastError, WStringToString(normalized));
+			return it->second.data;
+		}
+		if (includeFailLogCount.fetch_add(1, std::memory_order_relaxed) < 8)
+			logger::error("[ReadIncludeFile] Open failed (Win32 error {}) and no cached copy: {}", lastError, WStringToString(normalized));
+		return nullptr;
+	}
+
 	struct CustomInclude : public ID3DInclude
 	{
+		// Cache entries handed out via ppData; kept alive until the handler is destroyed
+		// after the compile finishes.
+		std::vector<std::shared_ptr<const std::vector<char>>> held;
+
 		HRESULT Open([[maybe_unused]] D3D_INCLUDE_TYPE IncludeType, LPCSTR pFileName, [[maybe_unused]] LPCVOID pParentData, LPCVOID* ppData, UINT* pBytes) override
 		{
-			// pFileName arrives as written in the HLSL #include, so it uses forward slashes and
-			// joining it here yields a mixed-separator path ("Data\Shaders\Common/Color.hlsli").
-			// usvfs matches its virtual mappings on backslash-normalized paths, so the mixed form
-			// misses the mapping, falls through to the real Data folder (which holds no CS
-			// shaders) and fails every time. ShaderCache's own include handler avoids this
-			// because it canonicalizes; normalize here too.
-			std::filesystem::path filePath = std::filesystem::path(L"Data\\Shaders") / pFileName;
-			filePath = filePath.lexically_normal().make_preferred();
-
-			// usvfs opens can still fail transiently under a parallel recompile, so retry briefly.
-			std::ifstream file;
-			int attempts = 0;
-			for (; attempts < 3 && !file.is_open(); ++attempts) {
-				if (attempts)
-					std::this_thread::sleep_for(std::chrono::milliseconds(5 * attempts));
-				file.open(filePath, std::ios::binary);
-			}
-			if (!file.is_open()) {
-				static std::atomic<int> failLogCount{ 0 };
-				if (failLogCount.fetch_add(1, std::memory_order_relaxed) < 8)
-					logger::warn("[CompileShader] Include open failed after {} attempts: {}", attempts, filePath.string());
-				*ppData = NULL;
+			auto data = ReadIncludeFile(std::filesystem::path(L"Data\\Shaders") / pFileName);
+			if (!data) {
+				*ppData = nullptr;
 				*pBytes = 0;
 				return E_FAIL;
 			}
-
-			// Get filesize
-			file.seekg(0, std::ios::end);
-			UINT size = static_cast<UINT>(file.tellg());
-			file.seekg(0, std::ios::beg);
-
-			// Create buffer and read file
-			char* data = new char[size];
-			file.read(data, size);
-			*ppData = data;
-			*pBytes = size;
+			held.push_back(data);
+			*ppData = data->empty() ? nullptr : data->data();
+			*pBytes = static_cast<UINT>(data->size());
 			return S_OK;
 		}
 
-		HRESULT Close(LPCVOID pData) override
+		HRESULT Close(LPCVOID) override
 		{
-			if (pData)
-				delete[] pData;
 			return S_OK;
 		}
 	};
@@ -169,8 +239,13 @@ namespace Util
 
 	void ResetFailedShaderCompiles()
 	{
-		std::scoped_lock lock(failedCompileMutex);
-		failedCompiles.clear();
+		{
+			std::scoped_lock lock(failedCompileMutex);
+			failedCompiles.clear();
+		}
+		std::scoped_lock lock(includeFileMutex);
+		includeFileCache.clear();
+		includeFailLogCount.store(0, std::memory_order_relaxed);
 	}
 
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
