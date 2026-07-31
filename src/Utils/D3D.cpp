@@ -115,18 +115,22 @@ namespace Util
 
 			// Include opens go through MO2's usvfs when running modded; during the mass
 			// recompile after a cache invalidation those opens can transiently fail (fxc
-			// then reports X1507 and the whole compile fails). Retry briefly before
-			// giving up.
+			// then reports X1507 and the whole compile fails). Three quick attempts were
+			// not enough under a full recompile, so back off further before giving up --
+			// still cheap next to compiling the shader, and losing the race here breaks
+			// that shader for the whole session.
+			constexpr int maxAttempts = 10;
 			std::ifstream file;
-			for (int attempt = 0; attempt < 3 && !file.is_open(); ++attempt) {
-				if (attempt)
-					std::this_thread::sleep_for(std::chrono::milliseconds(5 * attempt));
+			int attempts = 0;
+			for (; attempts < maxAttempts && !file.is_open(); ++attempts) {
+				if (attempts)
+					std::this_thread::sleep_for(std::chrono::milliseconds(std::min(10 * attempts, 100)));
 				file.open(filePath, std::ios::binary);
 			}
 			if (!file.is_open()) {
 				static std::atomic<int> failLogCount{ 0 };
 				if (failLogCount.fetch_add(1, std::memory_order_relaxed) < 8)
-					logger::warn("[CompileShader] Include open failed after retries: {}", filePath.string());
+					logger::warn("[CompileShader] Include open failed after {} attempts: {}", attempts, filePath.string());
 				*ppData = NULL;
 				*pBytes = 0;
 				return E_FAIL;
