@@ -30,9 +30,14 @@ public:
 	struct alignas(16) PerFrame
 	{
 		uint Enable;
-		uint EnableSky;
 		float ColorPow;
 		float LightSpriteIntensity;
+		float FireIntensity;
+
+		float FireCurve;
+		uint EnableRain;
+		float RainMotionStretch;
+		float RainMotionTransparency;
 
 		float CloudsCurve;
 		float CloudsDesaturation;
@@ -71,12 +76,6 @@ public:
 		float SkyScatteringCloudsLightingSunMultiplier;
 
 		float SkyScatteringCloudsLightingMoonIntensity;
-		uint EnableRain;
-		float RainMotionStretch;
-		float RainMotionTransparency;
-
-		float FireIntensity;
-		float FireCurve;
 		uint pad0;
 
 		uint EnableWater;
@@ -98,6 +97,7 @@ public:
 		float StructPadding0;
 		float StructPadding1;
 		uint pad1;
+		uint pad2;
 	};
 
 	// FeatureData (b6) is a flat shared cbuffer, so this struct's size is load-bearing for

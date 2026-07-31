@@ -289,9 +289,14 @@ namespace SharedData
 	struct ENBSettings
 	{
 		uint Enable;
-		uint EnableSky;
 		float ColorPow;
 		float LightSpriteIntensity;
+		float FireIntensity;
+
+		float FireCurve;
+		uint EnableRain;
+		float RainMotionStretch;
+		float RainMotionTransparency;
 
 		float CloudsCurve;
 		float CloudsDesaturation;
@@ -330,12 +335,6 @@ namespace SharedData
 		float SkyScatteringCloudsLightingSunMultiplier;
 
 		float SkyScatteringCloudsLightingMoonIntensity;
-		uint EnableRain;
-		float RainMotionStretch;
-		float RainMotionTransparency;
-
-		float FireIntensity;
-		float FireCurve;
 		uint pad0;
 
 		uint EnableWater;
@@ -354,6 +353,7 @@ namespace SharedData
 		float StructPadding0;
 		float StructPadding1;
 		uint pad1;
+		uint pad2;
 	};
 	struct TerrainBlendingSettings
 	{
