@@ -2398,6 +2398,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			dirDetailedShadow *= ScreenSpaceShadows::GetScreenSpaceShadow(input.Position.xyz, screenUV, screenNoise);
 #	endif  // SCREEN_SPACE_SHADOWS
 	}
+#	if !defined(DEFERRED)
+	else {
+		dirDetailedShadow = dirVSMDetailedShadow;
+	}
+#	endif
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows)
@@ -2435,9 +2440,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(SKYLIGHTING_SHADOW_VIS)
-	// Soft/rim/back-lit shaders take the per-probe skylighting sun-visibility instead of
-	// the expensive per-pixel soft shadow; the hard dirDetailedShadow is kept as-is.
-	dirSoftShadow = skylightingShadowVisibility;
+	// min() keeps the per-pixel soft shadow where it is darker than the per-probe
+	// skylighting sun-visibility; a plain overwrite erased VSM shadows (OS #382).
+	dirSoftShadow = min(dirSoftShadow, skylightingShadowVisibility);
 #	endif
 
 	float3 diffuseColor = 0.0.xxx;

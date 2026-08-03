@@ -288,16 +288,16 @@ void Skylighting::Prepass()
 
 	if (probeUpdateCompute) {
 		auto renderer = globals::game::renderer;
-		auto& esramDepthStencil = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM];
+		auto& cascadeDepthStencil = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM];
 
 		// The shadow-visibility path (t1/t2/t3) is only bound once a cascade SRV has been
 		// captured this frame; without it those slots stay null and the CS falls through
 		// to the occlusion-only path.
 		std::array<ID3D11ShaderResourceView*, 4> srvs = {
 			texOcclusion->srv.get(),
-			shadowCascadeSRV ? shadowCascadeSRV : nullptr,
-			shadowCascadeSRV ? globals::deferred->directionalShadowLights->srv.get() : nullptr,
-			shadowCascadeSRV ? esramDepthStencil.depthSRV : nullptr
+			nullptr,
+			globals::deferred->directionalShadowLights->srv.get(),
+			cascadeDepthStencil.depthSRV
 		};
 		std::array<ID3D11UnorderedAccessView*, 4> uavs = {
 			texProbeArray->uav.get(),
@@ -697,16 +697,6 @@ void Skylighting::RenderOcclusion()
 			}
 		}
 	}
-}
-
-void Skylighting::CaptureShadowCascadeSRV()
-{
-	auto context = globals::d3d::context;
-	ID3D11ShaderResourceView* srv = nullptr;
-	context->PSGetShaderResources(4, 1, &srv);
-	if (shadowCascadeSRV)
-		shadowCascadeSRV->Release();
-	shadowCascadeSRV = srv;
 }
 
 void Skylighting::Main_Precipitation_RenderOcclusion::thunk()

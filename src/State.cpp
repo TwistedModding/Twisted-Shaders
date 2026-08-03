@@ -137,8 +137,6 @@ void State::Draw()
 				if (currentPixelDescriptor & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmask)) {
 					if (globals::features::exponentialHeightFog.loaded)
 						globals::features::exponentialHeightFog.CaptureDirectionalShadowMap();
-					if (globals::features::skylighting.loaded)
-						globals::features::skylighting.CaptureShadowCascadeSRV();
 				}
 			}
 		}

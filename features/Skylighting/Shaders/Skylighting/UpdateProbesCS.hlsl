@@ -3,7 +3,6 @@
 #include "Skylighting/Skylighting.hlsli"
 
 Texture2D<unorm float> srcOcclusionDepth : register(t0);
-Texture2DArray<float4> ShadowCascadeMap : register(t1);
 Texture2DArray<float4> ESRAMShadow : register(t3);
 
 // Layout MUST match Deferred::DirectionalShadowLightData / ShadowSampling.hlsli
@@ -136,9 +135,7 @@ static const float3 noise3D[32] = {
 
 			positionLS.xy = saturate(positionLS.xy);
 
-			float cascadeShadow = ShadowCascadeMap.SampleCmpLevelZero(comparisonSampler, float3(positionLS.xy, cascadeIndex), positionLS.z);
-			float esramShadow = ESRAMShadow.SampleCmpLevelZero(comparisonSampler, float3(positionLS.xy, cascadeIndex), positionLS.z);
-			shadowSample = min(cascadeShadow, esramShadow);
+			shadowSample = ESRAMShadow.SampleCmpLevelZero(comparisonSampler, float3(positionLS.xy, cascadeIndex), positionLS.z);
 
 			float fade = saturate(linearDepth / cascadeFarDistance);
 			float fadeFactor = 1.0 - pow(fade * fade, 8);

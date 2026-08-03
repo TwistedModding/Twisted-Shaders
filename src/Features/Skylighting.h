@@ -98,8 +98,6 @@ public:
 	Texture3D* texShadowBitmask = nullptr;
 	Texture3D* texShadowVisibility = nullptr;
 
-	ID3D11ShaderResourceView* shadowCascadeSRV = nullptr;
-
 	winrt::com_ptr<ID3D11ComputeShader> probeUpdateCompute = nullptr;
 
 	// misc parameters
@@ -115,8 +113,6 @@ public:
 
 	/** @brief Clears the accumulation frames array to force a full rebuild of skylighting probes. */
 	void ResetSkylighting();
-	/** @brief Grabs the active directional shadow cascade SRV (PS slot 4) during the shadowmask pass for per-probe sun-shadow sampling. */
-	void CaptureShadowCascadeSRV();
 
 	std::chrono::time_point<std::chrono::system_clock> lastUpdateTimer = std::chrono::system_clock::now();
 
