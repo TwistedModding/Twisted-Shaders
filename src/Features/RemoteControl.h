@@ -11,7 +11,7 @@
  * 
  * Exposes shader tools (feature, inspect, shadercache, capture, settings) to AI assistants
  * through a shared devbench bench, accessible via MCP and REST protocols. Uses a singleton
- * pattern to ensure a single instance. Initialization is deferred to DataLoaded to allow
+ * pattern to ensure a single instance. Initialization is deferred to PostPostLoad to allow
  * devbench's cross-plugin interface to be ready before the bridge is installed.
  */
 
@@ -23,7 +23,7 @@
 /**
  * Initializes the devbench bridge.
  * 
- * Called at DataLoaded rather than Load to ensure devbench's kPostLoad initialization
+ * Called at PostPostLoad rather than Load to ensure devbench's kPostLoad initialization
  * has completed and its cross-plugin interface is available.
  */
 
@@ -53,9 +53,7 @@ public:
 		};
 	}
 
-	// The bridge installs at DataLoaded (not Load): Load runs during SKSEPluginLoad, before
-	// devbench's kPostLoad init, so its cross-plugin interface isn't ready yet.
-	void DataLoaded() override;
+	void PostPostLoad() override;
 	void DrawSettings() override;
 
 	RemoteControl() = default;
