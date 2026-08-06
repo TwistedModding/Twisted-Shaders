@@ -1,28 +1,24 @@
+// Landscape height sampling and blending (namespace ExtendedMaterials, LANDSCAPE).
+
 #ifndef EXTENDED_MATERIALS_TERRAIN_HLSLI
 #define EXTENDED_MATERIALS_TERRAIN_HLSLI
 
-// Included only for LANDSCAPE Lighting permutations; parent ExtendedMaterials.hlsli is EMAT-only (see Lighting.hlsl).
-
-	void InitializeTerrainMipLevels(float2 coords, out float mipLevels[6])
+	// Shared mip for all six landscape layers from color-map UV derivatives.
+	// maxTexDim is for POM step sizing (one GetDimensions).
+	void InitializeTerrainMipLevels(float2 coords, out float mipLevels[6], out float maxTexDim)
 	{
-		mipLevels[0] = GetMipLevel(coords, TexColorSampler);
-		mipLevels[1] = GetMipLevel(coords, TexLandColor2Sampler);
-		mipLevels[2] = GetMipLevel(coords, TexLandColor3Sampler);
-		mipLevels[3] = GetMipLevel(coords, TexLandColor4Sampler);
-		mipLevels[4] = GetMipLevel(coords, TexLandColor5Sampler);
-		mipLevels[5] = GetMipLevel(coords, TexLandColor6Sampler);
+		float2 textureDims;
+		TexColorSampler.GetDimensions(textureDims.x, textureDims.y);
+		maxTexDim = max(textureDims.x, textureDims.y);
+		float mip = GetMipLevelFromDims(coords, textureDims);
+		[unroll] for (uint i = 0; i < 6; i++)
+			mipLevels[i] = mip;
 	}
 
-	// Parallax/height sampling: dual-tap stochastic blend, matching the albedo/normal path so the
-	// displaced height field stays aligned with the de-tiled surface being shaded. StochasticEffectParallax
-	// is deliberately branchless (this wrapper is inlined 24+ times across the unrolled ray-march/secant/
-	// soft-shadow paths, where duplicated control flow is what explodes FXC compile time). Offset is
-	// ignored when TERRAIN_VARIATION is unset (plain SampleLevel path).
 	inline float4 TerrainParallaxTexSample(Texture2D tex, float2 uv, float mipLevel, StochasticOffsets sharedOffset, uint layerIndex)
 	{
 #	if defined(TERRAIN_VARIATION)
-		return StochasticEffectParallax(tex, SampTerrainParallaxSampler, uv, mipLevel, sharedOffset,
-			g_terrainParallaxSecondSampleFade[layerIndex], g_terrainParallaxHeightInfluence[layerIndex]);
+		return StochasticEffectParallax(tex, SampTerrainParallaxSampler, uv, mipLevel, sharedOffset);
 #	else
 		return tex.SampleLevel(SampTerrainParallaxSampler, uv, mipLevel);
 #	endif
@@ -31,17 +27,36 @@
 #	define HEIGHT_POWER 2
 #	define HEIGHT_MULT 8
 
-	// [loop] on fixed-6: less compile/optimizer blow-up than [unroll] here (tiny runtime cost).
+	// Skip layers whose weight × HeightScale is below this fraction of the dominant layer.
+	// Only used for linear height blends; vertex weights fade smoothly before the gate trips.
+	static const float TERRAIN_LAYER_GATE_EPS = 0.02;
+
+	inline float TerrainMaxWeightedHeightScaleW(float4 w1, float2 w2, DisplacementParams params[6])
+	{
+		return max(params[0].HeightScale * w1.x, max(params[1].HeightScale * w1.y, max(params[2].HeightScale * w1.z,
+																						  max(params[3].HeightScale * w1.w, max(params[4].HeightScale * w2.x, params[5].HeightScale * w2.y)))));
+	}
+
+	// Gate for march / secant / shadows (heightBlend ≤ 1). Height-sharpened passes keep every
+	// layer so small weights can still rise.
+	inline float TerrainLayerGateThreshold(float heightBlend, float4 w1, float2 w2, DisplacementParams params[6])
+	{
+		return heightBlend <= 1.0 ? TERRAIN_LAYER_GATE_EPS * TerrainMaxWeightedHeightScaleW(w1, w2, params) : 0.0;
+	}
+
 	float TerrainWeightedHeightSum(float heights[6], float weights[6])
 	{
 		float totalHeight = 0;
-		[loop] for (int i = 0; i < 6; i++)
+		[unroll] for (int i = 0; i < 6; i++)
 		{
 			totalHeight += heights[i] * weights[i];
 		}
 		return totalHeight;
 	}
 
+	// Normalize landscape weights; if heightBlend > 1, sharpen by height.
+	// Sharpening is skipped when all heights are nearly equal, so pow() is not applied to
+	// vertex weights alone (which hardens triangle borders).
 	void ProcessTerrainHeightWeights(float heightBlend, float4 w1, float2 w2, float heights[6], inout float weights[6], out float totalHeight)
 	{
 		totalHeight = 0.0;
@@ -52,54 +67,66 @@
 		weights[4] = w2.x;
 		weights[5] = w2.y;
 
-		if (heightBlend <= 1.0) {
-			float wsum = 0;
-			[loop] for (int j = 0; j < 6; j++)
+		float wsum = 0;
+		[unroll] for (int j = 0; j < 6; j++)
+		{
+			wsum += weights[j];
+		}
+		float invwsum = rcp(max(wsum, 1e-6));
+		[unroll] for (int k = 0; k < 6; k++)
+		{
+			weights[k] *= invwsum;
+		}
+
+		bool sharpen = heightBlend > 1.0;
+		[branch] if (sharpen)
+		{
+			float hMin = heights[0];
+			float hMax = heights[0];
+			[unroll] for (int hi = 1; hi < 6; hi++)
 			{
-				wsum += weights[j];
+				hMin = min(hMin, heights[hi]);
+				hMax = max(hMax, heights[hi]);
+			}
+			sharpen = (hMax - hMin) > 1e-3;
+		}
+
+		[branch] if (sharpen)
+		{
+			// pow(w * heightBlend^(HEIGHT_MULT * h), heightBlend)
+			// = exp2(heightBlend * (log2(w) + HEIGHT_MULT * h * log2(heightBlend)))
+			float clampedHeightBlend = max(abs(heightBlend), 0.0001);
+			float logHeightBlend = log2(clampedHeightBlend);
+			[unroll] for (int hbIdx = 0; hbIdx < 6; hbIdx++)
+			{
+				float logWeight = log2(abs(weights[hbIdx])) + (HEIGHT_MULT * heights[hbIdx]) * logHeightBlend;
+				weights[hbIdx] = min(100, exp2(clampedHeightBlend * logWeight));
 			}
 
-			float invwsum = rcp(wsum);
-			[loop] for (int k = 0; k < 6; k++)
-			{
-				weights[k] *= invwsum;
-				totalHeight += heights[k] * weights[k];
-			}
-		} else {
-			// pow(base, k) == exp2(k * log2(base)); base is loop-invariant here, so hoist its
-			// log2 out of the 6-tap loop (FXC keeps it inside the pow intrinsic otherwise).
-			float logHeightBlend = log2(max(abs(heightBlend), 0.0001));
-			[loop] for (int hbIdx = 0; hbIdx < 6; hbIdx++)
-			{
-				weights[hbIdx] *= exp2((HEIGHT_MULT * heights[hbIdx]) * logHeightBlend);
-			}
-
-			[loop] for (int j = 0; j < 6; j++)
-			{
-				weights[j] = min(100, pow(abs(weights[j]), max(abs(heightBlend), 0.0001)));
-			}
-
-			float wsum = 0;
-			[loop] for (int k = 0; k < 6; k++)
+			wsum = 0;
+			[unroll] for (int k = 0; k < 6; k++)
 			{
 				wsum += weights[k];
 			}
-
-			float invwsum = rcp(wsum);
-			[loop] for (int l = 0; l < 6; l++)
+			invwsum = rcp(max(wsum, 1e-6));
+			[unroll] for (int l = 0; l < 6; l++)
 			{
 				weights[l] *= invwsum;
-				totalHeight += heights[l] * weights[l];
 			}
+		}
+
+		[unroll] for (int t = 0; t < 6; t++)
+		{
+			totalHeight += heights[t] * weights[t];
 		}
 	}
 
-	// Blend four per-tap height vectors like four sequential GetTerrainHeight calls; weights output matches tap 3 (last UV).
+	// Four per-layer height vectors → one float4, matching four GetTerrainHeight calls.
+	// weights come from the last UV (tap 3).
 	float4 FinishTerrainHeightQuadBlend(float heightBlend, float4 w1, float2 w2,
 		float qh0[6], float qh1[6], float qh2[6], float qh3[6], out float weights[6])
 	{
 		float4 result = 0.0;
-		// heightBlend <= 1: weights depend only on w1/w2 (not per-tap heights) — one normalize + four dots.
 		if (heightBlend <= 1.0) {
 			float t3 = 0.0;
 			ProcessTerrainHeightWeights(heightBlend, w1, w2, qh3, weights, t3);
@@ -118,17 +145,17 @@
 
 #	if defined(TRUE_PBR)
 
-// FXC does not substitute macro args inside `::EnumParam`; pass full scoped flags as TILEFLAG.
+// Pass fully scoped PBR::TerrainFlags; FXC does not expand macros inside `::`.
 #define EM_PBR_DISP_LAYER_SCALAR(N, TILEFLAG, TEX, WGT) \
-		[branch] if ((PBRFlags & (TILEFLAG)) != 0 && (WGT) > 0.01) \
+		[branch] if ((PBRFlags & (TILEFLAG)) != 0 && (WGT) > 0.01 && (WGT)*params[N].HeightScale >= layerGateThreshold) \
 		{ \
 			heights[N] = ScaleDisplacement(TerrainParallaxTexSample(TEX, coords, mipLevels[N], sharedOffset, N).x, params[N]); \
 		}
 
 #define EM_PBR_DISP_LAYER_QUAD(N, TILEFLAG, TEX, WGT) \
-		[branch] if ((PBRFlags & (TILEFLAG)) != 0 && (WGT) > 0.01) \
+		[branch] if ((PBRFlags & (TILEFLAG)) != 0 && (WGT) > 0.01 && (WGT)*params[N].HeightScale >= layerGateThreshold) \
 		{ \
-			[loop] for (uint k = 0; k < 4; k++) \
+			[unroll] for (uint k = 0; k < 4; k++) \
 				h4[k][N] = ScaleDisplacement(TerrainParallaxTexSample(TEX, uvs[k], mipLevels[N], sharedOffset, N).x, params[N]); \
 		}
 
@@ -145,6 +172,7 @@
 		out float weights[6])
 	{
 		float heightBlend = 1 + blendFactor * HEIGHT_POWER;
+		float layerGateThreshold = TerrainLayerGateThreshold(heightBlend, w1, w2, params);
 		float heights[6] = { 0, 0, 0, 0, 0, 0 };
 
 		EM_PBR_DISP_FOREACH(EM_PBR_DISP_LAYER_SCALAR)
@@ -154,9 +182,6 @@
 		return total;
 	}
 
-	// Ray-march coarse step: one branch tree per layer; inner [loop] fans out four UVs. Kept as a runtime
-	// [loop] (not [unroll]) so FXC compiles one sampler body per layer instead of four -> large compile-time
-	// cut for the TERRAIN_VARIATION dual-tap path. Result is value-identical (independent per-UV iterations).
 	float4 GetTerrainHeightQuadRayMarch(float screenNoise, PS_INPUT input,
 		float2 u0, float2 u1, float2 u2, float2 u3,
 		float mipLevels[6], DisplacementParams params[6], float blendFactor, float4 w1, float2 w2,
@@ -164,10 +189,11 @@
 		out float weights[6])
 	{
 		float heightBlend = 1 + blendFactor * HEIGHT_POWER;
+		float layerGateThreshold = TerrainLayerGateThreshold(heightBlend, w1, w2, params);
 		float2 uvs[4] = { u0, u1, u2, u3 };
 		float h4[4][6];
-		[loop] for (uint qi = 0; qi < 4; qi++)
-			[loop] for (uint lj = 0; lj < 6; lj++)
+		[unroll] for (uint qi = 0; qi < 4; qi++)
+			[unroll] for (uint lj = 0; lj < 6; lj++)
 				h4[qi][lj] = 0;
 
 		EM_PBR_DISP_FOREACH(EM_PBR_DISP_LAYER_QUAD)
@@ -181,8 +207,8 @@
 
 #	else
 
-#define EM_LEGACY_LAYER012_SCALAR(N, THFLAG, THSAMPLER, COLSAMPLER, WGT) \
-		if ((WGT) > 0.01) { \
+#define EM_LEGACY_LAYER_SCALAR(N, THFLAG, THSAMPLER, COLSAMPLER, WGT) \
+		if ((WGT) > 0.01 && (WGT)*params[N].HeightScale >= layerGateThreshold) { \
 			[branch] if ((Permutation::ExtraFeatureDescriptor & (THFLAG)) != 0) \
 			{ \
 				heights[N] = ScaleDisplacement(TerrainParallaxTexSample(THSAMPLER, coords, mipLevels[N], sharedOffset, N).x, params[N]); \
@@ -193,63 +219,43 @@
 			} \
 		}
 
-#define EM_LEGACY_LAYER345_SCALAR(N, THFLAG, THSAMPLER, COLSAMPLER, WPRIMARY, WELSE) \
-		[branch] if ((Permutation::ExtraFeatureDescriptor & (THFLAG)) != 0 && (WPRIMARY) > 0.01) \
-		{ \
-			heights[N] = ScaleDisplacement(TerrainParallaxTexSample(THSAMPLER, coords, mipLevels[N], sharedOffset, N).x, params[N]); \
-		} \
-		else if ((WELSE) > 0.01) \
-		{ \
-			heights[N] = ScaleDisplacement(TerrainParallaxTexSample(COLSAMPLER, coords, mipLevels[N], sharedOffset, N).w, params[N]); \
-		}
-
-#define EM_LEGACY_LAYER012_QUAD(N, THFLAG, THSAMPLER, COLSAMPLER, WGT) \
-		if ((WGT) > 0.01) { \
+#define EM_LEGACY_LAYER_QUAD(N, THFLAG, THSAMPLER, COLSAMPLER, WGT) \
+		if ((WGT) > 0.01 && (WGT)*params[N].HeightScale >= layerGateThreshold) { \
 			[branch] if ((Permutation::ExtraFeatureDescriptor & (THFLAG)) != 0) \
 			{ \
-				[loop] for (uint k = 0; k < 4; k++) \
+				[unroll] for (uint k = 0; k < 4; k++) \
 					h4[k][N] = ScaleDisplacement(TerrainParallaxTexSample(THSAMPLER, uvs[k], mipLevels[N], sharedOffset, N).x, params[N]); \
 			} \
 			else \
 			{ \
-				[loop] for (uint k = 0; k < 4; k++) \
+				[unroll] for (uint k = 0; k < 4; k++) \
 					h4[k][N] = ScaleDisplacement(TerrainParallaxTexSample(COLSAMPLER, uvs[k], mipLevels[N], sharedOffset, N).w, params[N]); \
 			} \
 		}
 
-#define EM_LEGACY_LAYER345_QUAD(N, THFLAG, THSAMPLER, COLSAMPLER, WPRIMARY, WELSE) \
-		[branch] if ((Permutation::ExtraFeatureDescriptor & (THFLAG)) != 0 && (WPRIMARY) > 0.01) \
-		{ \
-			[loop] for (uint k = 0; k < 4; k++) \
-				h4[k][N] = ScaleDisplacement(TerrainParallaxTexSample(THSAMPLER, uvs[k], mipLevels[N], sharedOffset, N).x, params[N]); \
-		} \
-		else if ((WELSE) > 0.01) \
-		{ \
-			[loop] for (uint k = 0; k < 4; k++) \
-				h4[k][N] = ScaleDisplacement(TerrainParallaxTexSample(COLSAMPLER, uvs[k], mipLevels[N], sharedOffset, N).w, params[N]); \
-		}
+#define EM_LEGACY_FOREACH(M) \
+		M(0, Permutation::ExtraFeatureFlags::THLand0HasDisplacement, TexLandTHDisp0Sampler, TexColorSampler, w1.x) \
+		M(1, Permutation::ExtraFeatureFlags::THLand1HasDisplacement, TexLandTHDisp1Sampler, TexLandColor2Sampler, w1.y) \
+		M(2, Permutation::ExtraFeatureFlags::THLand2HasDisplacement, TexLandTHDisp2Sampler, TexLandColor3Sampler, w1.z) \
+		M(3, Permutation::ExtraFeatureFlags::THLand3HasDisplacement, TexLandTHDisp3Sampler, TexLandColor4Sampler, w1.w) \
+		M(4, Permutation::ExtraFeatureFlags::THLand4HasDisplacement, TexLandTHDisp4Sampler, TexLandColor5Sampler, w2.x) \
+		M(5, Permutation::ExtraFeatureFlags::THLand5HasDisplacement, TexLandTHDisp5Sampler, TexLandColor6Sampler, w2.y)
 
 	float GetTerrainHeight(float screenNoise, PS_INPUT input, float2 coords, float mipLevels[6], DisplacementParams params[6], float blendFactor, float4 w1, float2 w2,
 		StochasticOffsets sharedOffset,
 		out float weights[6])
 	{
 		float heightBlend = 1 + blendFactor * HEIGHT_POWER;
+		float layerGateThreshold = TerrainLayerGateThreshold(heightBlend, w1, w2, params);
 		float heights[6] = { 0, 0, 0, 0, 0, 0 };
 
-		EM_LEGACY_LAYER012_SCALAR(0, Permutation::ExtraFeatureFlags::THLand0HasDisplacement, TexLandTHDisp0Sampler, TexColorSampler, w1.x)
-		EM_LEGACY_LAYER012_SCALAR(1, Permutation::ExtraFeatureFlags::THLand1HasDisplacement, TexLandTHDisp1Sampler, TexLandColor2Sampler, w1.y)
-		EM_LEGACY_LAYER012_SCALAR(2, Permutation::ExtraFeatureFlags::THLand2HasDisplacement, TexLandTHDisp2Sampler, TexLandColor3Sampler, w1.z)
-		EM_LEGACY_LAYER345_SCALAR(3, Permutation::ExtraFeatureFlags::THLand3HasDisplacement, TexLandTHDisp3Sampler, TexLandColor4Sampler, w1.w, w1.w)
-		EM_LEGACY_LAYER345_SCALAR(4, Permutation::ExtraFeatureFlags::THLand4HasDisplacement, TexLandTHDisp4Sampler, TexLandColor5Sampler, w2.x, w2.x)
-		EM_LEGACY_LAYER345_SCALAR(5, Permutation::ExtraFeatureFlags::THLand5HasDisplacement, TexLandTHDisp5Sampler, TexLandColor6Sampler, w2.y, w2.y)
+		EM_LEGACY_FOREACH(EM_LEGACY_LAYER_SCALAR)
 
 		float total = 0.0;
 		ProcessTerrainHeightWeights(heightBlend, w1, w2, heights, weights, total);
 		return total;
 	}
 
-	// Legacy TH/color paths: same branching as GetTerrainHeight; [loop] fans out four UVs per branch
-	// (runtime loop keeps FXC from inlining four sampler copies per layer).
 	float4 GetTerrainHeightQuadRayMarch(float screenNoise, PS_INPUT input,
 		float2 u0, float2 u1, float2 u2, float2 u3,
 		float mipLevels[6], DisplacementParams params[6], float blendFactor, float4 w1, float2 w2,
@@ -257,26 +263,21 @@
 		out float weights[6])
 	{
 		float heightBlend = 1 + blendFactor * HEIGHT_POWER;
+		float layerGateThreshold = TerrainLayerGateThreshold(heightBlend, w1, w2, params);
 		float2 uvs[4] = { u0, u1, u2, u3 };
 		float h4[4][6];
-		[loop] for (uint qi = 0; qi < 4; qi++)
-			[loop] for (uint lj = 0; lj < 6; lj++)
+		[unroll] for (uint qi = 0; qi < 4; qi++)
+			[unroll] for (uint lj = 0; lj < 6; lj++)
 				h4[qi][lj] = 0;
 
-		EM_LEGACY_LAYER012_QUAD(0, Permutation::ExtraFeatureFlags::THLand0HasDisplacement, TexLandTHDisp0Sampler, TexColorSampler, w1.x)
-		EM_LEGACY_LAYER012_QUAD(1, Permutation::ExtraFeatureFlags::THLand1HasDisplacement, TexLandTHDisp1Sampler, TexLandColor2Sampler, w1.y)
-		EM_LEGACY_LAYER012_QUAD(2, Permutation::ExtraFeatureFlags::THLand2HasDisplacement, TexLandTHDisp2Sampler, TexLandColor3Sampler, w1.z)
-		EM_LEGACY_LAYER345_QUAD(3, Permutation::ExtraFeatureFlags::THLand3HasDisplacement, TexLandTHDisp3Sampler, TexLandColor4Sampler, w1.w, w1.w)
-		EM_LEGACY_LAYER345_QUAD(4, Permutation::ExtraFeatureFlags::THLand4HasDisplacement, TexLandTHDisp4Sampler, TexLandColor5Sampler, w2.x, w2.x)
-		EM_LEGACY_LAYER345_QUAD(5, Permutation::ExtraFeatureFlags::THLand5HasDisplacement, TexLandTHDisp5Sampler, TexLandColor6Sampler, w2.y, w2.y)
+		EM_LEGACY_FOREACH(EM_LEGACY_LAYER_QUAD)
 
 		return FinishTerrainHeightQuadBlend(heightBlend, w1, w2, h4[0], h4[1], h4[2], h4[3], weights);
 	}
 
-#undef EM_LEGACY_LAYER012_SCALAR
-#undef EM_LEGACY_LAYER345_SCALAR
-#undef EM_LEGACY_LAYER012_QUAD
-#undef EM_LEGACY_LAYER345_QUAD
+#undef EM_LEGACY_LAYER_SCALAR
+#undef EM_LEGACY_LAYER_QUAD
+#undef EM_LEGACY_FOREACH
 
 #	endif
 #	if defined(TRUE_PBR)
@@ -285,18 +286,11 @@
 #	define TERRAIN_HEIGHT_AT(COORDS, MIP, QUALITY, WEIGHTS) \
 		GetTerrainHeight(noise, input, COORDS, MIP, params, 0.0, input.LandBlendWeights1, input.LandBlendWeights2.xy, sharedOffset, WEIGHTS)
 
-	inline bool TerrainHasSignificantBlend(float4 w1, float2 w2)
-	{
-		return (w1.x + w1.y + w1.z + w1.w + w2.x + w2.y) > 0.01;
-	}
-
 	inline bool TerrainHasAnyDisplacement()
 	{
 #	if defined(TRUE_PBR)
 		return (PBRFlags & TERRAIN_DISPLACEMENT_MASK) != 0;
 #	else
-		// Some distant landscape permutations can lose THLandHasDisplacement even though
-		// legacy terrain parallax still uses alpha-based displacement.
 		return SharedData::extendedMaterialSettings.EnableTerrainParallax ||
 		       (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0;
 #	endif
@@ -304,25 +298,17 @@
 
 	inline float TerrainMaxWeightedHeightScale(PS_INPUT input, DisplacementParams params[6])
 	{
-		return max(params[0].HeightScale * input.LandBlendWeights1.x, max(params[1].HeightScale * input.LandBlendWeights1.y, max(params[2].HeightScale * input.LandBlendWeights1.z,
-																																 max(params[3].HeightScale * input.LandBlendWeights1.w, max(params[4].HeightScale * input.LandBlendWeights2.x, params[5].HeightScale * input.LandBlendWeights2.y)))));
+		return TerrainMaxWeightedHeightScaleW(input.LandBlendWeights1, input.LandBlendWeights2.xy, params);
 	}
 
 	inline uint TerrainDirectionalShadowTapCount(float quality)
 	{
-		// Directional terrain shadows are capped to reduce cost.
-		if (quality > 0.7)
-			return 2;
-		if (quality > 0.0)
-			return 1;
-		return 0;
+		return quality > 0.0 ? 1u : 0u;
 	}
 
 	bool ComputeTerrainParallaxShadowBaseHeight(PS_INPUT input, float2 coords, float mipLevels[6], float quality, float noise, DisplacementParams params[6], StochasticOffsets sharedOffset, out float sh0)
 	{
 		sh0 = 0.0;
-		if (!TerrainHasSignificantBlend(input.LandBlendWeights1, input.LandBlendWeights2.xy))
-			return false;
 		if (!TerrainHasAnyDisplacement())
 			return false;
 
@@ -331,77 +317,29 @@
 		return true;
 	}
 
+	// Soft shadow along light L. Strength matches the 4/tapCount object-shadow scale.
 	float GetParallaxSoftShadowMultiplierTerrain(PS_INPUT input, float2 coords, float mipLevel[6], float3 L, float sh0, float quality, float noise, DisplacementParams params[6], StochasticOffsets sharedOffset)
 	{
 		if (quality > 0.0) {
-			uint tapCount = ParallaxShadowTapCount(quality);
-			float shadowStrength = ShadowIntensity * (4.0 / tapCount);
+			float shadowStrength = ShadowIntensity * 4.0;
 			float heights[6] = { 0, 0, 0, 0, 0, 0 };
 			float2 rayDir = L.xy * 0.1;
-			float shadowScaleInv = 1.0;
-
-#	if defined(TRUE_PBR)
-			float scale = TerrainMaxWeightedHeightScale(input, params);
-			if (scale < 0.01)
-				return 1.0;
-			rayDir *= scale;
-			shadowScaleInv = rcp(scale);
-#	endif
-			// Accumulate per-tap occlusion in a scalar. A float4 is NOT a natively addressable
-			// l-value, so sh[i] = ... force-unrolls the [loop] (X3531) — the opposite of the goal.
-			// multipliers[i] == rcp((i+1)+noise); tapCount already matches the q>0.25/0.5/0.75
-			// ladder, so the same taps run. Sum matches the old
-			// dot(max(0, sh-sh0)*shadowScaleInv, shadowStrength) up to FP associativity.
-			// FXC now inlines ONE GetTerrainHeight body instead of up to four.
-			float shadowAccum = 0.0;
-			[loop] for (uint i = 0; i < tapCount; i++)
-			{
-				float shi = TERRAIN_HEIGHT_AT(coords + rayDir * rcp((float)(i + 1) + noise), mipLevel, quality, heights);
-				shadowAccum += max(0, shi - sh0) * shadowScaleInv;
-			}
-			return 1.0 - saturate(shadowAccum * shadowStrength);
+			float shi = TERRAIN_HEIGHT_AT(coords + rayDir * rcp(1.0 + noise), mipLevel, quality, heights);
+			return 1.0 - saturate(max(0, shi - sh0) * shadowStrength);
 		}
 		return 1.0;
 	}
 
 	float EvaluateTerrainDirectionalParallaxShadowMultiplier(PS_INPUT input, float2 coords, float mipLevels[6], float3 lightDirection, float quality, float noise, DisplacementParams params[6], StochasticOffsets sharedOffset, float sh0)
 	{
-		uint tapCount = TerrainDirectionalShadowTapCount(quality);
-		if (tapCount == 0)
+		if (TerrainDirectionalShadowTapCount(quality) == 0)
 			return 1.0;
-		float shadowStrength = ShadowIntensity * (2.0 / tapCount);
-		if (!TerrainHasSignificantBlend(input.LandBlendWeights1, input.LandBlendWeights2.xy))
-			return 1.0;
+		float shadowStrength = ShadowIntensity * 2.0;
 
 		float heights[6] = { 0, 0, 0, 0, 0, 0 };
 		float2 rayDir = lightDirection.xy * 0.1;
-		float shadowScaleInv = 1.0;
-
-#	if defined(TRUE_PBR)
-		float scale = TerrainMaxWeightedHeightScale(input, params);
-		if (scale < 0.01)
-			return 1.0;
-		rayDir *= scale;
-		shadowScaleInv = rcp(scale);
-#	endif
-
-		// Scalar accumulate: float4 sh[i] l-value would force-unroll the [loop] (X3531).
-		// multipliers[i] == rcp((i+1)+noise); one inlined GetTerrainHeight body instead of two.
-		float shadowAccum = 0.0;
-		[loop] for (uint i = 0; i < tapCount; i++)
-		{
-			float shi = TERRAIN_HEIGHT_AT(coords + rayDir * rcp((float)(i + 1) + noise), mipLevels, quality, heights);
-			shadowAccum += max(0, shi - sh0) * shadowScaleInv;
-		}
-
-		return 1.0 - saturate(shadowAccum * shadowStrength);
-	}
-
-	float EvaluateTerrainParallaxShadowMultiplier(PS_INPUT input, float2 coords, float mipLevels[6], float3 lightDirection, float quality, float noise, DisplacementParams params[6], StochasticOffsets sharedOffset, out float sh0)
-	{
-		if (!ComputeTerrainParallaxShadowBaseHeight(input, coords, mipLevels, quality, noise, params, sharedOffset, sh0))
-			return 1.0;
-		return GetParallaxSoftShadowMultiplierTerrain(input, coords, mipLevels, lightDirection, sh0, quality, noise, params, sharedOffset);
+		float shi = TERRAIN_HEIGHT_AT(coords + rayDir * rcp(1.0 + noise), mipLevels, quality, heights);
+		return 1.0 - saturate(max(0, shi - sh0) * shadowStrength);
 	}
 
 #	undef TERRAIN_HEIGHT_AT

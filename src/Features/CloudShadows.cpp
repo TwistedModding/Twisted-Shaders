@@ -81,6 +81,28 @@ bool CloudShadows::IsDrivenByENB()
 	return enb.loaded && enb.enableEffect;
 }
 
+CloudShadows::Settings CloudShadows::GetCommonBufferData()
+{
+	if (!loaded)
+		return settings;
+
+	auto data = settings;
+
+	if (globals::features::effects11.loaded) {
+		auto& enb = globals::features::effects11;
+		if (enb.enableEffect) {
+			auto& settingManager = SettingManager::GetSingleton();
+			if (settingManager.GetValue<bool>("EnableCloudShadows", "EFFECT")) {
+				data.Opacity = settingManager.GetInterpolatedTimeOfDayValue("Amount", "CLOUDSHADOWS");
+			} else {
+				data.Opacity = 0.0f;
+			}
+		}
+	}
+
+	return data;
+}
+
 void CloudShadows::CheckResourcesSide(int side)
 {
 	static Util::FrameChecker frame_checker[6];
