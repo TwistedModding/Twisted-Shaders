@@ -12,10 +12,10 @@
 
 #include "CSEditor/EditorWindow.h"
 #include "Feature.h"
+#include "Features/CSEditor.h"
 #include "FeatureIssues.h"
 #include "Features/Effects11/EffectManager.h"
 #include "Features/RenderDoc.h"
-#include "Features/WeatherPicker.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -214,7 +214,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 			 (failed && !hide) ||
 			 effectFailed ||
 			 globals::features::performanceOverlay.settings.ShowInOverlay ||
-			 globals::features::weatherPicker.IsOverlayVisible() ||
+			 globals::features::csEditor.IsOverlayVisible() ||
 			 renderDoc->IsAvailable());
 }
 
@@ -254,7 +254,7 @@ void OverlayRenderer::InitializeImGuiFrame(Menu& menu)
 		menu.resetLayout = true;
 		EditorWindow::GetSingleton()->resetLayout = true;
 		globals::features::performanceOverlay.ResetWindowLayout();
-		globals::features::weatherPicker.ResetWindowLayout();
+		globals::features::csEditor.ResetWindowLayout();
 	}
 	menu.lastDisplaySize = currentDisplaySize;
 

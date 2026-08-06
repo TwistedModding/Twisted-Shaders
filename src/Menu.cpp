@@ -48,7 +48,6 @@
 #include "Features/PerformanceOverlay/ABTesting/ABTestAggregator.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/ScreenshotFeature.h"
-#include "Features/WeatherPicker.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Menu::ThemeSettings::PaletteColors,
@@ -1353,17 +1352,17 @@ void Menu::SelectFeatureMenu(const std::string& featureName)
  */
 void Menu::DrawWeatherDetailsWindow()
 {
-	if (!globals::features::weatherPicker.WeatherDetailsWindow.Enabled) {
+	if (!globals::features::csEditor.WeatherDetailsWindow.Enabled) {
 		return;
 	}
-	if (!globals::features::weatherPicker.loaded) {
+	if (!globals::features::csEditor.loaded) {
 		return;
 	}
 
-	// Use the Weather Picker feature for window management and rendering
-	auto& weather = globals::features::weatherPicker;
-	bool* p_open = &weather.WeatherDetailsWindow.Enabled;
-	weather.RenderWeatherDetailsWindow(p_open);
+	// Use Weather core feature for all window management and rendering
+	auto& weather = globals::features::csEditor;
+	bool* p_open = &globals::features::csEditor.WeatherDetailsWindow.Enabled;
+	weather.RenderWeatherDetailsWindow(p_open, !weather.WeatherDetailsWindow.ShowInOverlay);
 }
 
 /**

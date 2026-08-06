@@ -45,7 +45,6 @@
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
-#include "Features/WeatherPicker.h"
 #include "Features/WetnessEffects.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -259,7 +258,6 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::renderDoc,
 		&globals::features::remoteControl,
 		&globals::features::csEditor,
-		&globals::features::weatherPicker,
 		&globals::features::csUtility,
 		&globals::features::dynamicSettings,
 		&globals::features::screenshotFeature,

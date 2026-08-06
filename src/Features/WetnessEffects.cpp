@@ -1,7 +1,7 @@
 #include "WetnessEffects.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
-#include "WeatherPicker.h"
+#include "CSEditor.h"
 
 #define I18N_KEY_PREFIX "feature.wetness_effects."
 
@@ -613,13 +613,13 @@ void WetnessEffects::DrawSettings()
 
 	ImGui::Spacing();
 	ImGui::Spacing();
-	auto& weatherPicker = globals::features::weatherPicker;
-	if (weatherPicker.loaded) {
+	auto& csEditor = globals::features::csEditor;
+	if (csEditor.loaded) {
 		if (ImGui::SmallButton(T(TKEY("open_weather_picker"), "Open Weather Picker"))) {
-			Menu::GetSingleton()->SelectFeatureMenu(weatherPicker.GetShortName());
+			Menu::GetSingleton()->SelectFeatureMenu(csEditor.GetShortName());
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("open_weather_picker_tooltip"), "Open Weather Picker feature"));
+			ImGui::Text("%s", T(TKEY("open_weather_picker_tooltip"), "Open the CS Editor's Weather Picker section"));
 		}
 	}
 
