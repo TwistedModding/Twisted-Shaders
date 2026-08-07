@@ -30,12 +30,6 @@ PS_OUT main(PS_INPUT input)
 	float4 color;
 	float4 wcolor;
 	
-	//uint firstNodeOffset = FL_GetFirstNodeOffset(screenAddress);
-	//if (firstNodeOffset == 0)
-	//{
-	//	discard;
-	//}
-
 #if OIT_WRITE_DEPTH
 	OIT_RESOLVE_FUNC(address, color, wcolor, psout.Depth);	
 #else

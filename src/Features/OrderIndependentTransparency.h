@@ -3,11 +3,14 @@
 
 struct OrderIndependentTransparency final : Feature
 {
+	static constexpr std::string_view MOD_ID = "187431";
+
 	virtual inline std::string GetName() override { return "Order Independent Transparency"; }
 	virtual std::string GetDisplayName() override { return T("feature.order_independent_transparency.name", "Order Independent Transparency"); }
 	virtual inline std::string GetShortName() override { return "OrderIndependentTransparency"; }
+	virtual inline std::string GetFeatureModLink() override { return MakeNexusModURL(MOD_ID); }
 	virtual inline std::string_view GetShaderDefineName() override { return "OIT"; }
-	virtual std::string_view GetCategory() const override { return "Materials"; }
+	virtual std::string_view GetCategory() const override { return FeatureCategories::kTransparency; }
 
 	// Get the shader define for material shader compilation, needs to invalidate shader cache when setting changes
 	std::span<const D3D_SHADER_MACRO> GetShaderDefines() const;
@@ -51,9 +54,9 @@ struct OrderIndependentTransparency final : Feature
 		float	WriteDepthThreshold = 0.f; // Don't write depth if the layer's alpha is below this threshold
 		float	WBOITAdditiveAlphaScale = 0.1f;
 		float	WBOITMinProjectedDistance = 0.2f;
-		float	WBOITMinPreAlphaWeight = 0.01f;
 		float	WBOITWeightMin = 0.1f;
 		float	WBOITWeightMax = 1.f;
+		float	SSRAlphaScale = 1.f;  // Scale for SSR alpha, increase or decrease alpha layer contribution
 	};
 
 	struct alignas(16) FeatureCB
@@ -64,9 +67,9 @@ struct OrderIndependentTransparency final : Feature
 		float	DepthThreshold = 1.f;
 		float	WBOITAdditiveAlphaScale = 0.1f;
 		float	WBOITMinProjectedDistance = 0.2f;
-		float	WBOITMinPreAlphaWeight = 0.01f;
 		float	WBOITWeightMin = 0.1f;
 		float	WBOITWeightMax = 1.f;
+		float	SSRAlphaScale = 1.f;
 		float	Pad0 = 0.f;
 		float	Pad1 = 0.f;
 		float	Pad2 = 0.f;
@@ -94,6 +97,8 @@ struct OrderIndependentTransparency final : Feature
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
+
+	void UpdateShaderConstantBuffer();
 	void OnSettingLoaded();
 
 	uint GetNodeCount() const;
