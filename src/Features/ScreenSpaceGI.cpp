@@ -732,7 +732,7 @@ void ScreenSpaceGI::DrawSSGI()
 	if (auto* setting = RE::GetINISetting("bSAOEnable:Display"))
 		setting->data.b = settings.EnableVanillaSSAO;
 	if (auto* saoBlur = BSImagespaceShaderISSAOBlurH.get())
-		*reinterpret_cast<bool*>(reinterpret_cast<uintptr_t>(saoBlur) + 0x50LL) = settings.EnableVanillaSSAO;
+		saoBlur->enableSAO = settings.EnableVanillaSSAO;
 
 	if (!(settings.Enabled && ShadersOK())) {
 		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
