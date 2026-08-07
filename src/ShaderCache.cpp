@@ -2794,7 +2794,7 @@ namespace SIE
 	{
 		std::vector<Util::CacheInvalidation::FeatureState> featureStates;
 		for (auto* feature : Feature::GetFeatureList()) {
-			featureStates.push_back({ feature->GetShortName(), std::string(feature->GetName()), feature->loaded,
+			featureStates.push_back({ feature->GetShortName(), feature->GetDisplayName(), feature->loaded,
 				feature->version, std::string(feature->GetShaderDefineName()) });
 		}
 		return featureStates;
@@ -2839,30 +2839,27 @@ namespace SIE
 		return defines;
 	}
 
-	static bool OnlyEnabledFlips(const std::vector<Util::CacheInvalidation::CacheMismatch>& mismatches)
+	using Util::CacheInvalidation::OnlyEnabledFlips;
+
+	static bool IsFeatureDeliberatelyDisabled(const std::string& shortName)
 	{
-		return std::ranges::all_of(mismatches,
-			[](const Util::CacheInvalidation::CacheMismatch& mismatch) {
-				return mismatch.kind == Util::CacheInvalidation::CacheMismatch::Kind::EnabledFlip;
-			});
+		auto* state = globals::state;
+		return state && state->IsFeatureDisabled(shortName);
 	}
 
-	/// A cached feature that is gone but NOT deliberately disabled at boot is a
-	/// broken install: hold rather than rotate, so a fixed install reuses the cache.
+	// Thin runtime wrappers: real logic in Utils/CacheInvalidation.h (unit-tested),
+	// kept pure over parameters via the injected globals::state predicate above.
 	static bool HasMissingOrFailedFeature(const std::vector<Util::CacheInvalidation::CacheMismatch>& mismatches)
 	{
-		return std::ranges::any_of(mismatches,
-			[](const Util::CacheInvalidation::CacheMismatch& mismatch) {
-				if (mismatch.kind != Util::CacheInvalidation::CacheMismatch::Kind::EnabledFlip || mismatch.nowPresent)
-					return false;
-				auto* state = globals::state;
-				return !state || !state->IsFeatureDisabled(mismatch.shortName);
-			});
+		return Util::CacheInvalidation::HasMissingFeature(mismatches, IsFeatureDeliberatelyDisabled);
 	}
 
+	// The rollback slot's on-disk presence is the one filesystem check these
+	// can't do without ShaderCache's path helpers, so it's evaluated here and
+	// passed in rather than the callee reaching for PreviousDiskCachePath() itself.
 	static bool ArePreviousCacheMismatchesRestorable(const std::vector<Util::CacheInvalidation::CacheMismatch>& mismatches)
 	{
-		return !mismatches.empty() && OnlyEnabledFlips(mismatches) && !HasMissingOrFailedFeature(mismatches);
+		return Util::CacheInvalidation::AreCacheMismatchesRestorable(mismatches, IsFeatureDeliberatelyDisabled);
 	}
 
 	static bool SetPreviousCacheRestoreCandidate(
@@ -2870,12 +2867,9 @@ namespace SIE
 		bool& previousDiskCacheAvailable,
 		std::vector<Util::CacheInvalidation::CacheMismatch>& previousCacheMismatches)
 	{
-		if (!ArePreviousCacheMismatchesRestorable(mismatches) || !HasDiskCacheInfo(PreviousDiskCachePath()))
-			return false;
-
-		previousCacheMismatches = std::move(mismatches);
-		previousDiskCacheAvailable = true;
-		return true;
+		return Util::CacheInvalidation::TrySetRestoreCandidate(std::move(mismatches),
+			HasDiskCacheInfo(PreviousDiskCachePath()), IsFeatureDeliberatelyDisabled,
+			previousDiskCacheAvailable, previousCacheMismatches);
 	}
 
 	// Thin runtime wrapper: real logic in Utils/CacheInvalidation.h (unit-tested).
@@ -2898,7 +2892,7 @@ namespace SIE
 			logger::info("Deleted active disk cache");
 	}
 
-	void ShaderCache::DeleteDiskCache()
+	void ShaderCache::DeleteDiskCacheFiles()
 	{
 		std::scoped_lock lock{ compilationSet.compilationMutex };
 		const bool removedActive = RemoveCachePath(DiskCachePath(), "active");
@@ -2906,6 +2900,13 @@ namespace SIE
 		const bool removedSwap = RemoveCachePath(SwapDiskCachePath(), "temporary");
 		if (removedActive && removedPrevious && removedSwap)
 			logger::info("Deleted disk cache and rollback cache");
+	}
+
+	// Main-thread-only: also resets the boot-mismatch/rollback UI state, which the
+	// menu reads unsynchronized (the file-watcher thread calls DeleteDiskCacheFiles()).
+	void ShaderCache::DeleteDiskCache()
+	{
+		DeleteDiskCacheFiles();
 
 		diskCacheHeld = false;
 		featureSetChanged = false;
@@ -3009,9 +3010,9 @@ namespace SIE
 		for (const auto& mismatch : cacheMismatches)
 			logger::info("Disk cache mismatch: {} - {}", mismatch.feature, mismatch.detail);
 
-		// Version mismatches = expected update path (rebuild silently). Enabled flips
-		// are likely deliberate toggling: rotate the old cache into the rollback slot
-		// and build a fresh one, so flipping back never costs a recompile.
+		// Version mismatches = expected update path (rebuild silently). A flip set
+		// already confirmed via a settings save auto-resolves in place; otherwise
+		// rotate the old cache into the rollback slot and build a fresh one.
 		if (OnlyEnabledFlips(cacheMismatches)) {
 			// Every flip matching what a settings save recorded (MarkExpectedFeatureFlip)
 			// means the user already confirmed this transition: partial-invalidate and
@@ -3123,10 +3124,6 @@ namespace SIE
 			logger::warn("Cannot restore previous shader cache: no compatible previous cache is available");
 			return false;
 		}
-		if (IsCompiling()) {
-			logger::warn("Cannot restore previous shader cache while shader compilation is still running");
-			return false;
-		}
 		if (!globals::state) {
 			logger::warn("Cannot restore previous shader cache: state is not available");
 			return false;
@@ -3139,7 +3136,13 @@ namespace SIE
 		}
 
 		{
+			// Re-check IsCompiling() under the same lock the writers hold, closing
+			// the window where compilation could start between check and restore.
 			std::scoped_lock lock{ compilationSet.compilationMutex };
+			if (IsCompiling()) {
+				logger::warn("Cannot restore previous shader cache while shader compilation is still running");
+				return false;
+			}
 			std::string error;
 			std::string warning;
 			if (!Util::CacheInvalidation::RestoreCacheDirectory(
@@ -3192,6 +3195,9 @@ namespace SIE
 
 	void ShaderCache::WriteDiskCacheInfo()
 	{
+		// Shares compilationMutex with DeleteDiskCacheFiles() so the file-watcher
+		// thread can't delete this directory mid-write.
+		std::scoped_lock lock{ compilationSet.compilationMutex };
 		std::error_code ec;
 		std::filesystem::create_directories(DiskCachePath(), ec);
 		if (ec) {
@@ -3203,7 +3209,10 @@ namespace SIE
 		ini.SetUnicode();
 		ini.SetValue("Cache", "PluginVersion", Plugin::VERSION.string().c_str());
 		globals::state->WriteDiskCacheInfo(ini);
-		ini.SaveFile((DiskCachePath() / L"Info.ini").c_str());
+		if (ini.SaveFile((DiskCachePath() / L"Info.ini").c_str()) < 0) {
+			logger::error("Failed to save disk cache info; the cache will be revalidated from scratch next boot");
+			return;
+		}
 		logger::info("Saved disk cache info (plugin version: {})", Plugin::VERSION.string());
 	}
 
@@ -4428,7 +4437,10 @@ namespace SIE
 						continue;
 				}
 				if (clearCache) {
-					cache->DeleteDiskCache();
+					// DeleteDiskCache() also resets boot-mismatch/rollback UI state that
+					// the menu reads unsynchronized on the main thread; this watcher
+					// thread only needs the on-disk directories gone.
+					cache->DeleteDiskCacheFiles();
 					cache->Clear();
 				}
 				queue.clear();
