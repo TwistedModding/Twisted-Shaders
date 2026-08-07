@@ -244,13 +244,22 @@ namespace
 		       ClampDofBlurRadius(a_lhs.blurRadius) != ClampDofBlurRadius(a_rhs.blurRadius);
 	}
 
+	// CommonLib v6: ImageSpaceManager's GetVRRuntimeData() returns a pointer, so
+	// GET_INSTANCE_MEMBER can't span both layouts; no field accessor exists for this one.
+	RE::ImageSpaceBaseData* GetUnderwaterBaseData(RE::ImageSpaceManager* a_manager)
+	{
+		if (REL::Module::IsVR())
+			return a_manager->GetVRRuntimeData()->underwaterBaseData;
+		return a_manager->GetRuntimeData().underwaterBaseData;
+	}
+
 	std::optional<DofSettings> ReadSceneDepthOfField()
 	{
 		auto* imageSpaceManager = RE::ImageSpaceManager::GetSingleton();
 		if (!imageSpaceManager)
 			return std::nullopt;
 
-		GET_INSTANCE_MEMBER(data, imageSpaceManager);
+		auto& data = imageSpaceManager->GetImageSpaceData();
 		DofSettings result = DecodeDofPackedValue(
 			data.modData.data[RE::ImageSpaceModData::kDOFStrength],
 			data.modData.data[RE::ImageSpaceModData::kDOFDistance],
@@ -266,7 +275,7 @@ namespace
 		if (!imageSpaceManager)
 			return std::nullopt;
 
-		GET_INSTANCE_MEMBER(underwaterBaseData, imageSpaceManager);
+		auto* underwaterBaseData = GetUnderwaterBaseData(imageSpaceManager);
 		if (!underwaterBaseData)
 			return std::nullopt;
 
@@ -554,8 +563,8 @@ namespace
 
 	bool IsCurrentUnderwaterImageSpace(RE::ImageSpaceManager* a_imageSpaceManager)
 	{
-		GET_INSTANCE_MEMBER(currentBaseData, a_imageSpaceManager);
-		GET_INSTANCE_MEMBER(underwaterBaseData, a_imageSpaceManager);
+		auto* currentBaseData = a_imageSpaceManager->GetCurrentBaseData();
+		auto* underwaterBaseData = GetUnderwaterBaseData(a_imageSpaceManager);
 		return underwaterBaseData && currentBaseData == underwaterBaseData;
 	}
 
@@ -581,7 +590,7 @@ namespace
 			}
 
 			if (a_csUtility.settings.sceneDof.locked) {
-				GET_INSTANCE_MEMBER(data, imageSpaceManager);
+				auto& data = imageSpaceManager->GetImageSpaceData();
 				sceneModData = &data.modData;
 				sceneBackup = {
 					sceneModData->data[RE::ImageSpaceModData::kDOFStrength],
@@ -593,7 +602,7 @@ namespace
 			}
 
 			if (a_csUtility.settings.underwaterDof.locked) {
-				GET_INSTANCE_MEMBER(underwaterBaseData, imageSpaceManager);
+				auto* underwaterBaseData = GetUnderwaterBaseData(imageSpaceManager);
 				if (underwaterBaseData) {
 					underwaterDepthOfField = &underwaterBaseData->depthOfField;
 					underwaterBackup = *underwaterDepthOfField;

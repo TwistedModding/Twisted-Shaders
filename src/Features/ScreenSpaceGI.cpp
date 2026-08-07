@@ -731,7 +731,7 @@ void ScreenSpaceGI::DrawSSGI()
 	// caching a static pointer into an instance the manager can recreate.
 	if (auto* setting = RE::GetINISetting("bSAOEnable:Display"))
 		setting->data.b = settings.EnableVanillaSSAO;
-	if (auto* saoBlur = BSImagespaceShaderISSAOBlurH.get())
+	if (auto* saoBlur = BSImagespaceShaderISSAOBlurH)
 		saoBlur->enableSAO = settings.EnableVanillaSSAO;
 
 	if (!(settings.Enabled && ShadersOK())) {
