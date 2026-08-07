@@ -217,7 +217,8 @@ void LODBlending::UpdateLODObjectTreeWind(RE::BSRenderPass* a_pass)
 	auto* context = globals::d3d::context;
 
 	ID3D11Buffer* buffers[] = { lodTreeWindCB->CB() };
-	context->VSSetConstantBuffers(4, ARRAYSIZE(buffers), buffers);
+	// b13, not the fork's b4: Deferred binds the Permutation CB to VS b4 for WeightPaint
+	context->VSSetConstantBuffers(13, ARRAYSIZE(buffers), buffers);
 
 	if (isTree) {
 		ID3D11ShaderResourceView* srvs[] = { terrainShadows.texHeightMap->srv.get() };

@@ -150,7 +150,10 @@ cbuffer VS_PerFrame : register(b12)
 // per-shape would lean every tree in the block about the same plane.
 Texture2D<float> LODTreeHeightMap : register(t61);
 
-cbuffer LODTreeWind : register(b4)
+// b13: VS b4 carries the Permutation CB here (WeightPaint reads it in this
+// vertex shader), so the fork's original b4 slot would collide on both the
+// declaration and the bind.
+cbuffer LODTreeWind : register(b13)
 {
 	float4 LODTreeWindParams : packoffset(c0);    // enabled, invTreeHeight, amplitude, speed
 	float4 LODTreeWindTiming : packoffset(c1);    // timer, previousTimer
