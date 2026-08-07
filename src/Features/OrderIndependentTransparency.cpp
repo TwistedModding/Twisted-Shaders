@@ -4,6 +4,7 @@
 #include "State.h"
 #include "Upscaling.h"
 #include "Features/TerrainBlending.h"
+#include "Features/HDRDisplay.h"
 #include "Deferred.h"
 
 #define I18N_KEY_PREFIX "feature.order_independent_transparency."
@@ -31,28 +32,17 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(OrderIndependentTransparency::Se
 	WriteDepthThreshold,
 	WBOITAdditiveAlphaScale,
 	WBOITMinProjectedDistance,
-	WBOITMinPreAlphaWeight,
 	WBOITWeightMin,
-	WBOITWeightMax
+	WBOITWeightMax,
+	SSRAlphaScale
 )
 
 std::span<const D3D_SHADER_MACRO> OrderIndependentTransparency::GetShaderDefines() const
 {
-	// OIT = OIT_METHOD_DEFINES[settings.Method]
-	// OIT_NODE_COUNT = settings.MaxLayers
 	return { &shaderDefines[0], 1UZ + (settings.Method == Method::OIT_RVO) };
 }
 
 static constexpr const char OIT_METHOD_DEFINES[][2] = { "0", "1", "1", "3", "2" };
-
-static void NormalizeSettings(OrderIndependentTransparency::Settings& settings)
-{
-	settings.WBOITAdditiveAlphaScale = std::clamp(settings.WBOITAdditiveAlphaScale, 0.f, 1.f);
-	settings.WBOITMinProjectedDistance = std::clamp(settings.WBOITMinProjectedDistance, 0.f, 1.f);
-	settings.WBOITMinPreAlphaWeight = std::clamp(settings.WBOITMinPreAlphaWeight, 0.f, 1.f);
-	settings.WBOITWeightMin = std::clamp(settings.WBOITWeightMin, 0.f, 10.f);
-	settings.WBOITWeightMax = std::clamp(settings.WBOITWeightMax, settings.WBOITWeightMin, 10.f);
-}
 
 bool OrderIndependentTransparency::UpdateShaderDefines()
 {
@@ -171,19 +161,12 @@ void OrderIndependentTransparency::PostPostLoad()
 	HookSetupGeometry<RE::BSShader::Type::Particle>();
 
 	logger::info("[OIT] Hooking Main_RenderWorld_RenderTransparency");
-
-	// std::uintptr_t address = REL::RelocationID(100424, 107142).address() + REL::Relocate(0x3E4, 0x3FE);
-	// REL::RelocationID(99938, 106583)
-	// stl::write_thunk_call<Main_RenderWorld_RenderTransparency>(address);
 	stl::detour_thunk<Main_RenderWorld_RenderTransparency>(REL::RelocationID(99940, 106585));
 
 	logger::info("[OIT] Hooking Renderer_Flush");
 	// Need RE for SSE/VR
 	if (REL::Module::IsAE())
 	{
-		//REL::Relocation _target{ REL::ID(77247), 0x1A8 };
-		//_target.write_call<6>(OMSetRenderTargets_Hook);
-		//stl::write_thunk_call<Renderer_Flush_OMSetRenderTargets, 6>(REL::ID(77247).address() + 0x1A8);
 		stl::detour_thunk<Renderer_Flush>(REL::RelocationID(77247, 77247));
 	}
 }
@@ -206,13 +189,7 @@ void OrderIndependentTransparency::DrawSettings()
 		{
 			auto& oit = globals::features::orderIndependentTransparency;
 			if (ConstantBuffer) {
-				oit.featureCB.AlphaThreshold = oit.settings.AlphaThreshold;
-				oit.featureCB.DepthThreshold = oit.settings.DepthThreshold;
-				oit.featureCB.WBOITAdditiveAlphaScale = oit.settings.WBOITAdditiveAlphaScale;
-				oit.featureCB.WBOITMinProjectedDistance = oit.settings.WBOITMinProjectedDistance;
-				oit.featureCB.WBOITMinPreAlphaWeight = oit.settings.WBOITMinPreAlphaWeight;
-				oit.featureCB.WBOITWeightMin = oit.settings.WBOITWeightMin;
-				oit.featureCB.WBOITWeightMax = oit.settings.WBOITWeightMax;
+				oit.UpdateShaderConstantBuffer();
 			}
 			if (ShaderDefines)
 			{
@@ -290,16 +267,15 @@ void OrderIndependentTransparency::DrawSettings()
 	ImGui::Spacing();
 	if (settings.Method == Method::OIT_BLENDED && ImGui::TreeNodeEx(T(TKEY("wboit_parameters"), "Tuning"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::TextWrapped("%s", T(TKEY("wboit_advanced_tuning"), "For advanced tuning, edit WBOITWeight.hlsli directly."));
-		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_additive_alpha_scale"), "Additive Alpha Scale"), &settings.WBOITAdditiveAlphaScale, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_additive_alpha_scale"), "Additive Alpha Scale"), &settings.WBOITAdditiveAlphaScale, 0.f, 1.f, "%.3f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("wboit_additive_alpha_scale_tooltip"), "Adjust this when additive Lighting or Particle effects have sharp visible boundaries."));
 		}
-		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_min_projected_distance"), "Minimum Projected Distance"), &settings.WBOITMinProjectedDistance, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_min_projected_distance"), "Minimum Projected Distance"), &settings.WBOITMinProjectedDistance, 0.f, 1.f, "%.3f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("wboit_min_projected_distance_tooltip"), "Increase this when rain or snow particles appear overbright."));
 		}
-		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_min_pre_alpha_weight"), "Minimum Pre-Alpha Weight"), &settings.WBOITMinPreAlphaWeight, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_min_final_weight"), "Minimum Final Weight"), &settings.WBOITWeightMin, 0.f, settings.WBOITWeightMax, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("wboit_min_final_weight"), "Minimum Final Weight"), &settings.WBOITWeightMin, 0.f, settings.WBOITWeightMax, "%.3f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("wboit_final_weight_tooltip"),
 				"Controls the final WBOIT weight range.\n"
@@ -339,6 +315,12 @@ void OrderIndependentTransparency::DrawSettings()
 				"Allows OIT composition to write depth for meshes with the Write Depth flag.\n"
 				"Requires pixel shader resolve.\n"
 				"Applies to all Lighting shader materials, excluding Effect shaders."));
+		}
+		dirtied.ConstantBuffer |= ImGui::SliderFloat(T(TKEY("ssr_alpha_scale"), "SSR Alpha Scale"), &settings.SSRAlphaScale, 0.f, 10.f, "%.3f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("ssr_alpha_scale_tooltip"),
+				"Scales the alpha value used for screen space reflections (SSR).\n"
+				"Adjusting this can affect the visibility and intensity of reflections."));
 		}
 		ImGui::TreePop();
 	}
@@ -410,17 +392,21 @@ void OrderIndependentTransparency::DrawSettings()
 
 #undef I18N_KEY_PREFIX
 
-void OrderIndependentTransparency::OnSettingLoaded()
+void OrderIndependentTransparency::UpdateShaderConstantBuffer()
 {
-	NormalizeSettings(settings);
 	featureCB.AlphaThreshold = settings.AlphaThreshold;
 	featureCB.DepthThreshold = settings.DepthThreshold;
 	featureCB.Flags = settings.CaptureMultiplicativeLayer ? 1 : 0;
 	featureCB.WBOITAdditiveAlphaScale = settings.WBOITAdditiveAlphaScale;
 	featureCB.WBOITMinProjectedDistance = settings.WBOITMinProjectedDistance;
-	featureCB.WBOITMinPreAlphaWeight = settings.WBOITMinPreAlphaWeight;
 	featureCB.WBOITWeightMin = settings.WBOITWeightMin;
 	featureCB.WBOITWeightMax = settings.WBOITWeightMax;
+	featureCB.SSRAlphaScale = settings.SSRAlphaScale;
+}
+
+void OrderIndependentTransparency::OnSettingLoaded()
+{
+	UpdateShaderConstantBuffer();
 }
 
 void OrderIndependentTransparency::LoadSettings(json& o_json)
@@ -847,13 +833,6 @@ void OrderIndependentTransparency::PreSetStateDirty()
 	auto& depthStencil = shadowState->GetRuntimeData().depthStencil;
 	auto& depthStencilDepthMode = shadowState->GetRuntimeData().depthStencilDepthMode;
 
-	// Setup depth write descriptor, depth write will be skipped in capture pass
-	//using enum RE::BSGraphics::DepthStencilDepthMode;
-	//if (/*settings.WriteDepth && */ (depthStencilDepthMode == kWrite || depthStencilDepthMode == kTestWrite)) {
-	//	// logger::info("PreSetStateDirty requests depth write @ draw {}.", drawIndex);
-	//	drawWriteDepth = drawIndex;
-	//}
-
 	depthStencil = 0;
 	depthStencilDepthMode = RE::BSGraphics::DepthStencilDepthMode::kTest;
 }
@@ -933,11 +912,6 @@ void OrderIndependentTransparency::SetupGeometry(RE::BSShader*, RE::BSRenderPass
 
 	if (pass->shaderProperty && pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kZBufferWrite)) 
 	{
-		// TODO:
-		// Re-consolidate Z-Buffer Write geometries to a single draw call
-		// Skyrim is breaking Z-Buffer Write alpha geometries into multiple sub mesh and draw calls
-		// We nolonger need this workaround with proper OIT
-		// logger::info("Geometry requests depth write @ {}.", pass->geometry->name);
 		drawWriteDepth = true;
 	}
 
@@ -986,7 +960,6 @@ void OrderIndependentTransparency::BeginAlphaGroup()
 	auto* renderer = globals::game::renderer;
 	ID3D11DeviceContext* context = globals::d3d::context;
 	ID3D11UnorderedAccessView* headerUAV = headerBuffer->uav.get();
-	// context->OMGetRenderTargets(0, NULL, sceneDSV.put());
 
 	// Initialize the first node offset RW UAV with a NULL offset (end of the list)
 	static constexpr UINT clearValuesHead[4] = {
@@ -1223,7 +1196,6 @@ void OrderIndependentTransparency::BeginWater()
 	auto& alpha = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN_ONLY_ALPHA];
 	ID3D11ShaderResourceView* srv[] = { alpha.SRV };
 	context->PSSetShaderResources(66, ARRAYSIZE(srv), srv);
-	// context->PSSetSamplers(66, 1, &globals::deferred->linearSampler);
 }
 
 void OrderIndependentTransparency::EndWater()
@@ -1238,6 +1210,10 @@ void Main_RenderWorld_RenderTransparency::thunk(RE::BSShaderAccumulator* accumul
 	using namespace std::chrono;
 	using clock = high_resolution_clock;
 	auto& oit = globals::features::orderIndependentTransparency;
+	auto& hdr = globals::features::hdrDisplay;
+
+	hdr.EnableCustomBlending(true);
+
 	bool began = false;
 	auto passBegin = clock::now();
 	if (globals::shaderCache->IsEnabled() && globals::state->inWorld && oit.loaded && oit.settings.Method != OrderIndependentTransparency::Method::OIT_DISABLED)
@@ -1263,4 +1239,5 @@ void Main_RenderWorld_RenderTransparency::thunk(RE::BSShaderAccumulator* accumul
 	} else {
 		oit.compositeTime = 0;
 	}
+	hdr.EnableCustomBlending(false);
 }

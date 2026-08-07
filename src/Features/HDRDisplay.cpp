@@ -934,10 +934,11 @@ namespace
 	{
 		static void WINAPI thunk(ID3D11DeviceContext* This, ID3D11BlendState* pBlendState, const FLOAT BlendFactor[4], UINT SampleMask)
 		{
-			// Skip while OIT is capturing its alpha pass: OIT owns the blend state there and
-			// the HDR alpha-fix override would corrupt its per-pixel fragment accumulation.
-			if (pBlendState && !globals::features::orderIndependentTransparency.inAlphaPass) {
-				auto& hdr = globals::features::hdrDisplay;
+			// Skip while custom blending is enabled (OIT disables the override for the whole
+			// transparency render, where it owns the blend state and the HDR alpha-fix would
+			// corrupt its per-pixel fragment accumulation).
+			auto& hdr = globals::features::hdrDisplay;
+			if (pBlendState && hdr.forceStandardAlphaBlending) {
 				const bool d3d11HdrCapture = hdr.loaded && hdr.settings.enableHDR && hdr.uiTexture;
 				const bool fgCapture = globals::features::upscaling.d3d12SwapChainActive;
 				if (d3d11HdrCapture || fgCapture)

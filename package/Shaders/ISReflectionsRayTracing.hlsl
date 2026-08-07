@@ -114,10 +114,13 @@ float4 GetReflectionColor(
 
 				// Check that the reprojected data is within the frame
 				if (!FrameBuffer::IsOutsideFrame(reprojectedRaySample.xy))
+				{
 					alpha = AlphaTex.SampleLevel(AlphaSampler, ConvertRaySamplePrevious(reprojectedRaySample.xy), 0);
+					alpha.w = saturate(alpha.w * SSRParams.z * SharedData::orderIndependentTransparencySettings.SSRAlphaScale);
+				}
 
 				// rgb channel in alpha texture is pre-multiplied
-				float3 reflectionColor = color * (1 - alpha.w * SSRParams.z) + SSRParams.z * alpha.xyz /* * alpha.w */;
+				float3 reflectionColor = color * (1 - alpha.w) + alpha.xyz * alpha.w ;
 				return float4(reflectionColor, fadeFactor);
 			}
 

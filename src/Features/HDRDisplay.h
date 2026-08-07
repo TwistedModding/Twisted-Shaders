@@ -235,6 +235,13 @@ public:
 
 	std::vector<std::pair<RE::RENDER_TARGETS::RENDER_TARGET, SavedRenderTarget>> savedLDRTargets;
 
+	/** @brief Force alpha blend to [One, InvSrcAlpha, Add]. Defaults on so the HDR
+	 * alpha-fix still applies when OIT never toggles custom blending (upstream #2564
+	 * defaults off, which kills the fix entirely for HDR users without OIT). */
+	bool forceStandardAlphaBlending = true;
+	/** @brief Enables or disables custom blending */
+	void EnableCustomBlending(bool enable) { forceStandardAlphaBlending = !enable; }
+
 private:
 	bool showHDRWarningPopup = false;
 	bool pendingHDREnable = false;

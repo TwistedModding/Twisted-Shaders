@@ -245,9 +245,9 @@ namespace SharedData
 		float DepthThreshold;
 		float WBOITAdditiveAlphaScale;
 		float WBOITMinProjectedDistance;
-		float WBOITMinPreAlphaWeight;
 		float WBOITWeightMin;
 		float WBOITWeightMax;
+		float SSRAlphaScale;
 		float Pad0;
 		float Pad1;
 		float Pad2;
