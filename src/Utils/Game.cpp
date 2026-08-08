@@ -95,8 +95,9 @@ namespace Util
 		auto* imageSpaceManager = globals::game::imageSpaceManager;
 		if (!imageSpaceManager)
 			return false;
-		auto& taaShader = imageSpaceManager->GetRuntimeData().BSImagespaceShaderISTemporalAA;
-		return taaShader && taaShader->taaEnabled;
+		// VR keeps its own ISTemporalAA instance at a different offset.
+		GET_INSTANCE_MEMBER_VRPTR(BSImagespaceShaderISTemporalAA, imageSpaceManager);
+		return BSImagespaceShaderISTemporalAA && BSImagespaceShaderISTemporalAA->taaEnabled;
 	}
 
 	void SetTemporal(bool enabled)
@@ -104,8 +105,9 @@ namespace Util
 		auto* imageSpaceManager = globals::game::imageSpaceManager;
 		if (!imageSpaceManager)
 			return;
-		if (auto& taaShader = imageSpaceManager->GetRuntimeData().BSImagespaceShaderISTemporalAA)
-			taaShader->taaEnabled = enabled;
+		GET_INSTANCE_MEMBER_VRPTR(BSImagespaceShaderISTemporalAA, imageSpaceManager);
+		if (BSImagespaceShaderISTemporalAA)
+			BSImagespaceShaderISTemporalAA->taaEnabled = enabled;
 	}
 
 	void DisableVanillaTAA()

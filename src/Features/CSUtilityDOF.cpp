@@ -244,13 +244,12 @@ namespace
 		       ClampDofBlurRadius(a_lhs.blurRadius) != ClampDofBlurRadius(a_rhs.blurRadius);
 	}
 
-	// CommonLib v6: ImageSpaceManager's GetVRRuntimeData() returns a pointer, so
-	// GET_INSTANCE_MEMBER can't span both layouts; no field accessor exists for this one.
-	RE::ImageSpaceBaseData* GetUnderwaterBaseData(RE::ImageSpaceManager* a_manager)
+	// underwaterBaseData has no CommonLib GetXxx() accessor unlike
+	// data/currentBaseData/overrideBaseData.
+	RE::ImageSpaceBaseData* GetUnderwaterBaseData(RE::ImageSpaceManager* a_imageSpaceManager)
 	{
-		if (REL::Module::IsVR())
-			return a_manager->GetVRRuntimeData()->underwaterBaseData;
-		return a_manager->GetRuntimeData().underwaterBaseData;
+		GET_INSTANCE_MEMBER_VRPTR(underwaterBaseData, a_imageSpaceManager);
+		return underwaterBaseData;
 	}
 
 	std::optional<DofSettings> ReadSceneDepthOfField()

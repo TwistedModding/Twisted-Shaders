@@ -16,6 +16,35 @@
 	/* Keep raw runtime check: this macro can be used before globals::ReInit(). */ \
 	auto& a_value = !REL::Module::IsVR() ? a_source->GetRuntimeData().a_value : a_source->GetVRRuntimeData().a_value;
 
+/**
+ @def GET_INSTANCE_MEMBER_PTR
+ @brief Return refptr to runtimedata in current namespace based on instance member from GetRuntimeData or GetVRRuntimeData.
+
+ @warning The class must have both a GetRuntimeData() and GetVRRuntimeData() function.
+
+ @param a_value The instance member value to access (e.g., renderTargets).
+ @param a_source The instance of the class (e.g., state).
+ @result The a_value will be returned as a refptr. (e.g., &state->renderTargets;)
+ */
+#define GET_INSTANCE_MEMBER_PTR(a_value, a_source)                                 \
+	/* Keep raw runtime check: this macro can be used before globals::ReInit(). */ \
+	&(!REL::Module::IsVR() ? a_source->GetRuntimeData().a_value : a_source->GetVRRuntimeData().a_value)
+
+/**
+ @def GET_INSTANCE_MEMBER_VRPTR
+ @brief Like GET_INSTANCE_MEMBER, for classes whose GetVRRuntimeData() returns
+ a pointer instead of a reference (e.g. ImageSpaceManager).
+
+ @warning The class must have GetRuntimeData() (reference) and GetVRRuntimeData() (pointer).
+
+ @param a_value The instance member value to access (e.g., BSImagespaceShaderApplyReflections).
+ @param a_source The instance of the class (e.g., imageSpaceManager).
+ @result The a_value will be set as a variable in the current namespace.
+ */
+#define GET_INSTANCE_MEMBER_VRPTR(a_value, a_source)                               \
+	/* Keep raw runtime check: this macro can be used before globals::ReInit(). */ \
+	auto& a_value = !REL::Module::IsVR() ? a_source->GetRuntimeData().a_value : a_source->GetVRRuntimeData()->a_value;
+
 namespace Util
 {
 	float4 TryGetWaterData(float offsetX, float offsetY);

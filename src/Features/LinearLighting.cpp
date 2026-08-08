@@ -128,7 +128,7 @@ void LinearLighting::Prepass()
 	if (!imageSpaceManager)
 		return;
 
-	dirLightMult = imageSpaceManager->GetRuntimeData().data.baseData.hdr.sunlightScale;
+	dirLightMult = imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale;
 }
 
 struct LinearLighting::Hooks

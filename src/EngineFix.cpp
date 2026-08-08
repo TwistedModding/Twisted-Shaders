@@ -2,6 +2,7 @@
 
 #include "EngineFixes/EffectShaderNoDecalsFix.h"
 #include "EngineFixes/ShadowCascadeExtension.h"
+#include "EngineFixes/ShadowParabolicNullAccumulatorFix.h"
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
 #include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
 
@@ -11,6 +12,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 	static ShadowCascadeExtension shadowCascadeExtension;
 	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
 	static ShadowmapRasterizerFix shadowmapRasterizerFix;
+	static ShadowParabolicNullAccumulatorFix shadowParabolicNullAccumulatorFix;
 
 	static std::vector<EngineFix*> fixes = {
 		&effectShaderNoDecalsFix,
@@ -18,7 +20,8 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 		// iNumSplits and relocates the split-distance arrays they operate around.
 		&shadowCascadeExtension,
 		&shadowmapCascadeCullingFix,
-		&shadowmapRasterizerFix
+		&shadowmapRasterizerFix,
+		&shadowParabolicNullAccumulatorFix
 	};
 
 	return fixes;

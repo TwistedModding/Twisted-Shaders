@@ -7,6 +7,7 @@
 #include "State.h"
 #include "TerrainBlending.h"
 #include "Util.h"
+#include "Utils/Game.h"
 
 #define I18N_KEY_PREFIX "feature.screen_space_gi."
 
@@ -723,16 +724,18 @@ void ScreenSpaceGI::DrawSSGI()
 {
 	auto context = globals::d3d::context;
 
-	auto imageSpaceManager = globals::game::imageSpaceManager;
-	auto& BSImagespaceShaderISSAOBlurH = imageSpaceManager->GetRuntimeData().BSImagespaceShaderISSAOBlurH;
-
 	// Toggle vanilla SSAO. Write the INI setting as well so the choice survives an
 	// ImageSpaceManager reinit, and re-fetch the shader object each call instead of
 	// caching a static pointer into an instance the manager can recreate.
 	if (auto* setting = RE::GetINISetting("bSAOEnable:Display"))
 		setting->data.b = settings.EnableVanillaSSAO;
-	if (auto* saoBlur = BSImagespaceShaderISSAOBlurH)
-		saoBlur->enableSAO = settings.EnableVanillaSSAO;
+
+	// Also write the live SAO params object so the toggle applies this frame instead
+	// of only at the next ImageSpaceManager reinit.
+	auto imageSpaceManager = RE::ImageSpaceManager::GetSingleton();
+	GET_INSTANCE_MEMBER_VRPTR(BSImagespaceShaderISSAOBlurH, imageSpaceManager);
+	if (auto* sao = BSImagespaceShaderISSAOBlurH)
+		sao->enableSAO = settings.EnableVanillaSSAO;
 
 	if (!(settings.Enabled && ShadersOK())) {
 		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };

@@ -164,6 +164,13 @@ bool Load()
 		return true;
 	}
 
+	if (REL::Module::IsVR()) {  // Pre-ReInit check; globals::game::isVR not populated yet
+		// Floor covers 0.238.0's BSShadowLight::ctor (100810) / BSLight::IsInRange
+		// (101299) and 0.250.0's SetBackHemisphereAccumulator (101600, guarded by
+		// ShadowParabolicNullAccumulatorFix against a vanilla null-this crash).
+		REL::IDDatabase::get().IsVRAddressLibraryAtLeastVersion("0.250.0", true);
+	}
+
 	auto privateProfileRedirectorVersion = Util::GetDllVersion(L"Data/SKSE/Plugins/PrivateProfileRedirector.dll");
 	if (privateProfileRedirectorVersion.has_value() && privateProfileRedirectorVersion.value().compare(REL::Version(0, 6, 2)) == std::strong_ordering::less) {
 		stl::report_and_fail("Old version of PrivateProfileRedirector detected, 0.6.2+ required if using it."sv);
