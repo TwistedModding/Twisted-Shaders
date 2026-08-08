@@ -62,6 +62,12 @@ float2 GetInterpolatedHeightRW(float2 pxCoord, bool isVertical)
 #define NTHREADS 128
 groupshared float2 g_shadowHeight[NTHREADS];
 
+uint GetWrappedCoord(int coord, uint dimension)
+{
+	int wrappedCoord = coord % int(dimension);
+	return uint(wrappedCoord < 0 ? wrappedCoord + int(dimension) : wrappedCoord);
+}
+
 [numthreads(NTHREADS, 1, 1)] void main(const uint gtid : SV_GroupThreadID, const uint gid : SV_GroupID) {
 	uint2 dims;
 	TexHeight.GetDimensions(dims.x, dims.y);
