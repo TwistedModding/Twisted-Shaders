@@ -790,7 +790,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	// the world-camera cluster grid. BSShaderAccumulator::firstPerson is never
 	// written on SE, so detect the camera rebase directly; VR keeps the grid.
 	const bool firstPerson = inWorld && !globals::game::isVR &&
-	                         (Util::GetEyePosition(0) - eyePositionCached[0]).SqrLength() > 1.0f;
+	                         (Util::GetEyePosition() - eyePositionCached[0]).SqrLength() > 1.0f;
 
 	constexpr uint32_t kStrictLightCapacity = 15;
 	const uint32_t availableSceneLights = a_pass->numLights > 0 ? (a_pass->numLights - 1) : 0;
@@ -1123,53 +1123,21 @@ void LightLimitFix::UpdateLights()
 	const bool isInterior = Util::IsInterior();
 	RefreshJsonPlacedLightCacheFrame();
 
-	// Process point lights
+	{
+		ZoneScopedN("LightLimitFix::SceneLightsCPU");
 
-	roomNodes.clear();
+		// Process point lights
 
-	auto addRoom = [&](RE::NiNode* node, LightData& light) {
-		if (!node)
-			return;
+		roomNodes.clear();
 
-		constexpr std::size_t kMaxRoomFlags = 128;
-		uint8_t roomIndex = 0;
-		if (auto it = roomNodes.find(node); it == roomNodes.cend()) {
-			if (roomNodes.size() >= kMaxRoomFlags)
+		auto addRoom = [&](RE::NiNode* node, LightData& light) {
+			if (!node)
 				return;
-			roomIndex = static_cast<uint8_t>(roomNodes.size());
-			roomNodes.insert_or_assign(node, roomIndex);
-		} else {
-			roomIndex = it->second;
-		}
-		light.roomFlags.SetBit(roomIndex, 1);
-	};
 
-	// Hover-pulse helper: if the table has a hovered row matching this light's
-	// pointer, replace the cluster colour with a magenta pulse so the user can
-	// see which light a row corresponds to in 3D. Pulse cycles ~once per second
-	// using ImGui::GetTime() for a stable visual signal.
-	auto applyDebugOverrides = [](LightData& light, const void* lightPtr) {
-		const auto key = reinterpret_cast<uintptr_t>(lightPtr);
-		auto hoverKey = ShadowCasterManager::GetHoveredLight();
-		if (hoverKey != 0 && key == hoverKey) {
-			float t = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 6.2831853f);
-			light.color = { 1.0f, 0.0f, 1.0f };  // magenta
-			light.fade = 4.0f + t * 4.0f;        // pulsed intensity
-		} else if (ShadowCasterManager::IsHighlighted(key)) {
-			// Steady magenta on every light in the selected highlight group
-			// (populated by the table's group-button hover), distinct from
-			// the single pulsing hover light.
-			light.color = { 1.0f, 0.0f, 1.0f };
-		}
-	};
-
-	auto addLight = [&](const RE::NiPointer<RE::BSLight>& e) {
-		if (auto bsLight = e.get()) {
-			if (auto niLight = bsLight->light.get()) {
-				// IsSuppressed includes solo (every key except the soloed one is
-				// implicitly suppressed). This filters every non-shadow cluster
-				// light through the user's debug overrides.
-				if (ShadowCasterManager::IsSuppressed(reinterpret_cast<uintptr_t>(bsLight)))
+			constexpr std::size_t kMaxRoomFlags = 128;
+			uint8_t roomIndex = 0;
+			if (auto it = roomNodes.find(node); it == roomNodes.cend()) {
+				if (roomNodes.size() >= kMaxRoomFlags)
 					return;
 				roomIndex = static_cast<uint8_t>(roomNodes.size());
 				roomNodes.insert_or_assign(node, roomIndex);
@@ -1240,33 +1208,36 @@ void LightLimitFix::UpdateLights()
 					light.lightFlags = std::bit_cast<LightFlags>(runtimeData.ambient.red);
 
 					if (isl.loaded) {
-						isl.ProcessLight(light, bsLight, niLight);
+						isl.ProcessLight(light, shadowLight, niLight);
 					} else {
 						light.radius = runtimeData.radius.x;
+						// light.color *= runtimeData.fade;
 						light.fade = runtimeData.fade;
 					}
 
-					SetPointLightTypeFlags(light, bsLight);
-					light.fade *= bsLight->lodDimmer;
+					SetPointLightTypeFlags(light, shadowLight);
+					light.fade *= shadowLight->lodDimmer;
 
-					auto& enbpp = globals::features::effects11;
-					if (enbpp.enableEffect)
-						enbpp.OverridePointLightColor(light.color);
-
-					const bool isPortalStrict = !IsGlobalLight(bsLight);
-
-					if (isPortalStrict) {
-						for (const auto& roomPtr : bsLight->rooms) {
-							if (roomPtr)
-								addRoom(static_cast<RE::NiNode*>(roomPtr), light);
+					if (!IsGlobalLight(shadowLight)) {
+						// List of BSMultiBoundRooms affected by a light
+						for (const auto& roomPtr : shadowLight->rooms) {
+							addRoom(roomPtr, light);
 						}
-						for (const auto& portalPtr : bsLight->portals) {
-							if (portalPtr && portalPtr->portalSharedNode)
-								addRoom(static_cast<RE::NiNode*>(portalPtr->portalSharedNode.get()), light);
+						// List of BSPortals affected by a light
+						for (const auto& portalPtr : shadowLight->portals) {
+							addRoom(portalPtr->portalSharedNode.get(), light);
 						}
 						light.lightFlags.set(LightFlags::PortalStrict);
 					}
-					ApplyJsonPlacedLightIntensityScale(light, bsLight, niLight, isPortalStrict, isInterior);
+
+					if (castsShadow) {
+						// Use the caller-provided stable slot index from s_lights
+						// rather than shadowmapDescriptors[0].shadowmapIndex, which
+						// can drift relative to our scheduler-assigned slot when
+						// ReturnShadowmaps fires between scheduling and lighting.
+						light.shadowMapIndex = shadowSlot;
+						light.lightFlags.set(LightFlags::Shadow);
+					}
 
 					SetLightPosition(light, niLight->world.translate);
 
@@ -1317,7 +1288,6 @@ void LightLimitFix::UpdateLights()
 				continue;  // shadow light: already added above with correct Shadow flag
 			addLight(e);
 		}
-	};
 
 		// Converted shadow lights stay in activeShadowLights, not activeLights, so
 		// iterate s_normalConvert directly or these lights get no cluster entry.
@@ -1334,69 +1304,25 @@ void LightLimitFix::UpdateLights()
 			ShadowCasterManager::RestoreZeroedLodDimmer(light);
 			addLight(RE::NiPointer<RE::BSLight>(asBs));
 		});
-
-	for (auto& e : shadowSceneNode->GetRuntimeData().activeLights) {
-		if (auto bsLight = e.get(); bsLight && shadowLightPtrs.count(bsLight))
-			continue;  // shadow light: already added above with correct Shadow flag
-		addLight(e);
 	}
 
-	// Converted shadow lights (shadow lights demoted to normal-light overflow handling
-	// via SCM's ConvertExcessToNormal) live in the engine's activeShadowLights list
-	// (offset 0x148) — verified via Ghidra against ShadowSceneNode AE 1.6.1170. They
-	// are NOT migrated to activeLights (0x130) when our Hook_IsShadowLight reports
-	// false, because the engine's AddLight just searches the existing wrappers and
-	// activates the matching one in-place rather than moving entries between lists.
-	//
-	// Iterate SCM's s_normalConvert directly rather than scanning activeShadowLights:
-	// only lights actually in s_normalConvert are intended to render as non-shadow.
-	// activeShadowLights also contains BSShadowLights that are merely active shadow
-	// casters this frame (already handled via shadowLightsAccum above), and could in
-	// principle contain disabled-but-not-yet-removed entries. Iterating the convert
-	// list is both tighter (no false positives) and cheaper.
-	//
-	// Without this, ConvertExcessToNormal lights have no entry in the cluster
-	// lightsData[] and never render — the user-visible "converted lights are
-	// invisible" symptom.
-	ShadowCasterManager::ForEachConvertedLight([&](RE::BSShadowLight* light) {
-		auto* asBs = static_cast<RE::BSLight*>(light);
-		if (shadowLightPtrs.count(asBs))
-			return;  // simultaneously a shadow caster this frame; already added
-		// Honour the user's suppression toggle in the shadow caster table:
-		// converted lights share the same lightKey suppression set as shadow
-		// lights, so suppressing one in the table hides it whether it's
-		// rendering as a shadow caster or demoted to non-shadow.
-		if (ShadowCasterManager::IsSuppressed(reinterpret_cast<uintptr_t>(light)))
-			return;
-		// Engine zeroes lodDimmer when its shadow-distance LOD cull fires
-		// (BSShadowParabolicLight_UpdateCamera test 2, gated on the lodFade
-		// flag -- not a visibility test, see ShadowCasterManager.cpp's
-		// Ghidra-verified comment). Without restoration, addLight()'s
-		// `light.fade *= lodDimmer` would zero the contribution and the
-		// (color*fade > 1e-4) filter would drop the light entirely.
-		//
-		// Restore only when fully zeroed. Any smooth fade value the engine
-		// set (between 0 and 1) is preserved -- those represent the engine's
-		// own gradual distance attenuation, which is correct to honour for
-		// cluster lighting. Overriding unconditionally was producing
-		// distant always-full-bright converted lights that ignored the
-		// engine's intended fade-with-distance.
-		if (light->lodDimmer == 0.0f)
-			light->lodDimmer = 1.0f;
-		addLight(RE::NiPointer<RE::BSLight>(asBs));
-	});
-
-	ProcessQueuedParticleLights(lightsData);
+	{
+		ZoneScopedN("LightLimitFix::ParticleLightsCPU");
+		ProcessQueuedParticleLights(lightsData);
+	}
 
 	lightCount = std::min((uint)lightsData.size(), MAX_LIGHTS);
 	clusteredLightCount.store(lightCount, std::memory_order_relaxed);
 
-	D3D11_MAPPED_SUBRESOURCE mapped;
-	DX::ThrowIfFailed(context->Map(lights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-	size_t bytes = sizeof(LightData) * lightCount;
-	if (bytes > 0)
-		memcpy_s(mapped.pData, bytes, lightsData.data(), bytes);
-	context->Unmap(lights->resource.get(), 0);
+	{
+		ZoneScopedN("LightLimitFix::UploadLightsCPU");
+		D3D11_MAPPED_SUBRESOURCE mapped;
+		DX::ThrowIfFailed(context->Map(lights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+		size_t bytes = sizeof(LightData) * lightCount;
+		if (bytes > 0)
+			memcpy_s(mapped.pData, bytes, lightsData.data(), bytes);
+		context->Unmap(lights->resource.get(), 0);
+	}
 
 	UpdateStructure();
 }
@@ -1500,12 +1426,12 @@ void LightLimitFix::UpdateShadowDemand()
 		shadowDemandDrainCount = 0;
 	}
 
-	// Set inside the CS_GPU_PASS block below, but must outlive it: the ring
+	// Set inside the profiler-pass block below, but must outlive it: the ring
 	// copy after the block needs the TapCount actually dispatched this frame.
 	uint32_t dispatchedTapCount = 1;
 	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
 	{
-		CS_GPU_PASS("LightLimitFix::ShadowDepthPyramid");
+		globals::profiler->BeginPass("LightLimitFix::ShadowDepthPyramid");
 
 		ShadowDepthPyramidCB pyramidCB{};
 		std::copy(clusterSize, clusterSize + 3, pyramidCB.ClusterSize);
@@ -1530,9 +1456,10 @@ void LightLimitFix::UpdateShadowDemand()
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), null_srvs);
 		ID3D11UnorderedAccessView* null_uavs[ARRAYSIZE(uavs)] = { nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), null_uavs, nullptr);
+		globals::profiler->EndPass();
 	}
 	{
-		CS_GPU_PASS("LightLimitFix::ShadowDemand");
+		globals::profiler->BeginPass("LightLimitFix::ShadowDemand");
 
 		UINT zero[4] = { 0, 0, 0, 0 };
 		context->ClearUnorderedAccessViewUint(shadowDemand->uav.get(), zero);
@@ -1578,6 +1505,7 @@ void LightLimitFix::UpdateShadowDemand()
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), null_srvs);
 		ID3D11UnorderedAccessView* null_uavs2[ARRAYSIZE(uavs)] = { nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), null_uavs2, nullptr);
+		globals::profiler->EndPass();
 	}
 
 	// Copy only if the ring slot isn't still awaiting an earlier Map --
@@ -1665,8 +1593,8 @@ void LightLimitFix::UpdateShadowDemand()
 	// Prepass) is the actual demand-skip consumption path and doesn't need this log.
 	if (ShadowDemandInstrumentation && shadowDemandEMAInitialized && shadowDemandFrameCounter - shadowDemandLastLogFrame >= 300) {
 		shadowDemandLastLogFrame = shadowDemandFrameCounter;
-		auto installed = ShadowCasterManager::GetInstalledSlotCount();
-		auto count = std::min<uint32_t>(installed, MAX_SHADOW_DEMAND_SLOTS);
+		auto installedSlots = ShadowCasterManager::GetInstalledSlotCount();
+		auto count = std::min<uint32_t>(installedSlots, MAX_SHADOW_DEMAND_SLOTS);
 		if (count > 0) {
 			float minV = shadowDemandEMA[0], maxV = shadowDemandEMA[0], sum = 0.0f;
 			for (uint32_t i = 0; i < count; i++) {

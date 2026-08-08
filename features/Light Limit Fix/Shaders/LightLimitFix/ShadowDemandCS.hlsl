@@ -90,9 +90,9 @@ void AccumulateEyeSample(int2 texel, float2 texcoord, uint eyeIndex, uint2 tileX
 	clip.z = depth;
 	clip.w = 1.0;
 
-	float4 posVS4 = mul(FrameBuffer::CameraProjInverse[eyeIndex], clip);
+	float4 posVS4 = mul(FrameBuffer::CameraProjInverse, clip);
 	float3 posVS = posVS4.xyz / posVS4.w;
-	float4 posWS4 = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], clip);
+	float4 posWS4 = mul(FrameBuffer::CameraViewProjInverse, clip);
 	float3 posWS = posWS4.xyz / posWS4.w;
 
 	// Same log-space Z slicing ClusterBuildingCS derives its AABBs with;
@@ -117,8 +117,8 @@ void AccumulateEyeSample(int2 texel, float2 texcoord, uint eyeIndex, uint2 tileX
 	clipTileNear.z = tileDepthRaw.x;
 	float4 clipTileFar = clip;
 	clipTileFar.z = tileDepthRaw.y;
-	float4 posVSTileNear4 = mul(FrameBuffer::CameraProjInverse[eyeIndex], clipTileNear);
-	float4 posVSTileFar4 = mul(FrameBuffer::CameraProjInverse[eyeIndex], clipTileFar);
+	float4 posVSTileNear4 = mul(FrameBuffer::CameraProjInverse, clipTileNear);
+	float4 posVSTileFar4 = mul(FrameBuffer::CameraProjInverse, clipTileFar);
 	float tileFarViewZ = max(posVSTileNear4.z / posVSTileNear4.w, posVSTileFar4.z / posVSTileFar4.w);
 
 	// ClusterCullingCS drops every light past MAX_CLUSTER_LIGHTS, so a light
@@ -137,7 +137,7 @@ void AccumulateEyeSample(int2 texel, float2 texcoord, uint eyeIndex, uint2 tileX
 		// the light reaches this tile, not just cluster-AABB overlap; a sphere
 		// whose near point along view-Z is behind the tile's visible surface
 		// is fully occluded here.
-		float lightViewZ = mul(FrameBuffer::CameraView[eyeIndex], float4(light.positionWS[eyeIndex].xyz, 1)).z;
+		float lightViewZ = mul(FrameBuffer::CameraView, float4(light.positionWS[eyeIndex].xyz, 1)).z;
 		if (lightViewZ - light.radius > tileFarViewZ)
 			continue;
 
