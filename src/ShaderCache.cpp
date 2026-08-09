@@ -3051,7 +3051,12 @@ namespace SIE
 
 		RefreshPreviousDiskCacheInfo();
 
-		const auto featureStates = GetCurrentFeatureStates();
+		std::optional<std::string> cachedPluginVersion;
+		if (auto pluginVersion = ini.GetValue("Cache", "PluginVersion"))
+			cachedPluginVersion = pluginVersion;
+
+		std::vector<Util::CacheInvalidation::FeatureState> featureStates;
+		std::map<std::string, Util::CacheInvalidation::CacheIniEntry> cacheEntries;
 		// A prior settings save may have recorded, per feature, the enabled state
 		// it was about to persist (MarkExpectedFeatureFlip). If a feature's actual
 		// loaded state this boot matches what was recorded, its flip was already
@@ -3072,7 +3077,8 @@ namespace SIE
 		}
 		{
 			std::lock_guard lock{ mismatchesMutex };
-			cacheMismatches = ClassifyCacheInfo(ini, featureStates);
+			cacheMismatches = Util::CacheInvalidation::ClassifyMismatches(
+				Plugin::VERSION.string(), cachedPluginVersion, featureStates, cacheEntries);
 		}
 		// Defines of mismatched features, for partial invalidation or the held accept path.
 		heldMismatchDefines = GetDefinesForMismatches(cacheMismatches, featureStates, CacheMismatch::Kind::EnabledFlip);

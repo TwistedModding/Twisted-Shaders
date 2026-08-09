@@ -54,7 +54,7 @@ public:
 		float2 LightDeltaZ;  // per LightUVDir, upper penumbra and lower, should be negative
 		uint StartPxCoord;
 		float2 PxSize;
-		uint pad0[1];
+		float BlendWeight;
 		float2 PosRange;
 		float2 ZRange;
 	} shadowUpdateCBData;

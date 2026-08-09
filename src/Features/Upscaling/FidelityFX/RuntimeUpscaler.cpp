@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "../../../GpuPass.h"
+#include "../../../Profiler.h"
 #include "../../../State.h"
 #include "../../Upscaling.h"
 #include "../DX12SwapChain.h"
@@ -25,6 +25,13 @@ FfxResource ffxGetResource(ID3D11Resource* dx11Resource, wchar_t const* ffxResNa
 
 namespace
 {
+	// Function-scoped profiler pass; stands in for the fork's CS_GPU_PASS RAII macro.
+	struct ScopedProfilerPass
+	{
+		explicit ScopedProfilerPass(const std::string& a_name) { globals::profiler->BeginPass(a_name); }
+		~ScopedProfilerPass() { globals::profiler->EndPass(); }
+	};
+
 	constexpr uint32_t kAmdVendorId = 0x1002u;
 	constexpr uint32_t kNvidiaVendorId = 0x10DEu;
 
@@ -1462,7 +1469,7 @@ bool FidelityFX::DispatchRuntimeUpscalerSingle(uint32_t a_contextIndex, ID3D11Re
 		return false;
 
 	const std::string dispatchPassName = globals::game::isVR ? std::format("Upscaling::RuntimeUpscalerDispatch Eye {}", a_contextIndex) : "Upscaling::RuntimeUpscalerDispatch";
-	CS_GPU_PASS(dispatchPassName);
+	ScopedProfilerPass profilerPass{ dispatchPassName };
 
 	bool dispatchOk = false;
 	bool commandListSubmitted = false;
@@ -1758,7 +1765,7 @@ bool FidelityFX::UpscaleRegion(uint32_t a_contextIndex, ID3D11Resource* a_color,
 	RecordRuntimeUpscalerFramePath(fallbackFramePath);
 
 	const std::string dispatchPassName = globals::game::isVR ? std::format("Upscaling::HostFsr3Dispatch Eye {}", a_contextIndex) : "Upscaling::HostFsr3Dispatch";
-	CS_GPU_PASS(dispatchPassName);
+	ScopedProfilerPass profilerPass{ dispatchPassName };
 
 	FfxFsr3DispatchUpscaleDescription dispatchParameters{};
 	dispatchParameters.commandList = ffxGetCommandListDX11(context);

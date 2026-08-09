@@ -354,8 +354,6 @@ void FidelityFX::Present(bool a_useFrameGeneration, bool a_isHDR)
 
 void FidelityFX::CreateFSRResources()
 {
-	auto state = globals::state;
-
 	// Tear down any live runtime-upscaler contexts/resources so a resolution/mode change
 	// doesn't leave them sized for the previous configuration (see RuntimeUpscaler.cpp).
 	WaitForRuntimeUpscalerIdle();
@@ -477,57 +475,20 @@ void FidelityFX::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_d
 	auto& upscaling = globals::features::upscaling;
 	auto jitter = upscaling.jitter;
 
-	// state->screenSize is polluted to renderRes under PerfMode's hook -- mirror
-	// CreateFSRResources' dlssperfActive check or the upscale target size is wrong.
-	auto& perfMode = upscaling.perfMode;
-	const bool dlssperfActive = perfMode.IsHookActive();
-	const auto displaySize = dlssperfActive ? perfMode.GetDisplayScreenSize() : screenSize;
+	// No PerfMode hook in this tree: screenSize is always displayRes.
+	const auto displaySize = screenSize;
 
 	// Default to in-place output when caller didn't supply a separate destination.
 	if (!a_colorOut)
 		a_colorOut = a_upscalingTexture;
 
-	FfxFsr3DispatchUpscaleDescription dispatchParameters{};
-	dispatchParameters.commandList = ffxGetCommandListDX11(context);
-	dispatchParameters.color = ffxGetResource(a_upscalingTexture, L"FSR3_Input_OutputColor");
-	dispatchParameters.depth = ffxGetResource(depthTexture.texture, L"FSR3_InputDepth");
-	dispatchParameters.motionVectors = ffxGetResource(a_motionVectors, L"FSR3_InputMotionVectors");
-	dispatchParameters.exposure = ffxGetResource(nullptr, L"FSR3_InputExposure");
-	dispatchParameters.upscaleOutput = ffxGetResource(a_upscalingTexture, L"FSR3_OutputColor");
-	dispatchParameters.reactive = ffxGetResource(a_reactiveMask, L"FSR3_InputReactiveMap");
-	dispatchParameters.transparencyAndComposition = ffxGetResource(a_transparencyCompositionMask, L"FSR3_TransparencyAndCompositionMap");
+	auto DispatchFSR = [&](uint32_t contextIndex, ID3D11Resource* r_color, ID3D11Resource* r_depth, ID3D11Resource* r_mvec,
+						   ID3D11Resource* r_reactive, ID3D11Resource* r_trans, ID3D11Resource* r_output,
+						   uint32_t r_width, float mv_scale_x) {
+		if (state->frameAnnotations)
+			state->BeginPerfEvent("FSR Dispatch");
 
-	dispatchParameters.motionVectorScale.x = renderSize.x;
-	dispatchParameters.motionVectorScale.y = renderSize.y;
-	dispatchParameters.renderSize.width = (uint)renderSize.x;
-	dispatchParameters.renderSize.height = (uint)renderSize.y;
-
-	dispatchParameters.jitterOffset.x = -jitter.x;
-	dispatchParameters.jitterOffset.y = -jitter.y;
-
-	dispatchParameters.frameTimeDelta = *globals::game::deltaTime * 1000.f;
-	dispatchParameters.cameraFar = *globals::game::cameraFar;
-	dispatchParameters.cameraNear = *globals::game::cameraNear;
-	dispatchParameters.enableSharpening = true;
-	dispatchParameters.sharpness = a_sharpness;
-	dispatchParameters.cameraFovAngleVertical = Util::GetVerticalFOVRad();
-	dispatchParameters.viewSpaceToMetersFactor = 0.01428222656f;
-	// Menus render no motion vectors; camera-derived MVs restore valid reprojection there.
-	// Reset only when that fill couldn't run — accumulating against zero MVs ghosts.
-	dispatchParameters.reset = state->IsMainOrLoadingMenuOpen() && !upscaling.menuCameraMVsValid;
-	dispatchParameters.preExposure = 1.0f;
-	dispatchParameters.flags = 0;
-
-	__try {
-		if (ffxFsr3ContextDispatchUpscale(&fsrContext[0], &dispatchParameters) != FFX_OK)
-			logger::critical("[FidelityFX] Failed to dispatch upscaling!");
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		if (!fsrDispatchCrashLogged) {
-			logger::critical("[FidelityFX] FSR3 dispatch crashed - this may be caused by RenderDoc capture interfering with FSR operations. Try disabling RenderDoc capture.");
-			fsrDispatchCrashLogged = true;
-		}
-
-		const uint32_t displayWidth = (uint32_t)(globals::game::isVR ? displaySize.x / 2 : displaySize.x);
+		const uint32_t displayWidth = (uint32_t)displaySize.x;
 		const uint32_t displayHeight = (uint32_t)displaySize.y;
 
 		const bool dispatched = UpscaleRegion(contextIndex, r_color, r_depth, r_mvec, r_reactive, r_trans, r_output,
@@ -542,40 +503,13 @@ void FidelityFX::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_d
 		return dispatched;
 	};
 
-	if (globals::game::isVR) {
-		// Prepare per-eye inputs and clear mask
-		upscaling.PreparePerEyeInputs(a_upscalingTexture);
-
-		uint32_t numViews = 2;
-		uint32_t eyeWidth = (uint32_t)(renderSize.x / 2);
-		bool allEvaluated = true;
-		for (uint32_t i = 0; i < numViews; ++i) {
-			if (!DispatchFSR(i,
-					upscaling.vrIntermediateColorIn[i]->resource.get(),
-					upscaling.vrIntermediateLinearDepth[i]->resource.get(),
-					upscaling.vrIntermediateMotionVectors[i]->resource.get(),
-					upscaling.vrIntermediateReactiveMask[i]->resource.get(),
-					upscaling.vrIntermediateTransparencyMask[i]->resource.get(),
-					upscaling.vrIntermediateColorOut[i]->resource.get(),
-					eyeWidth,
-					renderSize.x / 2.0f))
-				allEvaluated = false;
-		}
-
-		// Merge outputs into the supplied displayRes destination (kMAIN by default;
-		// perfMode.testTexture when PerfMode has shrunk the engine RTs). Skip on a failed
-		// eye -- FinalizePerEyeOutputs would otherwise merge an unwritten/stale eye texture.
-		if (allEvaluated)
-			upscaling.FinalizePerEyeOutputs(a_colorOut);
-	} else {
-		DispatchFSR(0,
-			a_upscalingTexture,
-			a_depth,
-			a_motionVectors,
-			a_reactiveMask,
-			a_transparencyCompositionMask,
-			a_colorOut,
-			(uint)renderSize.x,
-			renderSize.x);
-	}
+	DispatchFSR(0,
+		a_upscalingTexture,
+		a_depth,
+		a_motionVectors,
+		a_reactiveMask,
+		a_transparencyCompositionMask,
+		a_colorOut,
+		(uint)renderSize.x,
+		renderSize.x);
 }

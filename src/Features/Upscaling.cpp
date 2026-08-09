@@ -530,7 +530,8 @@ void Upscaling::LoadSettings(json& o_json)
 	// below — otherwise the JSON re-assign overwrites the clamp and an
 	// incompatible preset slips through.
 	if (o_json.contains("foveatedRender")) {
-		foveatedRender.LoadSettings(o_json["foveatedRender"]);
+		// No foveated-render feature in this tree; drop the fork-only block so the
+		// outer deserialize below doesn't reject it as an unknown key.
 		o_json.erase("foveatedRender");
 	}
 	// NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT fills an absent key with
@@ -1622,30 +1623,19 @@ void Upscaling::Upscale()
 		context->CSSetConstantBuffers(0, 1, &upscalingBuffer);
 
 		// u2 (MotionVectorOutput): DLSS only — 5x5 dilated MVec for ghosting reduction.
+		// u3: typed depth for the runtime FSR provider (null when the host SDK path runs).
+		ID3D11UnorderedAccessView* depthOutput = nullptr;
+		if (upscaleMethod == UpscaleMethod::kFSR && runtimeFsrDepthTexture)
+			depthOutput = runtimeFsrDepthTexture->uav.get();
 		ID3D11UnorderedAccessView* uavs[4] = {
 			reactiveMaskTexture->uav.get(),
 			transparencyCompositionMaskTexture->uav.get(),
 			(upscaleMethod == UpscaleMethod::kDLSS) ? motionVectorCopyTexture->uav.get() : nullptr,
-			nullptr
+			depthOutput
 		};
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 
-			// u2 is DLSS-only; u3 provides typed depth for VR FSR and flat runtime FSR.
-			ID3D11UnorderedAccessView* depthOutput = nullptr;
-			if (upscaleMethod == UpscaleMethod::kFSR) {
-				depthOutput = globals::game::isVR ? vrIntermediateLinearDepth[i]->uav.get() :
-				                                    (runtimeFsrDepthTexture ? runtimeFsrDepthTexture->uav.get() : nullptr);
-			}
-			ID3D11UnorderedAccessView* uavs[4] = {
-				globals::game::isVR ? vrIntermediateReactiveMask[i]->uav.get() : reactiveMaskTexture->uav.get(),
-				globals::game::isVR ? vrIntermediateTransparencyMask[i]->uav.get() : transparencyCompositionMaskTexture->uav.get(),
-				(upscaleMethod == UpscaleMethod::kDLSS) ? (globals::game::isVR ? vrIntermediateMotionVectors[i]->uav.get() : motionVectorCopyTexture->uav.get()) : nullptr,
-				depthOutput
-			};
-			context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
-
-			context->Dispatch((eyeRenderWidth + 7) / 8, (eyeRenderHeight + 7) / 8, 1);
-		}
+		context->Dispatch((renderWidth + 7) / 8, (renderHeight + 7) / 8, 1);
 
 		ID3D11ShaderResourceView* nullViews[4] = { nullptr, nullptr, nullptr, nullptr };
 		context->CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
@@ -1671,16 +1661,11 @@ void Upscaling::Upscale()
 		if (upscaleMethod == UpscaleMethod::kDLSS) {
 			streamline.Upscale(main.texture, reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVectorCopyTexture->resource.get());
 		} else if (upscaleMethod == UpscaleMethod::kFSR) {
-			// PerfMode bridge: when the engine RTs are shrunk to renderRes, FSR's displayRes
-			// output must land in perfMode.testTexture (the private displayRes target used for
-			// OpenVR submit), not back in the now-small kMAIN. Mirrors Streamline's colorOut
-			// routing for DLSS.
+			// No PerfMode hook in this tree, so kMAIN is always displayRes and the
+			// upscale writes back in place (no colorOut redirect needed).
 			auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
 			ID3D11Resource* fsrDepth = runtimeFsrDepthTexture ? runtimeFsrDepthTexture->resource.get() : depth.texture;
-			ID3D11Resource* fsrColorOut = (perfMode.IsHookActive() && perfMode.GetTestTexture()) ?
-			                                  static_cast<ID3D11Resource*>(perfMode.GetTestTexture()) :
-			                                  nullptr;
-			fidelityFX.Upscale(main.texture, fsrDepth, reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVector.texture, settings.sharpnessFSR, fsrColorOut);
+			fidelityFX.Upscale(main.texture, fsrDepth, reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVector.texture, settings.sharpnessFSR, nullptr);
 		}
 
 		state->EndPerfEvent();

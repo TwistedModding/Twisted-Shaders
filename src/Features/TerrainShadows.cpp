@@ -554,6 +554,8 @@ bool TerrainShadows::UpdateShadow(bool a_refreshImmediately)
 	static uint edgePxCoord;
 	static int signDir;
 	static uint maxUpdates;
+	if (a_refreshImmediately)
+		shadowUpdateIdx = 0;
 	if (shadowUpdateIdx == 0) {
 		auto direction = sunLight->GetWorldDirection();
 		float3 dirLightDir = { direction.x, direction.y, direction.z };
@@ -593,15 +595,11 @@ bool TerrainShadows::UpdateShadow(bool a_refreshImmediately)
 		shadowUpdateCBData.LightDeltaZ = -(lenUV / invScale.z * stepMult) * float2{ std::tan(upperAngle), std::tan(lowerAngle) };
 	}
 
-	shadowUpdateCBData.StartPxCoord = edgePxCoord + signDir * shadowUpdateIdx * updateLength;
 	shadowUpdateCBData.PxSize = { 1.f / texHeightMap->desc.Width, 1.f / texHeightMap->desc.Height };
 
 	shadowUpdateCBData.PosRange = { cachedHeightmap->pos0.z, cachedHeightmap->pos1.z };
 	shadowUpdateCBData.ZRange = cachedHeightmap->zRange;
-
-	shadowUpdateCB->Update(shadowUpdateCBData);
-
-	shadowUpdateIdx = (shadowUpdateIdx + 1) % maxUpdates;
+	shadowUpdateCBData.BlendWeight = a_refreshImmediately ? 1.0f : 0.5f;
 
 	/* ---- BACKUP ---- */
 	struct ShaderState
@@ -623,7 +621,16 @@ bool TerrainShadows::UpdateShadow(bool a_refreshImmediately)
 	context->CSSetConstantBuffers(0, 1, &newer.buffer);
 	context->CSSetShader(shadowUpdateProgram.get(), nullptr, 0);
 	globals::profiler->BeginPass("TerrainShadows::ShadowUpdate");
-	context->Dispatch(abs(shadowUpdateCBData.LightPxDir.x) >= abs(shadowUpdateCBData.LightPxDir.y) ? height : width, 1, 1);
+	{
+		// An immediate refresh replaces the whole map this frame instead of one cadence slice.
+		const uint updateCount = a_refreshImmediately ? maxUpdates : 1u;
+		for (uint update = 0; update < updateCount; ++update) {
+			shadowUpdateCBData.StartPxCoord = edgePxCoord + signDir * shadowUpdateIdx * updateLength;
+			shadowUpdateCB->Update(shadowUpdateCBData);
+			context->Dispatch(abs(shadowUpdateCBData.LightPxDir.x) >= abs(shadowUpdateCBData.LightPxDir.y) ? height : width, 1, 1);
+			shadowUpdateIdx = (shadowUpdateIdx + 1) % maxUpdates;
+		}
+	}
 	globals::profiler->EndPass();
 
 	/* ---- RESTORE ---- */

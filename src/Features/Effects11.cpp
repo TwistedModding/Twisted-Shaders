@@ -20,6 +20,13 @@
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 
+/** @brief Full-screen menus whose own art must not be graded by the effect chain. */
+static bool IsBlockedMenuOpen()
+{
+	auto state = globals::state;
+	return state && (state->IsMainOrLoadingMenuOpen() || state->isMapMenuOpen || state->isStatsMenuOpen);
+}
+
 Effects11::PerFrame Effects11::GetCommonBufferData()
 {
 	if (!loaded)
@@ -499,14 +506,12 @@ void Effects11::CheckCommonData()
 		ENBHelper::Update();
 
 		auto& settingManager = SettingManager::GetSingleton();
-		auto state = globals::state;
 		// The perk menu (StatsMenu) renders its own nebula scene; presets grade
 		// it with the world context it was opened from, so bypass all effect
 		// processing and let it render with original post-processing, like the map.
-		const bool inBlockedMenu = state->isMapMenuOpen || state->isStatsMenuOpen || state->IsMainOrLoadingMenuOpen();
 		auto& effectManager = EffectManager::GetSingleton();
 
-		enableEffect = !inBlockedMenu && globals::shaderCache->IsEnabled() && settingManager.GetValue<bool>("UseEffect", "GLOBAL") && effectManager.IsPresetLoaded();
+		enableEffect = !IsBlockedMenuOpen() && globals::shaderCache->IsEnabled() && settingManager.GetValue<bool>("UseEffect", "GLOBAL") && effectManager.IsPresetLoaded();
 
 		auto& weatherManager = WeatherManager::GetSingleton();
 
@@ -680,7 +685,7 @@ void Effects11::DrawVolumetricRays()
 	if (globals::game::sky && globals::game::sky->flags.any(RE::Sky::Flags::kHideSky))
 		return;
 
-	if (globals::state->isMapMenuOpen || globals::state->isStatsMenuOpen)
+	if (IsBlockedMenuOpen())
 		return;
 
 	auto& settingManager = SettingManager::GetSingleton();
