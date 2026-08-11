@@ -49,6 +49,8 @@ struct VS_OUTPUT
 #	if !defined(RENDER_DEPTH)
 	// Only gates pixel shader work, so the depth pass has no use for it.
 	nointerpolation float IsFar: TEXCOORD9;
+	// 0 = full mesh, 1 = middle LOD mesh, 2 = far LOD mesh.
+	nointerpolation float LodTier: TEXCOORD10;
 #	endif
 #	endif
 };
@@ -70,6 +72,8 @@ struct VS_OUTPUT
 	nointerpolation float IsComplex: TEXCOORD8;
 #	if !defined(RENDER_DEPTH)
 	nointerpolation float IsFar: TEXCOORD9;
+	// 0 = full mesh, 1 = middle LOD mesh, 2 = far LOD mesh.
+	nointerpolation float LodTier: TEXCOORD10;
 #	endif
 #	endif
 };
@@ -174,11 +178,14 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	const float4 e1 = InstanceExtras[instanceID * 2 + 1];
 	vsout.IsComplex = e0.w;
 
-	// e1.w packs 2.0 = far and 1.0 = in collision range. Unpack before testing, or a far instance out of collision range reads as colliding.
-	const float isFarFlag = (e1.w >= 2.0) ? 1.0 : 0.0;
-	const float collisionFlag = e1.w - 2.0 * isFarFlag;
+	// e1.w packs 4.0 per LOD tier, 2.0 = far and 1.0 = in collision range. Unpack before testing, or a far instance out of collision range reads as colliding.
+	const float lodTier = floor(e1.w * 0.25);
+	const float packedFlags = e1.w - 4.0 * lodTier;
+	const float isFarFlag = (packedFlags >= 2.0) ? 1.0 : 0.0;
+	const float collisionFlag = packedFlags - 2.0 * isFarFlag;
 #			if !defined(RENDER_DEPTH)
 	vsout.IsFar = isFarFlag;
+	vsout.LodTier = lodTier;
 #			endif
 #		endif
 
@@ -295,10 +302,13 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	vsout.IsComplex = e0.w;
 
 	// e1.w packs the flags, as above.
-	const float isFarFlag = (e1.w >= 2.0) ? 1.0 : 0.0;
-	const float collisionFlag = e1.w - 2.0 * isFarFlag;
+	const float lodTier = floor(e1.w * 0.25);
+	const float packedFlags = e1.w - 4.0 * lodTier;
+	const float isFarFlag = (packedFlags >= 2.0) ? 1.0 : 0.0;
+	const float collisionFlag = packedFlags - 2.0 * isFarFlag;
 #			if !defined(RENDER_DEPTH)
 	vsout.IsFar = isFarFlag;
+	vsout.LodTier = lodTier;
 #			endif
 #		endif
 
@@ -667,7 +677,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if !defined(TRUE_PBR)
 	if (!complex || SharedData::grassLightingSettings.OverrideComplexGrassSettings)
 		baseColor.xyz *= SharedData::grassLightingSettings.BasicGrassBrightness;
-#			endif  // !TRUE_PBR
+
+#			ifdef GRASS_OPTIMIZATIONS
+	const float lodBrightness = input.LodTier > 1.5 ? SharedData::grassLightingSettings.FarLODBrightness : SharedData::grassLightingSettings.MidLODBrightness;
+	baseColor.xyz *= lerp(1.0, lodBrightness, saturate(input.LodTier));
+#			endif
 
 #			if defined(VANILLA_FRESNEL)
 	const bool enableVanillaFresnel = SharedData::vanillaFresnelSettings.Enable;
@@ -983,6 +997,11 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.PS.w = diffuseAlpha;
 #		else
 	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias);
+
+#			ifdef GRASS_OPTIMIZATIONS
+	const float lodBrightness = input.LodTier > 1.5 ? SharedData::grassLightingSettings.FarLODBrightness : SharedData::grassLightingSettings.MidLODBrightness;
+	baseColor.xyz *= lerp(1.0, lodBrightness, saturate(input.LodTier));
+#			endif
 
 	if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
 		input.Color.xyz = 1;
