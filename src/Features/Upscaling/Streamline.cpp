@@ -211,15 +211,6 @@ void Streamline::CheckFeatures(IDXGIAdapter* a_adapter)
 		featurePCL = false;
 	}
 
-	if (featureDLSS) {
-		isRTXBelow40series = IsRTXAndBelow40Series(a_adapter);
-
-		if (isRTXBelow40series)
-			logger::info("[Streamline] Older RTX GPU detected, DLSS 4.0 will be used instead of DLSS 4.5");
-		else
-			logger::info("[Streamline] Newer RTX GPU detected, DLSS 4.5 will be used instead of DLSS 4.0");
-	}
-
 	logger::info("[Streamline] DLSS {} available", featureDLSS ? "is" : "is not");
 	if (reflexSupportedOnCurrentAdapter) {
 		logger::info("[Streamline] Reflex {} available", featureReflex ? "is" : "is not");
@@ -397,7 +388,58 @@ bool Streamline::IsRTXAndBelow40Series(IDXGIAdapter* a_adapter)
 	return false;
 }
 
-void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width)
+sl::DLSSMode Streamline::DLSSModeForQualityMode(uint32_t a_qualityMode)
+{
+	switch (a_qualityMode) {
+	case 1:
+		return sl::DLSSMode::eMaxQuality;
+	case 2:
+		return sl::DLSSMode::eBalanced;
+	case 3:
+		return sl::DLSSMode::eMaxPerformance;
+	case 4:
+		return sl::DLSSMode::eUltraPerformance;
+	default:
+		return sl::DLSSMode::eDLAA;
+	}
+}
+
+void Streamline::ClampToDLSSRenderRange(uint32_t a_qualityMode, uint32_t a_outputWidth, uint32_t a_outputHeight, uint32_t& a_renderWidth, uint32_t& a_renderHeight)
+{
+	if (!featureDLSS || !slDLSSGetOptimalSettings)
+		return;
+
+	sl::DLSSOptions options{};
+	options.mode = DLSSModeForQualityMode(a_qualityMode);
+	options.outputWidth = a_outputWidth;
+	options.outputHeight = a_outputHeight;
+	sl::DLSSOptimalSettings optimal{};
+	if (slDLSSGetOptimalSettings(options, optimal) != sl::Result::eOk)
+		return;
+	if (!optimal.renderWidthMin || !optimal.renderHeightMin || !optimal.renderWidthMax || !optimal.renderHeightMax)
+		return;
+
+	// Prefer even dims (half-res buffer alignment) but never leave the NGX range.
+	auto clampEven = [](uint32_t v, uint32_t lo, uint32_t hi) {
+		v = std::clamp(v, lo, hi);
+		if ((v & 1u) && v + 1 <= hi)
+			++v;
+		else if ((v & 1u) && v > lo)
+			--v;
+		return v;
+	};
+	const uint32_t clampedW = clampEven(a_renderWidth, optimal.renderWidthMin, optimal.renderWidthMax);
+	const uint32_t clampedH = clampEven(a_renderHeight, optimal.renderHeightMin, optimal.renderHeightMax);
+	if (clampedW != a_renderWidth || clampedH != a_renderHeight)
+		logger::info("[Streamline] Render extent {}x{} clamped to DLSS mode {} range [{}x{}..{}x{}] -> {}x{}",
+			a_renderWidth, a_renderHeight, a_qualityMode,
+			optimal.renderWidthMin, optimal.renderHeightMin, optimal.renderWidthMax, optimal.renderHeightMax,
+			clampedW, clampedH);
+	a_renderWidth = clampedW;
+	a_renderHeight = clampedH;
+}
+
+void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width, uint32_t height)
 {
 	sl::DLSSOptions dlssOptions{};
 
@@ -451,6 +493,7 @@ void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width)
 		break;
 	}
 
+	// Keep eDefault for Auto so NVIDIA can update the mode-specific presets.
 	if (customPreset.has_value()) {
 		dlssOptions.dlaaPreset = customPreset.value();
 		dlssOptions.ultraQualityPreset = customPreset.value();
@@ -458,20 +501,6 @@ void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width)
 		dlssOptions.balancedPreset = customPreset.value();
 		dlssOptions.performancePreset = customPreset.value();
 		dlssOptions.ultraPerformancePreset = customPreset.value();
-	} else if (isRTXBelow40series) {
-		dlssOptions.dlaaPreset = sl::DLSSPreset::ePresetJ;
-		dlssOptions.ultraQualityPreset = sl::DLSSPreset::ePresetJ;
-		dlssOptions.qualityPreset = sl::DLSSPreset::ePresetJ;
-		dlssOptions.balancedPreset = sl::DLSSPreset::ePresetJ;
-		dlssOptions.performancePreset = sl::DLSSPreset::ePresetJ;
-		dlssOptions.ultraPerformancePreset = sl::DLSSPreset::ePresetM;
-	} else {
-		dlssOptions.dlaaPreset = sl::DLSSPreset::ePresetJ;
-		dlssOptions.ultraQualityPreset = sl::DLSSPreset::ePresetJ;
-		dlssOptions.qualityPreset = sl::DLSSPreset::ePresetM;
-		dlssOptions.balancedPreset = sl::DLSSPreset::ePresetM;
-		dlssOptions.performancePreset = sl::DLSSPreset::ePresetM;
-		dlssOptions.ultraPerformancePreset = sl::DLSSPreset::ePresetL;
 	}
 
 	dlssOptions.preExposure = 1.0f;

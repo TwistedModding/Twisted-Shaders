@@ -76,8 +76,6 @@ public:
 	Util::FrameChecker frameChecker;
 	sl::FrameToken* frameToken = nullptr;
 
-	bool isRTXBelow40series = false;
-
 	struct ReflexOptionsCache
 	{
 		bool valid = false;
@@ -137,12 +135,14 @@ public:
 	 */
 	bool IsRTXAndBelow40Series(IDXGIAdapter* a_adapter);
 
-	/**
-	 * @brief Configures DLSS quality mode and resolution options for a viewport.
-	 * @param p_viewport The viewport handle to configure.
-	 * @param width The target output width.
-	 */
-	void SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width);
+	// height = 0 -> use full per-eye DisplayRes height (default for the standard
+	// upscale path). Non-zero is a subrect height (unused in this tree; kept for
+	// signature parity with open-shaders' FoveatedRender route).
+	void SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width, uint32_t height = 0);
+
+	/** @brief Maps an Upscaling quality mode (0-4) to the corresponding sl::DLSSMode. */
+	static sl::DLSSMode DLSSModeForQualityMode(uint32_t a_qualityMode);
+
 
 	/**
 	 * @brief Dispatches DLSS upscaling for the current frame.
