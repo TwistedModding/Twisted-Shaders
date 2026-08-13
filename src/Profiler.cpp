@@ -65,6 +65,7 @@ void Profiler::Release()
 	results.clear();
 	knownTimers.clear();
 	knownTimerIndex.clear();
+	collectedFrames = 0;
 	totalTimeMs = 0.0f;
 	cpuTotalTimeMs = 0.0f;
 	initialized = false;
@@ -149,6 +150,10 @@ void Profiler::CollectResults()
 	if (!frame.inFlight)
 		return;
 
+	// Stamp resolved samples with the frame they land on; collectedFrames itself
+	// only advances once TryResolve confirms the batch was ready below.
+	const uint64_t sampleFrame = collectedFrames + 1;
+
 	struct ActiveTimerData
 	{
 		float gpuMs = 0.0f;
@@ -177,11 +182,15 @@ void Profiler::CollectResults()
 			auto& known = knownTimers[it->second];
 			known.gpu.PushSample(ms);
 			known.cpu.PushSample(timer.cpuMs);
+			known.lastSampleFrame = sampleFrame;
 		});
 	if (status == Util::TimestampQueryBatch::Status::NotReady)
 		return;
 
 	frame.inFlight = false;
+	collectedFrames++;
+
+	RetireStaleTimers();
 
 	totalTimeMs = activeTotalMs;
 	cpuTotalTimeMs = activeCpuTotalMs;
@@ -211,4 +220,20 @@ void Profiler::CollectResults()
 		result.historyCount = known.gpu.count;
 		results.push_back(std::move(result));
 	}
+}
+void Profiler::RetireStaleTimers()
+{
+	const size_t before = knownTimers.size();
+	std::erase_if(knownTimers, [this](const KnownTimer& known) {
+		return collectedFrames - known.lastSampleFrame >= kTimerRetireFrames;
+	});
+	if (knownTimers.size() != before)
+		RebuildTimerIndex();
+}
+
+void Profiler::RebuildTimerIndex()
+{
+	knownTimerIndex.clear();
+	for (size_t i = 0; i < knownTimers.size(); i++)
+		knownTimerIndex[knownTimers[i].name] = i;
 }
