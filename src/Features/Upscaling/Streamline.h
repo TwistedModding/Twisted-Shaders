@@ -143,6 +143,13 @@ public:
 	/** @brief Maps an Upscaling quality mode (0-4) to the corresponding sl::DLSSMode. */
 	static sl::DLSSMode DLSSModeForQualityMode(uint32_t a_qualityMode);
 
+	/**
+	 * @brief Clamps a render extent into the DLSS-supported render range for the
+	 * given quality mode and output size. No-op when DLSS or the optimal-settings
+	 * query is unavailable.
+	 */
+	void ClampToDLSSRenderRange(uint32_t a_qualityMode, uint32_t a_outputWidth, uint32_t a_outputHeight, uint32_t& a_renderWidth, uint32_t& a_renderHeight);
+
 
 	/**
 	 * @brief Dispatches DLSS upscaling for the current frame.

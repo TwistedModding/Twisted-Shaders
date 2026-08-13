@@ -1,5 +1,6 @@
 #include "GrassLighting.h"
 
+#include "GrassOptimizations.h"
 #include "I18n/I18n.h"
 
 #define I18N_KEY_PREFIX "feature.grass_lighting."

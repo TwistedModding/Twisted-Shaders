@@ -439,7 +439,7 @@ void Streamline::ClampToDLSSRenderRange(uint32_t a_qualityMode, uint32_t a_outpu
 	a_renderHeight = clampedH;
 }
 
-void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width, uint32_t height)
+void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width, [[maybe_unused]] uint32_t height)
 {
 	sl::DLSSOptions dlssOptions{};
 

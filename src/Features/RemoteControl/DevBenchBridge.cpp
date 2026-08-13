@@ -433,6 +433,11 @@ namespace
 	 *         For `kind="shadercache"`, includes compilation status and task/failure counts.
 	 */
 
+	// Forward declarations: BuildInspectResult dispatches to builders defined below.
+	json BuildInspectShadercacheResult(const json&);
+	json BuildInspectFeatureIssuesResult(const json&);
+	json BuildInspectShadowsResult(const json&);
+
 	json BuildInspectResult(const json& a_args)
 	{
 		const std::string kind = a_args.value("kind", std::string{});
@@ -480,7 +485,14 @@ namespace
 				};
 			});
 		}
-		return out;
+		// Remaining kinds are handled by the extracted builders defined below.
+		if (kind == "shadercache")
+			return BuildInspectShadercacheResult(a_args);
+		if (kind == "issues")
+			return BuildInspectFeatureIssuesResult(a_args);
+		if (kind == "shadows")
+			return BuildInspectShadowsResult(a_args);
+		return json{ { "error", "unknown inspect kind" }, { "kind", kind } };
 	}
 
 	json RecentFailuresToJson(const std::vector<SIE::ShaderCache::CompileFailure>& a_failures)
@@ -626,126 +638,74 @@ namespace
 				{ "cameraHold", s.cameraHold },
 			});
 		}
-		if (kind == "shadows") {
-			// Light Limit Fix shadow-scheduler / atlas / demand diagnostics (OS #393 form).
-			// RequestSchedSnapshot is thread-safe and primes the scheduler; a first idle
-			// call may return valid=false -- poll again after a frame.
-			const auto snap = ShadowCasterManager::RequestSchedSnapshot();
-			json lights = json::array();
-			for (const auto& [ptr, reason] : snap.demoted)
-				lights.push_back(json{
-					{ "ptr", std::format("{:#018x}", ptr) },
-					{ "reason", ShadowCasterManager::SchedReasonName(reason) },
-				});
-			json slots = json::array();
-			// Bucketed from tile.size, not renderedScale, which reflects the requested
-			// scale -- a starved light can request full and get only the smallest tile.
-			int classes[5] = {};
-			int classNone = 0;  // tileSize == 0: no atlas tile, distinct from the smallest class
-			const float baseTexels = snap.baseTileTexels > 0.0f ? snap.baseTileTexels : 2048.0f;
-			for (const auto& s : snap.slots) {
-				if (s.tileSize == 0) {
-					classNone++;
-				} else {
-					int cls = 0;
-					const float tileScale = static_cast<float>(s.tileSize) / baseTexels;
-					for (float step = 1.0f; tileScale < step && cls < 4; step *= 0.5f)
-						cls++;
-					classes[cls]++;
-				}
-				slots.push_back(json{
-					{ "slot", s.index },
-					{ "ptr", std::format("{:#018x}", s.light) },
-					{ "importance", s.importance },
-					{ "score", s.score },
-					{ "desiredScale", s.desiredScale },
-					{ "budgetScale", s.budgetScale },
-					{ "pendingScale", s.pendingScale },
-					{ "renderedScale", s.renderedScale },
-					{ "tile", json{ { "x", s.tileX }, { "y", s.tileY }, { "size", s.tileSize }, { "contentValid", s.tileContentValid } } },
-					{ "geomListSize", s.geomListSize },
-					{ "staticValid", s.staticValid },
-					{ "staticEmpty", s.staticEmpty },
-					{ "upload", json{ { "recorded", s.uploadRecorded }, { "paramY", s.uploadParamY }, { "range", s.uploadRange } } },
-					{ "suppressed", s.suppressed },
-					{ "promoted", s.promoted },
-					{ "redrawnThisFrame", s.redrawnThisFrame },
-					{ "schedDirty", s.schedDirty },
-					{ "dirtyStallFrames", s.dirtyStallFrames },
-					{ "redrawScore", s.redrawScore },
-					{ "lastDrawnFrame", s.lastDrawnFrame },
-					{ "cameraHold", s.cameraHold },
-				});
-			}
-			return json{
-				{ "valid", snap.valid },
-				{ "frame", snap.frame },
-				{ "total", snap.total },
-				{ "chosen", snap.chosen },
-				{ "excess", snap.excess },
-				{ "invalidCamera", snap.invalidCamera },
-				{ "invalidPortal", snap.invalidPortal },
-				{ "invalidFrustum", snap.invalidFrustum },
-				{ "invalidLod", snap.invalidLod },
-				{ "invalidOther", snap.invalidOther },
-				{ "slotsInUse", snap.slotsInUse },
-				{ "lights", lights },
-				{ "slots", slots },
-				{ "classes", json{ { "full", classes[0] }, { "half", classes[1] }, { "quarter", classes[2] }, { "eighth", classes[3] }, { "sixteenth", classes[4] }, { "none", classNone } } },
-				{ "atlas", json{
-							   { "dim", snap.atlasDim },
-							   { "baseTileTexels", snap.baseTileTexels },
-							   { "capacityCells", snap.atlasCapacityCells },
-							   { "occupancy", snap.atlasOccupancy },
-							   { "vramBytes", snap.atlasVramBytes },
-							   { "tileReallocs", snap.atlasTileReallocs },
-							   { "ownerInvalidations", snap.atlasOwnerInvalidations },
-							   { "allocDenied", snap.atlasAllocDenied },
-							   { "cpuAccumUsAvg", snap.cpuAccumUsAvg },
-							   { "cpuSubmitUsAvg", snap.cpuSubmitUsAvg },
-							   { "cpuEnableUsAvg", snap.cpuEnableUsAvg },
-						   } },
-				{ "budget", json{
-								{ "avgLightCostUs", snap.avgLightCostUs },
-								{ "avgRedrawsPerFrame", snap.avgRedrawsPerFrame },
-								{ "estPassMsPerFrame", snap.avgLightCostUs / 1000.0 * snap.avgRedrawsPerFrame },
-								{ "staticBakesTotal", snap.staticBakesTotal },
-								{ "cellResetsTotal", snap.cellResetsTotal },
-								{ "cullPoolDropsTotal", snap.cullPoolDropsTotal },
-								{ "casterCullDropsTotal", snap.casterCullDropsTotal },
-								{ "sleepSkips", snap.sleepSkips },
-								{ "sleepSkipsTotal", snap.sleepSkipsTotal },
-								{ "demandSkips", snap.demandSkips },
-								{ "demandSkipsTotal", snap.demandSkipsTotal },
-								{ "alphaGroupPeak", snap.alphaGroupPeak },
-								{ "alphaGroupDrops", snap.alphaGroupDrops },
-							} },
-				{ "demandAudit", json{
-									 { "frustumCandidates", snap.frustumAuditCandidates },
-									 { "frustumKeptSphereOut", snap.frustumAuditKeptOut },
-									 { "frustumSuspects", snap.frustumAuditSuspects },
-									 { "slotted", snap.demandSlotted },
-									 { "zero", snap.demandZero },
-									 { "subTap", snap.demandSubTap },
-									 { "skipEligible", snap.demandSkipEligible },
-									 { "swapIn", snap.demandSwapIn },
-									 { "swapInAboveEps", snap.demandSwapInAboveEps },
-									 { "redrawsSaved", snap.demandRedrawsSaved },
-									 { "budgetSaturated", snap.demandBudgetSaturated },
-									 { "phase1Enabled", snap.demandPhase1Enabled },
-									 { "skipActive", snap.demandSkipActive },
-									 { "skipEligibleTotal", snap.demandSkipEligibleTotal },
-									 { "swapInTotal", snap.demandSwapInTotal },
-									 { "redrawsSavedTotal", snap.demandRedrawsSavedTotal },
-								 } },
-				{ "redrawStall", json{
-									 { "stallMax", snap.stallMax },
-									 { "stallWorstSlot", snap.stallWorstSlot },
-									 { "demandRatio", snap.demandRatio },
-								 } },
-			};
-		}
-		return json{ { "error", "unknown kind" }, { "kind", kind }, { "supported", json::array({ "state", "shadercache", "profiler", "shadows" }) } };	}
+		return json{
+			{ "valid", snap.valid },
+			{ "frame", snap.frame },
+			{ "total", snap.total },
+			{ "chosen", snap.chosen },
+			{ "excess", snap.excess },
+			{ "invalidCamera", snap.invalidCamera },
+			{ "invalidPortal", snap.invalidPortal },
+			{ "invalidFrustum", snap.invalidFrustum },
+			{ "invalidLod", snap.invalidLod },
+			{ "invalidOther", snap.invalidOther },
+			{ "slotsInUse", snap.slotsInUse },
+			{ "lights", lights },
+			{ "slots", slots },
+			{ "classes", json{ { "full", classes[0] }, { "half", classes[1] }, { "quarter", classes[2] }, { "eighth", classes[3] }, { "sixteenth", classes[4] }, { "none", classNone } } },
+			{ "atlas", json{
+						   { "dim", snap.atlasDim },
+						   { "baseTileTexels", snap.baseTileTexels },
+						   { "capacityCells", snap.atlasCapacityCells },
+						   { "occupancy", snap.atlasOccupancy },
+						   { "vramBytes", snap.atlasVramBytes },
+						   { "tileReallocs", snap.atlasTileReallocs },
+						   { "ownerInvalidations", snap.atlasOwnerInvalidations },
+						   { "allocDenied", snap.atlasAllocDenied },
+						   { "cpuAccumUsAvg", snap.cpuAccumUsAvg },
+						   { "cpuSubmitUsAvg", snap.cpuSubmitUsAvg },
+						   { "cpuEnableUsAvg", snap.cpuEnableUsAvg },
+					   } },
+			{ "budget", json{
+							{ "avgLightCostUs", snap.avgLightCostUs },
+							{ "avgRedrawsPerFrame", snap.avgRedrawsPerFrame },
+							{ "estPassMsPerFrame", snap.avgLightCostUs / 1000.0 * snap.avgRedrawsPerFrame },
+							{ "staticBakesTotal", snap.staticBakesTotal },
+							{ "cellResetsTotal", snap.cellResetsTotal },
+							{ "cullPoolDropsTotal", snap.cullPoolDropsTotal },
+							{ "casterCullDropsTotal", snap.casterCullDropsTotal },
+							{ "sleepSkips", snap.sleepSkips },
+							{ "sleepSkipsTotal", snap.sleepSkipsTotal },
+							{ "demandSkips", snap.demandSkips },
+							{ "demandSkipsTotal", snap.demandSkipsTotal },
+							{ "alphaGroupPeak", snap.alphaGroupPeak },
+							{ "alphaGroupDrops", snap.alphaGroupDrops },
+						} },
+			{ "demandAudit", json{
+								 { "frustumCandidates", snap.frustumAuditCandidates },
+								 { "frustumKeptSphereOut", snap.frustumAuditKeptOut },
+								 { "frustumSuspects", snap.frustumAuditSuspects },
+								 { "slotted", snap.demandSlotted },
+								 { "zero", snap.demandZero },
+								 { "subTap", snap.demandSubTap },
+								 { "skipEligible", snap.demandSkipEligible },
+								 { "swapIn", snap.demandSwapIn },
+								 { "swapInAboveEps", snap.demandSwapInAboveEps },
+								 { "redrawsSaved", snap.demandRedrawsSaved },
+								 { "budgetSaturated", snap.demandBudgetSaturated },
+								 { "phase1Enabled", snap.demandPhase1Enabled },
+								 { "skipActive", snap.demandSkipActive },
+								 { "skipEligibleTotal", snap.demandSkipEligibleTotal },
+								 { "swapInTotal", snap.demandSwapInTotal },
+								 { "redrawsSavedTotal", snap.demandRedrawsSavedTotal },
+							 } },
+			{ "redrawStall", json{
+								 { "stallMax", snap.stallMax },
+								 { "stallWorstSlot", snap.stallWorstSlot },
+								 { "demandRatio", snap.demandRatio },
+							 } },
+		};
+	}
 
 	/**
 	 * @brief Handles DevBench inspection requests for plugin state, profiler metrics, and shader cache status.

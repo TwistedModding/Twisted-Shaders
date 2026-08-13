@@ -35,6 +35,10 @@ public:
 		// Only consumed by the GRASS_OPTIMIZATIONS permutation, for grass drawn with an LOD mesh.
 		float MidLODBrightness = 1.0f;
 		float FarLODBrightness = 1.0f;
+		// Explicit tail padding (C4324 under /WX); keep the SharedData.hlsli mirror in sync.
+		float pad0 = 0.0f;
+		float pad1 = 0.0f;
+		float pad2 = 0.0f;
 	};
 	STATIC_ASSERT_ALIGNAS_16(Settings);
 
