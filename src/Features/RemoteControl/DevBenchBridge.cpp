@@ -14,6 +14,7 @@
 #ifdef DEVBENCH_BRIDGE_ENABLED
 
 #	include "Feature.h"
+#	include "FeatureIssues.h"
 #	include "Features/LightLimitFix/ShadowCasterManager.h"
 #	include "Features/RenderDoc.h"
 #	include "Features/ScreenshotFeature.h"
@@ -479,33 +480,151 @@ namespace
 				};
 			});
 		}
-		if (kind == "shadercache") {
-			// Built from thread-safe ShaderCache accessors. Poll completedTasks against a
-			// pre-deploy snapshot to know a hot-reloaded shader finished; a rising
-			// failedTasks / currentFailedCount surfaces an otherwise-invisible failed compile.
-			auto* cache = globals::shaderCache;
-			if (!cache)
-				return json{ { "error", "shader cache unavailable" } };
+		return out;
+	}
+
+	json RecentFailuresToJson(const std::vector<SIE::ShaderCache::CompileFailure>& a_failures)
+	{
+		json out = json::array();
+		for (const auto& f : a_failures) {
+			out.push_back(json{
+				{ "key", f.key },
+				{ "path", f.path },
+				{ "error", f.error },
+				{ "epoch", f.epoch },
+				{ "frame", f.frame },
+			});
+		}
+		return out;
+	}
+
+	json BuildInspectShadercacheResult(const json&)
+	{
+		// Built from thread-safe ShaderCache accessors. Poll completedTasks against a
+		// pre-deploy snapshot to know a hot-reloaded shader finished; a rising
+		// failedTasks / currentFailedCount surfaces an otherwise-invisible failed compile;
+		// recentFailures identifies WHICH shader (source file + feature defines) and why.
+		auto* cache = globals::shaderCache;
+		if (!cache)
+			return json{ { "error", "shader cache unavailable" } };
+		return json{
+			{ "compiling", cache->IsCompiling() },
+			{ "completedTasks", cache->GetCompletedTasks() },
+			{ "totalTasks", cache->GetTotalTasks() },
+			{ "failedTasks", cache->GetFailedTasks() },
+			{ "currentFailedCount", cache->GetCurrentFailedCount() },
+			{ "recentFailures", RecentFailuresToJson(cache->GetRecentCompileFailures()) },
+			{ "diskHitTasks", cache->GetDiskHitTasks() },
+			{ "digestDecidedTasks", cache->GetDigestDecidedTasks() },
+			{ "digestComputeCount", cache->GetDigestComputeCount() },
+			{ "digestComputeTimeUs", cache->GetDigestComputeTimeUs() },
+			{ "frame_count", EnqueuedFrame() },
+			// Rollback/backup-slot state, mirrored by the restorePrevious/acceptRebuild actions.
+			{ "diskCacheHeld", cache->IsDiskCacheHeld() },
+			{ "featureSetChanged", cache->HasFeatureSetChanges() },
+			{ "featureSetRevertPending", cache->HasFeatureSetRevertPending() },
+			{ "featureSetCacheBackedUp", cache->HasFeatureSetCacheBackup() },
+			{ "previousDiskCacheAvailable", cache->HasPreviousDiskCache() },
+			{ "cacheMismatches", MismatchesToJson(cache->GetCacheMismatches()) },
+			{ "previousCacheMismatches", MismatchesToJson(cache->GetPreviousCacheMismatches()) },
+		};
+	}
+
+	json FeatureIssueToJson(const FeatureIssues::FeatureIssueInfo& a_issue)
+	{
+		return json{
+			{ "shortName", a_issue.shortName },
+			{ "displayName", a_issue.displayName },
+			{ "version", a_issue.version },
+			{ "issueType", magic_enum::enum_name(a_issue.issueType) },
+			{ "rejectionReason", a_issue.rejectionReason },
+			{ "replacementFeature", a_issue.replacementFeature },
+			{ "replacementFeatureDisplayName", a_issue.replacementFeatureDisplayName },
+			{ "replacementFeatureInstalled", a_issue.replacementFeatureInstalled },
+			{ "replacementFeatureModLink", a_issue.replacementFeatureModLink },
+			{ "userMessage", a_issue.userMessage },
+			{ "minimumVersionRequired", a_issue.minimumVersionRequired },
+			{ "modifiedShaderDirectory", a_issue.modifiedShaderDirectory },
+			{ "iniPath", a_issue.iniPath },
+			{ "removedInVersion", a_issue.removedInVersion.string(".") },
+		};
+	}
+
+	// FeatureIssues' backing vector is main-thread-owned (populated at boot and by the
+	// in-menu refresh action) with no lock of its own -- marshal onto the main thread
+	// like every other main-thread-state read in this file, rather than racing it.
+	json BuildInspectFeatureIssuesResult(const json&)
+	{
+		return RunOnMainThread([]() -> json {
+			json issues = json::array();
+			for (const auto& issue : FeatureIssues::GetFeatureIssues())
+				issues.push_back(FeatureIssueToJson(issue));
 			return json{
-				{ "compiling", cache->IsCompiling() },
-				{ "completedTasks", cache->GetCompletedTasks() },
-				{ "totalTasks", cache->GetTotalTasks() },
-				{ "failedTasks", cache->GetFailedTasks() },
-				{ "currentFailedCount", cache->GetCurrentFailedCount() },
-				{ "diskHitTasks", cache->GetDiskHitTasks() },
-				{ "digestDecidedTasks", cache->GetDigestDecidedTasks() },
-				{ "digestComputeCount", cache->GetDigestComputeCount() },
-				{ "digestComputeTimeUs", cache->GetDigestComputeTimeUs() },
-				{ "frame_count", EnqueuedFrame() },
-				// Rollback/backup-slot state, mirrored by the restorePrevious/acceptRebuild actions.
-				{ "diskCacheHeld", cache->IsDiskCacheHeld() },
-				{ "featureSetChanged", cache->HasFeatureSetChanges() },
-				{ "featureSetRevertPending", cache->HasFeatureSetRevertPending() },
-				{ "featureSetCacheBackedUp", cache->HasFeatureSetCacheBackup() },
-				{ "previousDiskCacheAvailable", cache->HasPreviousDiskCache() },
-				{ "cacheMismatches", MismatchesToJson(cache->GetCacheMismatches()) },
-				{ "previousCacheMismatches", MismatchesToJson(cache->GetPreviousCacheMismatches()) },
+				{ "featureIssues", issues },
+				{ "hasIssues", FeatureIssues::HasFeatureIssues() },
+				{ "hasObsoleteShaderModifyingFeatures", FeatureIssues::HasObsoleteShaderModifyingFeatures() },
+				{ "hasPotentialShaderModifyingFeatures", FeatureIssues::HasPotentialShaderModifyingFeatures() },
 			};
+		});
+	}
+
+	void InspectFeatureIssuesHandler(void*, const char* a_argsJson, void* a_sink, DevBenchAPI::WriteFn a_write)
+	{
+		RunHandler(&BuildInspectFeatureIssuesResult, a_argsJson, a_sink, a_write);
+	}
+
+	// Light Limit Fix shadow-scheduler diagnostics. RequestSchedSnapshot is thread-safe
+	// (snapshot copied under a mutex by the render thread) and primes the scheduler to
+	// keep filling it for a short window, so a first idle call may return valid=false --
+	// poll again after a frame. Light pointers are hex strings (JSON-number-safe).
+	json BuildInspectShadowsResult(const json&)
+	{
+		const auto snap = ShadowCasterManager::RequestSchedSnapshot();
+		json lights = json::array();
+		for (const auto& [ptr, reason] : snap.demoted)
+			lights.push_back(json{
+				{ "ptr", std::format("{:#018x}", ptr) },
+				{ "reason", ShadowCasterManager::SchedReasonName(reason) },
+			});
+		json slots = json::array();
+		// Bucketed from tile.size, not renderedScale, which reflects the requested
+		// scale -- a starved light can request full and get only the smallest tile.
+		int classes[5] = {};
+		int classNone = 0;  // tileSize == 0: no atlas tile, distinct from the smallest class
+		const float baseTexels = snap.baseTileTexels > 0.0f ? snap.baseTileTexels : 2048.0f;
+		for (const auto& s : snap.slots) {
+			if (s.tileSize == 0) {
+				classNone++;
+			} else {
+				int cls = 0;
+				const float tileScale = static_cast<float>(s.tileSize) / baseTexels;
+				for (float step = 1.0f; tileScale < step && cls < 4; step *= 0.5f)
+					cls++;
+				classes[cls]++;
+			}
+			slots.push_back(json{
+				{ "slot", s.index },
+				{ "ptr", std::format("{:#018x}", s.light) },
+				{ "importance", s.importance },
+				{ "score", s.score },
+				{ "desiredScale", s.desiredScale },
+				{ "budgetScale", s.budgetScale },
+				{ "pendingScale", s.pendingScale },
+				{ "renderedScale", s.renderedScale },
+				{ "tile", json{ { "x", s.tileX }, { "y", s.tileY }, { "size", s.tileSize }, { "contentValid", s.tileContentValid } } },
+				{ "geomListSize", s.geomListSize },
+				{ "staticValid", s.staticValid },
+				{ "staticEmpty", s.staticEmpty },
+				{ "upload", json{ { "recorded", s.uploadRecorded }, { "paramY", s.uploadParamY }, { "range", s.uploadRange } } },
+				{ "suppressed", s.suppressed },
+				{ "promoted", s.promoted },
+				{ "redrawnThisFrame", s.redrawnThisFrame },
+				{ "schedDirty", s.schedDirty },
+				{ "dirtyStallFrames", s.dirtyStallFrames },
+				{ "redrawScore", s.redrawScore },
+				{ "lastDrawnFrame", s.lastDrawnFrame },
+				{ "cameraHold", s.cameraHold },
+			});
 		}
 		if (kind == "shadows") {
 			// Light Limit Fix shadow-scheduler / atlas / demand diagnostics (OS #393 form).
