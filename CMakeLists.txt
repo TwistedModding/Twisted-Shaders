@@ -533,9 +533,9 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     # emitted as spaces, the script then saw no valid feature paths, and every
     # feature-sourced file in the AIO was deleted as stale on each DLL relink.
     set(_aio_feature_paths_file "${CMAKE_CURRENT_BINARY_DIR}/aio_feature_paths.txt")
-    # FFX runtime staging dir rides along so CleanupStaleEntries never treats the
-    # downloaded AMD runtime DLLs in the AIO as stale feature leftovers.
-    string(REPLACE ";" "\n" _feature_paths_lines "${FEATURE_PATHS};${FFX_RUNTIME_FEATURE_ROOT}")
+    # Runtime staging dirs ride along so CleanupStaleEntries never treats the
+    # downloaded AMD/NVIDIA runtime DLLs in the AIO as stale feature leftovers.
+    string(REPLACE ";" "\n" _feature_paths_lines "${FEATURE_PATHS};${FFX_RUNTIME_FEATURE_ROOT};${STREAMLINE_RUNTIME_ROOT}/payload")
     file(
         CONFIGURE
         OUTPUT "${_aio_feature_paths_file}"
@@ -716,6 +716,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
 
     append_copy_if_different(_shader_copy_cmds _package_shaders "${CMAKE_SOURCE_DIR}/package/Shaders" "${AIO_DIR}/Shaders")
     append_copy_if_different(_shader_copy_cmds FFX_RUNTIME_FILES "${FFX_RUNTIME_SHADER_ROOT}" "${AIO_DIR}/Shaders")
+    append_copy_if_different(_shader_copy_cmds STREAMLINE_RUNTIME_FILES "${STREAMLINE_RUNTIME_ROOT}/payload/Shaders" "${AIO_DIR}/Shaders")
 
     # feature shader folders
     foreach(_fpath IN LISTS FEATURE_PATHS)
@@ -741,6 +742,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
         DEPENDS
             ${_shader_copy_inputs}
             ${FFX_RUNTIME_FILES}
+            ${STREAMLINE_RUNTIME_FILES}
             ${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake
             ${_aio_feature_shader_paths_file}
         COMMENT "Copying changed shaders into AIO/Shaders"
