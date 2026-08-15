@@ -730,6 +730,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
             list(FILTER _feat_shaders EXCLUDE REGEX "/Tests/")
             list(APPEND _shader_copy_inputs ${_feat_shaders})
             append_copy_if_different(_shader_copy_cmds _feat_shaders "${_fpath}/Shaders" "${AIO_DIR}/Shaders")
+            list(APPEND _all_feature_shader_files ${_feat_shaders})
         endif()
     endforeach()
 
