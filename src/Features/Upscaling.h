@@ -223,6 +223,11 @@ public:
 
 	UpscaleMethod GetUpscaleMethod() const;
 	FrameGenMethod GetFrameGenMethod() const;
+
+	/** @brief Localized display name for an Upscale Preset (0-4). */
+	const char* GetQualityModeName(uint qualityMode) const;
+	/** @brief FSR3 upscale ratio for an Upscale Preset (1.0x at Native AA). */
+	static float GetQualityModeRatio(uint qualityMode);
 	bool UsesDLSSGFrameGen() const;
 
 	/** @brief Real:generated frame ratio for the active FG backend -- the single source

@@ -259,6 +259,35 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 	return ret;
 }
 
+const char* Upscaling::GetQualityModeName(uint qualityMode) const
+{
+	switch (std::min(qualityMode, (uint)QualityMode::kUltraPerformance)) {
+	case (uint)QualityMode::kNativeAA:
+		return GetUpscaleMethod() == UpscaleMethod::kDLSS ? T(TKEY("preset_dlaa"), "DLAA") : T(TKEY("preset_native_aa"), "Native AA");
+	case (uint)QualityMode::kQuality:
+		return T(TKEY("preset_quality"), "Quality");
+	case (uint)QualityMode::kBalanced:
+		return T(TKEY("preset_balanced"), "Balanced");
+	case (uint)QualityMode::kPerformance:
+		return T(TKEY("preset_performance"), "Performance");
+	default:
+		return T(TKEY("preset_ultra_performance"), "Ultra Performance");
+	}
+}
+
+float Upscaling::GetQualityModeRatio(uint qualityMode)
+{
+	// Lower bound is 0, not 1: qualityMode=0 is DLAA / NATIVEAA (1.0x —
+	// render at display resolution). The FfxFsr3QualityMode enum header
+	// doesn't *declare* a 0 value, but the implementation delegates to
+	// FfxFsr3UpscalerQualityMode which has NATIVEAA=0 → 1.0f. Clamping to
+	// 1 would force DLAA into Quality (1.5x) and shrink the rendered
+	// region of kMAIN to 67%.
+	const float ratio = ffxFsr3GetUpscaleRatioFromQualityMode(
+		static_cast<FfxFsr3QualityMode>(std::clamp<uint>(qualityMode, 0u, 4u)));
+	return std::isfinite(ratio) && ratio > 0.0f ? ratio : 3.0f;
+}
+
 void Upscaling::DrawSettings()
 {
 	// Display upscaling options in the UI
@@ -291,60 +320,61 @@ void Upscaling::DrawSettings()
 	for (uint32_t i = 0; i <= availableModes; ++i)
 		modeLabels.push_back(upscaleModes[i].c_str());
 	ImGui::Combo(T(TKEY("method"), "Method"), (int*)currentUpscaleMode, modeLabels.data(), (int)modeLabels.size());
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("method_tooltip"), "Selects the upscaling backend."));
+	}
 
 	*currentUpscaleMode = std::min(availableModes, *currentUpscaleMode);
 
 	// Check the current upscale method
 	auto upscaleMethod = GetUpscaleMethod();
 
-	// Display warning for DLSS resolution limits
-	if (upscaleMethod == UpscaleMethod::kDLSS) {
+	// PerfMode: BSOpenVR size hook + RT::Create run once at world load, so
+	// runtime reads of method/qualityMode route through the boot snapshot.
+	// The always-present explanation is plain text — only the staged-change
+	// diff uses the RestartNeeded color so users learn the cue means "you
+	// changed something that won't apply yet." (No PerfMode hook in this tree, so
+	// only the method pending-diff applies.)
+	if (currentUpscaleMode == &settings.upscaleMethod &&
+		bootSnapshot.HasPendingChange(settings, &Settings::upscaleMethod)) {
+		const uint live = std::clamp<uint>(settings.upscaleMethod, 0u, availableModes);
+		const uint boot = std::clamp<uint>(bootSnapshot.Boot(&Settings::upscaleMethod), 0u, availableModes);
+		Util::Text::RestartNeeded(
+			"Pending restart: currently active method = %s (selected = %s).",
+			upscaleModes[boot].c_str(), upscaleModes[live].c_str());
+	}
+
+	// Display warning for DLSS resolution limits (non-VR only; VR handles this automatically)
+	if (!globals::game::isVR && upscaleMethod == UpscaleMethod::kDLSS) {
 		float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
 		if (screenSize.x > streamline.MAX_RESOLUTION || screenSize.y > streamline.MAX_RESOLUTION) {
-			Util::Text::Warning("Warning: Requested resolution %.0f x %.0f exceeds maximum supported resolution %d x %d for DLSS.",
+			Util::Text::Warning(T(TKEY("dlss_resolution_warning"), "Warning: Requested resolution %.0f x %.0f exceeds maximum supported resolution %d x %d for DLSS."),
 				screenSize.x, screenSize.y, streamline.MAX_RESOLUTION, streamline.MAX_RESOLUTION);
-			Util::Text::Warning("DLSS will not function. Lower your resolution or select a different upscaling method.");
+			Util::Text::Warning(T(TKEY("dlss_will_not_function"), "DLSS will not function. Lower your resolution or select a different upscaling method."));
 		}
 	}
 
 	// Display upscaling settings if applicable
 	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA) {
-		const char* upscalePresetsDLSS[] = {
-			T(TKEY("preset_ultra_performance"), "Ultra Performance"),
-			T(TKEY("preset_performance"), "Performance"),
-			T(TKEY("preset_balanced"), "Balanced"),
-			T(TKEY("preset_quality"), "Quality"),
-			T(TKEY("preset_dlaa"), "DLAA")
-		};
-		const char* upscalePresets[] = {
-			T(TKEY("preset_ultra_performance"), "Ultra Performance"),
-			T(TKEY("preset_performance"), "Performance"),
-			T(TKEY("preset_balanced"), "Balanced"),
-			T(TKEY("preset_quality"), "Quality"),
-			T(TKEY("preset_native_aa"), "Native AA")
-		};
-
-		// Compute a safe preset index (4 - qualityMode) clamped to [0,4] to avoid negative/overflow indexing
-		int presetIndex = 0;
-		if (settings.qualityMode <= 4)
-			presetIndex = 4 - static_cast<int>(settings.qualityMode);
-		presetIndex = std::clamp(presetIndex, 0, 4);
-
-		// Choose preset name set and the corresponding scales once, then show a
-		// single SliderInt to avoid duplicated calls.
-		const char* baseLabel = nullptr;
-
-		if (upscaleMethod == UpscaleMethod::kFSR) {
-			baseLabel = upscalePresets[presetIndex];
-		} else if (upscaleMethod == UpscaleMethod::kDLSS) {
-			baseLabel = upscalePresetsDLSS[presetIndex];
-		}
+		const char* baseLabel = GetQualityModeName(settings.qualityMode);
 
 		if (baseLabel) {
-			// Format the label with preset name and resolution scale
-			std::string labelWithScale = std::format("{} ( {:.2f}x )", baseLabel, (resolutionScale.x + resolutionScale.y) * 0.5f);
+			// Derive scale from live `settings.qualityMode` — `resolution-
+			// Scale` is locked to the PerfMode boot snapshot, so reusing it
+			// here would mismatch the slider position the user sees.
+			const float displayScale = 1.0f / GetQualityModeRatio(settings.qualityMode);
+			std::string labelWithScale = std::format("{} ( {:.2f}x )", baseLabel, displayScale);
 
 			ImGui::SliderInt(T(TKEY("upscale_preset"), "Upscale Preset"), (int*)&settings.qualityMode, 0, 4, labelWithScale.c_str());
+
+			// Pending-diff vs the boot snapshot the runtime upscaler actually uses.
+			if (bootSnapshot.HasPendingChange(settings, &Settings::qualityMode)) {
+				const uint bm = std::clamp<uint>(bootSnapshot.Boot(&Settings::qualityMode), 0u, 4u);
+				const char* bootLabel = GetQualityModeName(bm);
+				Util::Text::RestartNeeded(
+					"Pending restart: currently active = %s ( %.2fx ). Change applies after game restart.",
+					bootLabel, 1.0f / GetQualityModeRatio(bm));
+			}
 		}
 
 		if (upscaleMethod == UpscaleMethod::kFSR) {
@@ -387,6 +417,7 @@ void Upscaling::DrawSettings()
 									  "An explicit preset overrides every upscale mode."));
 			}
 		}
+
 	}
 
 	const bool frameGenerationDx12PathActive = IsFrameGenerationDx12PathActive();
@@ -445,10 +476,13 @@ void Upscaling::DrawSettings()
 
 			ImGui::Text("%s", T(TKEY("frame_generation_proxy_note"), "Requires a D3D11 to D3D12 proxy which can create compatibility issues"));
 
-		bool onlyRequiresRestart = true;
+			if (!isWindowed) {
+				Util::Text::Warning(T(TKEY("fg_warn_windowed"), "Warning: Requires windowed mode"));
+			}
 
-		if (!isWindowed) {
-			Util::Text::Warning("Warning: Requires windowed mode");
+			if (lowRefreshRate && !settings.frameGenerationForceEnable) {
+				Util::Text::Warning(T(TKEY("fg_warn_refresh_rate"), "Warning: Requires a high refresh rate monitor or Force Enable Frame Generation"));
+			}
 
 			if (fidelityFXMissing) {
 				Util::Text::Warning(T(TKEY("fg_warn_fidelityfx_missing"), "Warning: FidelityFX DLLs are not loaded"));
@@ -482,51 +516,6 @@ void Upscaling::DrawSettings()
 
 			ImGui::TreePop();
 		}
-
-		if (lowRefreshRate && !settings.frameGenerationForceEnable) {
-			Util::Text::Warning("Warning: Requires a high refresh rate monitor or Force Enable Frame Generation");
-
-			onlyRequiresRestart = false;
-		}
-
-		if (fidelityFXMissing) {
-			Util::Text::Warning("Warning: FidelityFX DLLs are not loaded");
-
-			onlyRequiresRestart = false;
-		}
-
-		if (onlyRequiresRestart && settings.frameGenerationMode && !frameGenerationDx12PathActive)
-			Util::Text::Warning("Warning: Requires restart");
-
-		if (!settings.frameGenerationMode && frameGenerationDx12PathActive)
-			Util::Text::Warning("Warning: Requires restart");
-
-		bool fgEnabled = settings.frameGenerationMode != 0;
-		if (ImGui::Checkbox(T(TKEY("frame_generation"), "Frame Generation"), &fgEnabled))
-			settings.frameGenerationMode = fgEnabled ? 1 : 0;
-
-		if (!frameGenerationDx12PathActive)
-			ImGui::BeginDisabled();
-
-		bool flEnabled = settings.frameLimitMode != 0;
-		if (ImGui::Checkbox(T(TKEY("frame_limit_vrr"), "Frame Limit (Variable Refresh Rate)"), &flEnabled))
-			settings.frameLimitMode = flEnabled ? 1 : 0;
-
-		if (!frameGenerationDx12PathActive)
-			ImGui::EndDisabled();
-
-		ImGui::TextWrapped("Allows frame generation to function on low refresh rate monitors. Detected: %.2f Hz", refreshRate);
-		bool fgForce = settings.frameGenerationForceEnable != 0;
-		if (ImGui::Checkbox(T(TKEY("force_enable_frame_generation"), "Force Enable Frame Generation"), &fgForce))
-			settings.frameGenerationForceEnable = fgForce ? 1 : 0;
-
-		ImGui::Checkbox(T(TKEY("frame_generation_in_menus"), "Frame Generation in Menus"), &settings.frameGenerationAllowInMenus);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::TextUnformatted(T(TKEY("frame_generation_in_menus_tooltip_1"), "Keeps frame generation active while game menus are open."));
-			ImGui::TextUnformatted(T(TKEY("frame_generation_in_menus_tooltip_2"), "May feel smoother, but increases menu input latency."));
-		}
-
-		ImGui::TreePop();
 	}
 
 	const bool reflexSupported = streamline.reflexSupportedOnCurrentAdapter || streamlineDX12.reflexSupportedOnCurrentAdapter;
@@ -610,15 +599,22 @@ void Upscaling::DrawSettings()
 
 	if (ImGui::TreeNodeEx(T(TKEY("backend_diagnostics"), "Backend Diagnostics"))) {
 		// Streamline log level selection
-		const char* logLevels[] = { "Off", "Default", "Verbose" };
+		const char* logLevels[] = {
+			T(TKEY("streamline_log_level_off"), "Off"),
+			T(TKEY("streamline_log_level_default"), "Default"),
+			T(TKEY("streamline_log_level_verbose"), "Verbose")
+		};
+		// streamlineLogLevel is sanitized in LoadSettings (runs on every load,
+		// not gated on this node being expanded), so the stored value is in range.
 		int logLevelIdx = static_cast<int>(settings.streamlineLogLevel);
 		if (ImGui::Combo(T(TKEY("streamline_logging"), "Streamline Logging"), &logLevelIdx, logLevels, IM_ARRAYSIZE(logLevels))) {
 			settings.streamlineLogLevel = static_cast<uint>(logLevelIdx);
 		}
-		ImGui::TextUnformatted(T(TKEY("streamline_logging_restart_note"), "Changing this requires a restart to take effect."));
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("streamline_logging_tooltip"), "Streamline logging controls the verbosity of NVIDIA Streamline backend logs. Useful for debugging issues with DLSS/DLSS-G."));
-		}
+		Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::streamlineLogLevel,
+			T(TKEY("streamline_logging_tooltip"),
+				"Verbosity of the NVIDIA Streamline backend logs. Useful for debugging issues with DLSS / "
+				"DLSS-G."));
+
 
 		ImGui::Separator();
 		Util::DrawDllVersionTable(T(TKEY("ffx_dll_table_title"), "AMD FidelityFX DLLs (click to open folder)"), FidelityFX::PluginDir, FidelityFX::dllVersions, "ffx_dll_versions");
