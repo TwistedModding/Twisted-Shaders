@@ -295,16 +295,27 @@ void SnowCover::CheckFireSource(RE::BSRenderPass* a_pass, uint32_t a_descriptor)
 	if (a_pass->shaderProperty->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get())
 		return;
 
-	// Mirrors the FIRE classification in Effect.hlsl: an additive, soft draw carrying BOTH
-	// grayscale-remap flags is fire; anything else is a light sprite. Keep the two in sync --
-	// a CPU rule that disagrees with the shader melts snow around effects the shader is not
-	// grading as fire.
+	if (!globals::game::shadowState)
+		return;
+
+	// Deliberately broader than Effect.hlsl's FIRE grade (soft + both grayscale flags):
+	// mesh-based flames and lava are additive but not soft/grayscale, and missing them
+	// leaves snow unmelted on real fires. The texture-token filter below is the real
+	// gate against additive impact effects.
 	using EffectFlags = SIE::ShaderCache::EffectShaderFlags;
 	const bool addBlend = a_descriptor & static_cast<uint32_t>(EffectFlags::AddBlend);
 	const bool soft = a_descriptor & static_cast<uint32_t>(EffectFlags::Soft);
-	const bool grayscaleToColor = a_descriptor & static_cast<uint32_t>(EffectFlags::GrayscaleToColor);
-	const bool grayscaleToAlpha = a_descriptor & static_cast<uint32_t>(EffectFlags::GrayscaleToAlpha);
-	if (!addBlend || !soft || !grayscaleToColor || !grayscaleToAlpha)
+	const bool grayscale = a_descriptor & static_cast<uint32_t>(EffectFlags::GrayscaleToColor);
+	if (!addBlend || (soft && !grayscale))
+		return;
+
+	const RE::NiPoint3 center = a_pass->geometry->worldBound.center;
+	const float boundRadius = a_pass->geometry->worldBound.radius;
+	if (!(boundRadius > 0.0f) || boundRadius > FIRE_MAX_BOUND_RADIUS)
+		return;
+
+	const float maxDistance = std::max(1.0f, settings.FireMaxDistance);
+	if (center.GetSquaredDistance(Util::GetEyePosition()) > maxDistance * maxDistance)
 		return;
 
 	// Impact effects (arrow hits, weapon strikes, blood, sparks) are additive too; only
@@ -316,7 +327,7 @@ void SnowCover::CheckFireSource(RE::BSRenderPass* a_pass, uint32_t a_descriptor)
 		if (!a_path || !*a_path)
 			return false;
 		const std::string_view path{ a_path };
-		static constexpr std::array<std::string_view, 4> tokens{ "fire", "flame", "ember", "candle" };
+		static constexpr std::array<std::string_view, 6> tokens{ "fire", "flame", "ember", "candle", "lava", "magma" };
 		for (const auto token : tokens) {
 			auto found = std::ranges::search(path, token, [](char a, char b) {
 				return std::tolower(static_cast<unsigned char>(a)) == b;
@@ -327,18 +338,6 @@ void SnowCover::CheckFireSource(RE::BSRenderPass* a_pass, uint32_t a_descriptor)
 		return false;
 	};
 	if (!isFireTexture(material->sourceTexturePath.c_str()) && !isFireTexture(material->greyscaleTexturePath.c_str()))
-		return;
-
-	if (!globals::game::shadowState)
-		return;
-
-	const RE::NiPoint3 center = a_pass->geometry->worldBound.center;
-	const float boundRadius = a_pass->geometry->worldBound.radius;
-	if (!(boundRadius > 0.0f) || boundRadius > FIRE_MAX_BOUND_RADIUS)
-		return;
-
-	const float maxDistance = std::max(1.0f, settings.FireMaxDistance);
-	if (center.GetSquaredDistance(Util::GetEyePosition()) > maxDistance * maxDistance)
 		return;
 
 	const float meltRadius = std::min(boundRadius * settings.FireRadiusScale, FIRE_MAX_MELT_RADIUS);
