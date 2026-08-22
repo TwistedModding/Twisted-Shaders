@@ -177,8 +177,8 @@ namespace
 			return T("feature.category.characters", "Characters");
 		if (category == FeatureCategories::kDisplay)
 			return T("feature.category.display", "Display");
-		if (category == FeatureCategories::kGrass)
-			return T("feature.category.grass", "Grass");
+		if (category == FeatureCategories::kFoliage)
+			return T("feature.category.grass", "Foliage");
 		if (category == FeatureCategories::kLandscapeAndTextures)
 			return T("feature.category.landscape_and_textures", "Landscape & Textures");
 		if (category == FeatureCategories::kLighting)
@@ -429,7 +429,7 @@ std::vector<FeatureListRenderer::MenuFuncInfo> FeatureListRenderer::BuildMenuLis
 	}
 
 	// Define category order
-	std::vector<std::string> categoryOrder = { "Display", "Utility", "Characters", "Grass", "Lighting", "Materials", "Transparency", "Post-Processing", "Sky", "Landscape & Textures", "Water", "Other" };
+	std::vector<std::string> categoryOrder = { "Display", "Utility", "Characters", "Foliage", "Lighting", "Materials", "Transparency", "Post-Processing", "Sky", "Landscape & Textures", "Water", "Other" };
 	// Add categorized features to menu with collapsible headers
 	for (const std::string& category : categoryOrder) {
 		if (categorizedFeatures.find(category) != categorizedFeatures.end() && !categorizedFeatures[category].empty()) {
