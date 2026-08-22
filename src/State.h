@@ -354,6 +354,12 @@ public:
 	bool inWorld = false;
 	bool activeReflections = false;
 
+	// Set after all DataLoaded work that can block startup rendering completes.
+	std::atomic_bool startupMenuInitializationComplete{ false };
+	// Set after the first complete Present following startup initialization.
+	bool startupMenuBlurSourceReady = false;
+
+
 	// Cached menu open states, updated once per frame in Reset().
 	// Avoids repeated IsMenuOpen calls (each constructs a BSFixedString).
 	bool isMainMenuOpen = false;

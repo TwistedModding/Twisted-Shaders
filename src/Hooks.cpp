@@ -326,6 +326,9 @@ struct IDXGISwapChain_Present
 {
 	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
 	{
+		const bool armStartupMenuBlurSource =
+			!globals::state->startupMenuBlurSourceReady &&
+			globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire);
 		globals::state->Reset();
 		// Apply a changed iNumSplits at the frame boundary: every cascade accumulator was
 		// drained by this frame's shadowmap renders and the next frame's culling jobs have
@@ -347,6 +350,10 @@ struct IDXGISwapChain_Present
 				return func(swapChain, syncInterval, presentFlags);
 			});
 
+		if (SUCCEEDED(retval) && armStartupMenuBlurSource)
+			globals::state->startupMenuBlurSourceReady = true;
+
+		// Runs after HDR Present so the captured back buffer matches what's on screen.
 		globals::features::screenshotFeature.ProcessCaptureRequest();
 
 		TracyD3D11Collect(globals::state->tracyCtx);
