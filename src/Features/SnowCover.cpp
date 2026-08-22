@@ -17,6 +17,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SnowCover::UserSettings,
 	EnableExpensiveFoliage,
 	AffectHavok,
+	AffectFloraTint,
 	SnowHeightOffset,
 	EnableFireMelt,
 	FireRadiusScale,
@@ -59,6 +60,13 @@ void SnowCover::DrawSettings()
 	ImGui::Checkbox("Snow on Mobile Objects", (bool*)&settings.AffectHavok);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Moving objects (Havok rigidbodies), such as clutter, will receive snow when they are not moving. Snow appears and disappears instantly.");
+	}
+	ImGui::Checkbox("Tint Harvestable Plants", (bool*)&settings.AffectFloraTint);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text(
+			"Lets the seasonal tree tint recolour harvestable flora such as mountain flowers,\n"
+			"lavender and deathbell. Their petals are not green, so the shift towards autumn\n"
+			"hues sends them to the wrong colour. Off by default; snow still settles on them.");
 	}
 	ImGui::SliderFloat("Snow Offset", &settings.SnowHeightOffset, -20000.0f, 20000.0f);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -738,5 +746,27 @@ void SnowCover::BSLightingShader_Setup(RE::BSRenderPass* a_pass)
 		state->permutationData.ExtraShaderDescriptor |= (uint)State::ExtraShaderDescriptors::NoSnow;
 	} else {
 		state->permutationData.ExtraShaderDescriptor &= ~(uint)State::ExtraShaderDescriptors::NoSnow;
+	}
+
+	if (!settings.AffectFloraTint && IsHarvestableFlora(userData))
+		state->permutationData.ExtraShaderDescriptor |= (uint)State::ExtraShaderDescriptors::NoFoliageTint;
+	else
+		state->permutationData.ExtraShaderDescriptor &= ~(uint)State::ExtraShaderDescriptors::NoFoliageTint;
+}
+
+bool SnowCover::IsHarvestableFlora(RE::TESObjectREFR* a_ref)
+{
+	if (!a_ref)
+		return false;
+	auto base = a_ref->GetObjectReference();
+	if (!base)
+		return false;
+	switch (base->GetFormType()) {
+	case RE::FormType::Flora:
+		return true;
+	case RE::FormType::Tree:
+		return static_cast<RE::TESObjectTREE*>(base)->produceItem != nullptr;
+	default:
+		return false;
 	}
 }
