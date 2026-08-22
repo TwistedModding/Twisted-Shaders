@@ -248,6 +248,12 @@ namespace Util
 		includeFailLogCount.store(0, std::memory_order_relaxed);
 	}
 
+	void LogShaderCompileWarnings(ID3DBlob* ErrorBlob, const std::string& Context)
+	{
+		if (ErrorBlob)
+			logger::debug("[{}] Shader logs:\n{}", Context, static_cast<char*>(ErrorBlob->GetBufferPointer()));
+	}
+
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
 	{
 		auto device = globals::d3d::device;
@@ -287,8 +293,6 @@ namespace Util
 			macros.push_back({ "COMPUTESHADER", "" });
 		else if (!_stricmp(ProgramType, "cs_4_0"))
 			macros.push_back({ "COMPUTESHADER", "" });
-		else if (!_stricmp(ProgramType, "cs_5_1"))
-			macros.push_back({ "COMPUTESHADER", "" });
 		else
 			return nullptr;
 
@@ -309,8 +313,8 @@ namespace Util
 		if (globals::shaderCache->IsDiskCache())
 			flags |= D3DCOMPILE_SKIP_VALIDATION;
 
-		ID3DBlob* shaderBlob = nullptr;
-		ID3DBlob* shaderErrors = nullptr;
+		winrt::com_ptr<ID3DBlob> shaderBlob;
+		winrt::com_ptr<ID3DBlob> shaderErrors;
 
 		if (!std::filesystem::exists(FilePath)) {
 			logger::error("Failed to compile shader; {} does not exist", str);
@@ -325,21 +329,17 @@ namespace Util
 		}
 
 		logger::debug("Compiling {} with {}", str, DefinesToString(macros));
-		HRESULT compileResult = D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, &shaderBlob, &shaderErrors);
+		HRESULT compileResult = D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, shaderBlob.put(), shaderErrors.put());
 		// X1507 (failed to open source file) is a transient MO2/usvfs open failure, not a
 		// source error — the file exists (checked above) and the includes ship with us.
 		// Retry instead of failing the feature's shader for the whole session.
 		for (int attempt = 1; FAILED(compileResult) && attempt < 3 &&
 							  shaderErrors && std::strstr(static_cast<char*>(shaderErrors->GetBufferPointer()), "X1507");
 			++attempt) {
-			shaderErrors->Release();
 			shaderErrors = nullptr;
-			if (shaderBlob) {
-				shaderBlob->Release();
-				shaderBlob = nullptr;
-			}
+			shaderBlob = nullptr;
 			std::this_thread::sleep_for(std::chrono::milliseconds(10 * attempt));
-			compileResult = D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, &shaderBlob, &shaderErrors);
+			compileResult = D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, shaderBlob.put(), shaderErrors.put());
 		}
 		if (FAILED(compileResult)) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? static_cast<char*>(shaderErrors->GetBufferPointer()) : "Unknown error");
@@ -356,35 +356,40 @@ namespace Util
 			std::scoped_lock lock(failedCompileMutex);
 			failedCompiles.erase(failKey);
 		}
-		if (shaderErrors)
-			logger::debug("Shader logs:\n{}", static_cast<char*>(shaderErrors->GetBufferPointer()));
+		LogShaderCompileWarnings(shaderErrors.get(), str);
+
+		HRESULT hr = S_OK;
+		ID3D11DeviceChild* regShader = nullptr;
 		if (!_stricmp(ProgramType, "ps_5_0")) {
-			ID3D11PixelShader* regShader;
-			DX::ThrowIfFailed(device->CreatePixelShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &regShader));
-			return regShader;
+			ID3D11PixelShader* shader = nullptr;
+			hr = device->CreatePixelShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
+			regShader = shader;
 		} else if (!_stricmp(ProgramType, "vs_5_0")) {
-			ID3D11VertexShader* regShader;
-			DX::ThrowIfFailed(device->CreateVertexShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &regShader));
-			return regShader;
+			ID3D11VertexShader* shader = nullptr;
+			hr = device->CreateVertexShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
+			regShader = shader;
 		} else if (!_stricmp(ProgramType, "hs_5_0")) {
-			ID3D11HullShader* regShader;
-			DX::ThrowIfFailed(device->CreateHullShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &regShader));
-			return regShader;
+			ID3D11HullShader* shader = nullptr;
+			hr = device->CreateHullShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
+			regShader = shader;
 		} else if (!_stricmp(ProgramType, "ds_5_0")) {
-			ID3D11DomainShader* regShader;
-			DX::ThrowIfFailed(device->CreateDomainShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &regShader));
-			return regShader;
-		} else if (!_stricmp(ProgramType, "cs_5_0")) {
-			ID3D11ComputeShader* regShader;
-			DX::ThrowIfFailed(device->CreateComputeShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &regShader));
-			return regShader;
-		} else if (!_stricmp(ProgramType, "cs_4_0")) {
-			ID3D11ComputeShader* regShader;
-			DX::ThrowIfFailed(device->CreateComputeShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &regShader));
-			return regShader;
+			ID3D11DomainShader* shader = nullptr;
+			hr = device->CreateDomainShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
+			regShader = shader;
+		} else if (!_stricmp(ProgramType, "cs_5_0") || !_stricmp(ProgramType, "cs_4_0")) {
+			ID3D11ComputeShader* shader = nullptr;
+			hr = device->CreateComputeShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
+			regShader = shader;
+		} else {
+			return nullptr;
 		}
 
-		return nullptr;
+		if (FAILED(hr)) {
+			logger::error("Failed to create shader object for {}:{}", str, Program);
+			return nullptr;
+		}
+		SetResourceName(regShader, "%s:%s", str.c_str(), Program);
+		return regShader;
 	}
 
 	// RAII wrapper for D3D mapped resources
