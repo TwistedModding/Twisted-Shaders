@@ -246,6 +246,7 @@ namespace Util
 		std::scoped_lock lock(includeFileMutex);
 		includeFileCache.clear();
 		includeFailLogCount.store(0, std::memory_order_relaxed);
+	}
 
 	bool GetTexture2DDesc(ID3D11View* View, D3D11_TEXTURE2D_DESC& OutDesc)
 	{

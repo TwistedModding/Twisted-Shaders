@@ -106,12 +106,6 @@ namespace stl
 	}
 
 	template <class T>
-	void detour_thunk(REL::RelocationID a_relId)
-	{
-		detour_thunk<T>(a_relId.address());
-	}
-
-	template <class T>
 	void detour_thunk_ignore_func(REL::RelocationID a_relId)
 	{
 		auto target = reinterpret_cast<PVOID>(a_relId.address());
