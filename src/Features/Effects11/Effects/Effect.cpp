@@ -6,6 +6,7 @@
 #include <DirectXTex.h>
 
 #include "../ENBExtender.h"
+#include "../EffectSourceCompatibility.h"
 #include "../PresetManager.h"
 #include "../TextureManager.h"
 #include "Globals.h"
@@ -289,6 +290,8 @@ bool Effect::LoadFXFile()
 
 	uiDefines.clear();
 	Util::ShaderPatches::Apply(GetName().c_str(), sourceCode);
+	if (GetName() == "enbeffect.fx" && EffectSourceCompatibility::PatchInteriorTimeOfDayMacro(sourceCode))
+		logger::debug("[EFFECTS11] Applied interior time-of-day compatibility patch to '{}'", filePath.string());
 	ENBExtender::ConvertExtenderSyntax(sourceCode, enbseriesPath, uiDefines, iniPathStr, iniSection);
 
 	std::vector<std::string> stringifyMacros;
