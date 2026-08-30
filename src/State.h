@@ -335,11 +335,13 @@ public:
 		GrassSphereNormal = 1 << 3,
 		IsSun = 1 << 4,
 		SuppressExternalEmittance = 1 << 5,
-		IsEye = 1 << 6,
-		NoSnow = 1 << 7,
-		FirstPerson = 1 << 8,
-		NoFoliageTint = 1 << 9,
-		AdditiveLighting = 1 << 10  // upstream #2677 uses 1 << 6; remapped around our fork bits
+		AdditiveLighting = 1 << 6,
+		// --- Fork-only flags below: reserved high end (top bit down), never
+		// upstream's sequential lane, so future upstream flags land collision-free.
+		IsEye = 1u << 31,
+		NoSnow = 1 << 30,
+		FirstPerson = 1 << 29,
+		NoFoliageTint = 1 << 28
 	};
 
 	enum class ExtraFeatureDescriptors : uint32_t
