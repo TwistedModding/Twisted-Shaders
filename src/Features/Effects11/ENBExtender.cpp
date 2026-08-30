@@ -109,108 +109,6 @@ namespace ENBExtender
 		return items;
 	}
 
-	// KIEFX
-
-	static constexpr char kiefxMagic[] = "KIEFX\x00\x01";
-	static constexpr size_t kiefxMagicSize = sizeof(kiefxMagic) - 1;
-	static constexpr size_t kiefxKeySize = 8;
-	static uint8_t kiefxKey[kiefxKeySize] = {};
-	static bool kiefxKeyInitialized = false;
-	static std::string kiefxKeyError;
-
-	static size_t ScoreKIEFXKey(const std::string& content, const uint8_t* candidate)
-	{
-		const size_t sampleSize = std::min<size_t>(content.size() - kiefxMagicSize, 4096);
-		size_t textBytes = 0;
-		for (size_t i = 0; i < sampleSize; ++i) {
-			const auto decoded = static_cast<uint8_t>(content[kiefxMagicSize + i]) ^ candidate[i % kiefxKeySize];
-			if ((decoded >= 0x20 && decoded <= 0x7E) || decoded == '\t' || decoded == '\n' || decoded == '\r')
-				++textBytes;
-		}
-		return textBytes;
-	}
-
-	static bool InitializeKIEFXKey(const std::string& content)
-	{
-		if (kiefxKeyInitialized)
-			return true;
-
-		const std::filesystem::path dllPath = "Data\\KiLoader\\Plugins\\KiENBExtender.dll";
-		std::ifstream file(dllPath, std::ios::binary | std::ios::ate);
-		if (!file.is_open()) {
-			kiefxKeyError = "KiENBExtender.dll not found at " + dllPath.string();
-			logger::warn("[ENBExtender] {}", kiefxKeyError);
-			return false;
-		}
-
-		auto size = file.tellg();
-		if (size <= 0) {
-			kiefxKeyError = "Empty or unreadable: " + dllPath.string();
-			logger::warn("[ENBExtender] {}", kiefxKeyError);
-			return false;
-		}
-		file.seekg(0, std::ios::beg);
-		std::vector<uint8_t> data(static_cast<size_t>(size));
-		if (!file.read(reinterpret_cast<char*>(data.data()), size)) {
-			kiefxKeyError = "Failed to read " + dllPath.string();
-			logger::warn("[ENBExtender] {}", kiefxKeyError);
-			return false;
-		}
-
-		const uint8_t* bestCandidate = nullptr;
-		size_t bestScore = 0;
-		auto considerCandidate = [&](size_t offset) {
-			if (offset + kiefxKeySize > data.size())
-				return;
-			const auto score = ScoreKIEFXKey(content, data.data() + offset);
-			if (score > bestScore) {
-				bestCandidate = data.data() + offset;
-				bestScore = score;
-			}
-		};
-
-		for (size_t i = 0; i + kiefxMagicSize <= data.size(); ++i) {
-			if (memcmp(data.data() + i, kiefxMagic, kiefxMagicSize) != 0)
-				continue;
-
-			if (i >= kiefxKeySize)
-				considerCandidate(i - kiefxKeySize);
-			considerCandidate(i + kiefxMagicSize + 1);
-		}
-
-		const size_t sampleSize = std::min<size_t>(content.size() - kiefxMagicSize, 4096);
-		if (!bestCandidate || sampleSize == 0 || bestScore * 10 < sampleSize * 9) {
-			kiefxKeyError = "Could not extract a valid KIEFX key from " + dllPath.string();
-			logger::warn("[ENBExtender] {}", kiefxKeyError);
-			return false;
-		}
-
-		memcpy(kiefxKey, bestCandidate, kiefxKeySize);
-		kiefxKeyInitialized = true;
-		kiefxKeyError.clear();
-		logger::info("[ENBExtender] Extracted and validated KIEFX key from {}", dllPath.string());
-		return true;
-	}
-
-	bool IsKIEFX(const std::string& content)
-	{
-		return content.size() >= kiefxMagicSize &&
-		       memcmp(content.data(), kiefxMagic, kiefxMagicSize) == 0;
-	}
-
-	std::string DecodeKIEFX(const std::string& content)
-	{
-		if (!IsKIEFX(content))
-			return content;
-		if (!InitializeKIEFXKey(content))
-			return "#error KIEFX decoding failed: " + kiefxKeyError + "\n";
-		std::string decoded;
-		decoded.reserve(content.size() - kiefxMagicSize);
-		for (size_t i = kiefxMagicSize; i < content.size(); ++i)
-			decoded += static_cast<char>(static_cast<uint8_t>(content[i]) ^ kiefxKey[(i - kiefxMagicSize) % kiefxKeySize]);
-		return decoded;
-	}
-
 	static std::string ExtractAnnotation(const std::string& annotations, const std::string& name)
 	{
 		for (size_t pos = 0;;) {
@@ -1163,7 +1061,6 @@ namespace ENBExtender
 		if (!file.read(content.data(), size))
 			return "";
 
-		content = DecodeKIEFX(content);
 		Util::ShaderPatches::Apply(fullPath.filename().string().c_str(), content);
 		ConvertExtenderSyntax(content, basePath, uiDefines, iniPath, iniSection);
 
@@ -1234,7 +1131,6 @@ namespace ENBExtender
 		if (!file.read(content.data(), size))
 			return E_FAIL;
 
-		content = DecodeKIEFX(content);
 		Util::ShaderPatches::Apply(pFileName, content);
 		ConvertExtenderSyntax(content, basePath, uiDefines, iniPath, iniSection);
 		StripStringifyDefines(content, stringifyMacros);
