@@ -48,8 +48,15 @@ void RCAS::ApplySharpen(ID3D11ShaderResourceView* inputSRV, ID3D11UnorderedAcces
 	globals::profiler->BeginPass("Upscaling::RCAS");
 	state->BeginPerfEvent("RCAS Sharpening");
 
-	uint32_t screenWidth = globals::game::graphicsState->screenWidth;
-	uint32_t screenHeight = globals::game::graphicsState->screenHeight;
+	// Derived from outputUAV, not screen state -- if sharpening targets differ from the
+	// tracked screen size the dispatch silently under-covers.
+	D3D11_TEXTURE2D_DESC outputDesc{};
+	if (!Util::GetTexture2DDesc(outputUAV, outputDesc)) {
+		logger::warn("[RCAS] Could not resolve output texture dimensions");
+		return;
+	}
+	uint32_t screenWidth = outputDesc.Width;
+	uint32_t screenHeight = outputDesc.Height;
 
 	RCASConfig config{};
 	config.sharpness = sharpness;
