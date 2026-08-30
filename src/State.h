@@ -195,6 +195,12 @@ public:
 	 */
 	void ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescriptor, uint& a_pixelDescriptor, bool a_forceDeferred = false);
 
+	/**
+	 * Updates Lighting shader permutation state from the current render pass.
+	 * @param a_pass The Lighting render pass whose blend state should be inspected.
+	 */
+	void UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass);
+
 	/** @brief RAII wrapper opening a GPU performance event for the current scope. */
 	struct PerfEvent
 	{
@@ -332,7 +338,8 @@ public:
 		IsEye = 1 << 6,
 		NoSnow = 1 << 7,
 		FirstPerson = 1 << 8,
-		NoFoliageTint = 1 << 9
+		NoFoliageTint = 1 << 9,
+		AdditiveLighting = 1 << 10  // upstream #2677 uses 1 << 6; remapped around our fork bits
 	};
 
 	enum class ExtraFeatureDescriptors : uint32_t

@@ -80,6 +80,7 @@ namespace Permutation
 		static const uint NoSnow = (1 << 7);
 		static const uint FirstPerson = (1 << 8);
 		static const uint NoFoliageTint = (1 << 9);
+		static const uint AdditiveLighting = (1 << 10);
 	}
 
 	namespace ExtraFeatureFlags
