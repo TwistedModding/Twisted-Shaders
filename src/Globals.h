@@ -23,6 +23,7 @@ struct ScreenSpaceShadows;
 struct Skylighting;
 struct TerrainVariation;
 struct SkySync;
+struct SoftBody;
 struct SubsurfaceScattering;
 struct TerrainBlending;
 struct TerrainHelper;
@@ -119,6 +120,7 @@ namespace globals
 		extern Skylighting skylighting;
 		extern TerrainVariation terrainVariation;
 		extern SkySync skySync;
+		extern SoftBody softBody;
 		extern SubsurfaceScattering subsurfaceScattering;
 		extern TerrainBlending terrainBlending;
 		extern TerrainHelper terrainHelper;

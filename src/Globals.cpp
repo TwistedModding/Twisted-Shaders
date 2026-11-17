@@ -35,6 +35,7 @@
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
+#include "Features/SoftBody.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
@@ -86,6 +87,7 @@ namespace globals
 		Skylighting skylighting{};
 		TerrainVariation terrainVariation{};
 		SkySync skySync{};
+		SoftBody softBody{};
 		SubsurfaceScattering subsurfaceScattering{};
 		TerrainBlending terrainBlending{};
 		TerrainHelper terrainHelper{};

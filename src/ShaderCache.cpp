@@ -19,6 +19,7 @@
 
 #include "Features/DynamicCubemaps.h"
 #include "Features/RenderDoc.h"
+#include "Features/SoftBody.h"
 #include "Features/TreeWind.h"
 
 #include "Plugin.h"
@@ -779,6 +780,10 @@ namespace SIE
 			// change Utility permutations); Tree Wind needs its define here so depth and shadows sway with Lighting.
 			if (globals::features::treeWind.loaded && globals::features::treeWind.HasShaderDefine(RE::BSShader::Type::Utility)) {
 				defines[lastIndex++] = { globals::features::treeWind.GetShaderDefineName().data(), nullptr };
+			}
+			// Soft Body likewise, so depth and shadows deform with Lighting
+			if (globals::features::softBody.loaded) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
 			}
 
 			defines[lastIndex++] = { nullptr, nullptr };

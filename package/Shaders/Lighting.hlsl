@@ -150,7 +150,11 @@ float2 GetTreeShiftVector(float4 position, float4 color)
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
 
-#	if defined(TREE_WIND_VS)
+#	if defined(SOFT_BODY)
+#		include "SoftBody/SoftBody.hlsli"
+#	endif
+
+#	if defined(TREE_WIND_VS) || defined(SOFT_BODY_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
@@ -193,6 +197,12 @@ VS_OUTPUT main(VS_INPUT input)
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
+#		if defined(SOFT_BODY_VS)
+	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	previousWorldPosition.xyz += softBody.PreviousOffset;
+	worldPosition.xyz += softBody.Offset;
+#		endif
+
 	float4 viewPos = mul(ViewProj, worldPosition);
 #	else  // !SKINNED
 #		if defined(TREE_WIND_VS)
@@ -227,6 +237,9 @@ VS_OUTPUT main(VS_INPUT input)
 
 #	if defined(SKINNED)
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, input.BoneWeights);
+#		if defined(SOFT_BODY_VS)
+	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
+#		endif
 #	endif
 
 #	if !defined(MODELSPACENORMALS)
