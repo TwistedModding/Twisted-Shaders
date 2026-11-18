@@ -124,7 +124,7 @@ shader cache changes.
 9. **Rasterizer bias.** `ShadowmapRasterizerFix` reads the cascade index from the descriptor
    and has a bias for the fourth cascade.
 
-The count is set under Settings > Shadows.
+The count is set in the Dynamic Settings feature (`iNumSplits:Display`).
 
 ### Limits
 

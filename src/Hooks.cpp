@@ -7,6 +7,7 @@
 
 #include "EngineFix.h"
 #include "EngineFixes/ShadowCascadeExtension.h"
+#include "EngineFixes/ShadowResolution.h"
 #include "Feature.h"
 #include "Globals.h"
 #include "Menu.h"
@@ -510,6 +511,7 @@ struct IDXGISwapChain_Present
 
 		// Frame boundary: last frame's shadow passes are drained and the next frame's are not accumulated yet.
 		ShadowCascadeExtension::EnforceCascadeCount();
+		ShadowResolution::Apply();
 
 		FrameRecorder::OnPresentEnd();
 

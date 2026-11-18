@@ -7,6 +7,7 @@
 #include "Features/CloudShadows.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/DynamicSettings.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedMaterials.h"
@@ -272,6 +273,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::extendedTranslucency,
 		&globals::features::upscaling,
 		&globals::features::developerTools,
+		&globals::features::dynamicSettings,
 		&globals::features::csEditor,
 		&globals::features::sceneManager,
 		&globals::features::screenshotFeature,

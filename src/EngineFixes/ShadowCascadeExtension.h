@@ -58,9 +58,6 @@ struct ShadowCascadeExtension : EngineFix
 	 */
 	static void ClampSetting();
 
-	/** @brief Writes the current iNumSplits:Display value to the INI that owns it. */
-	static void SaveSetting();
-
 	/**
 	 * @brief Copies the directional light's split distances into 4-wide arrays.
 	 *

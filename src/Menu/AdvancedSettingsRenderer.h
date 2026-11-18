@@ -16,8 +16,6 @@ public:
 
 	/** @brief Compiler thread counts, Dump Shaders and Clear Shader Cache, drawn in the Shaders & Cache section. */
 	static void RenderCompilerSection();
-	/** @brief The sun shadow cascade count, applied while playing, and a button to save it to the game's INI. */
-	static void RenderShadowsSection();
 	/** @brief Log level, shader defines, and the log and ini dump buttons. */
 	static void RenderLoggingSection();
 	/** @brief Shader replacement toggles and the shader blocking switch. */

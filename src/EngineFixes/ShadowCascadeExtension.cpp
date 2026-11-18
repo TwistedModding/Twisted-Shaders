@@ -194,18 +194,6 @@ void ShadowCascadeExtension::ClampSetting()
 	}
 }
 
-void ShadowCascadeExtension::SaveSetting()
-{
-	auto* setting = GetSetting();
-	if (!setting)
-		return;
-
-	auto* prefs = RE::INIPrefSettingCollection::GetSingleton();
-	RE::INISettingCollection* owner = prefs->GetSetting(kSettingName) == setting ? prefs : RE::INISettingCollection::GetSingleton();
-	if (!owner->WriteSetting(setting))
-		logger::warn("[Shadow Cascade Extension] Failed to save {}", kSettingName);
-}
-
 void ShadowCascadeExtension::EnforceCascadeCount()
 {
 	auto* light = GetSunShadowLight();
