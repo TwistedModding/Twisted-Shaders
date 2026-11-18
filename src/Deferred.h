@@ -25,12 +25,22 @@ public:
 
 	struct alignas(16) DirectionalShadowLightData
 	{
-		float4x4 ShadowProj[2];
-		float4x4 InvShadowProj[2];
-		float2 EndSplitDistances;
-		float2 StartSplitDistances;
+		float4x4 ShadowProj[4];
+		float4x4 InvShadowProj[4];
+		// View-space split distances, one lane per cascade. Lanes past CascadeCount repeat the last cascade.
+		float4 EndSplitDistances;
+		float4 StartSplitDistances;
+		// The same planes as post-projection depth, for the shadow mask.
+		float4 EndSplitDepths;
+		float4 StartSplitDepths;
+		// Fade-in weight per cascade; below 1 only while a cascade added by raising iNumSplits ramps in.
+		float4 CascadeFade;
+		uint CascadeCount;
+		uint pad[3];
 	};
 	STATIC_ASSERT_ALIGNAS_16(DirectionalShadowLightData);
+	// Mirrored by Common/DirectionalShadowData.hlsli.
+	static_assert(sizeof(DirectionalShadowLightData) == 8 * sizeof(float4x4) + 6 * sizeof(float4));
 
 	/** @brief Creates render targets, samplers, and the directional shadow structured buffer. */
 	void SetupResources();

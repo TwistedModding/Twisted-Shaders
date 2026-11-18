@@ -2,6 +2,7 @@
 
 #include <DDSTextureLoader.h>
 
+#include "EngineFixes/ShadowCascadeExtension.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
@@ -581,9 +582,21 @@ void Deferred::CopyShadowLightData()
 	DirectionalShadowLightData dd{};
 	auto context = globals::d3d::context;
 
-	auto& dirData = sunShadowLight->GetShadowDirectionalLightRuntimeData();
-	dd.EndSplitDistances = { dirData.endSplitDistances[0], dirData.endSplitDistances[1] };
-	dd.StartSplitDistances = { dirData.startSplitDistances[0], dirData.startSplitDistances[1] };
+	float startSplits[4];
+	float endSplits[4];
+	dd.CascadeCount = ShadowCascadeExtension::GetSplitDistances(sunShadowLight, startSplits, endSplits);
+	dd.EndSplitDistances = float4(endSplits);
+	dd.StartSplitDistances = float4(startSplits);
+
+	const auto toDepths = [](const float (&a_splits)[4]) {
+		float depths[4];
+		for (int i = 0; i < 4; i++)
+			depths[i] = ShadowCascadeExtension::WorldDistanceToShadowMapDepth(a_splits[i], *globals::game::cameraNear, *globals::game::cameraFar);
+		return float4(depths);
+	};
+	dd.EndSplitDepths = toDepths(endSplits);
+	dd.StartSplitDepths = toDepths(startSplits);
+	dd.CascadeFade = float4(ShadowCascadeExtension::GetCascadeFade().data());
 
 	SetShadowCascadeParameters(sunShadowLight->GetRuntimeData(), dd);
 

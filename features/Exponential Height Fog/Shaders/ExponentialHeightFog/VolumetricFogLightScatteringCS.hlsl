@@ -28,15 +28,7 @@ cbuffer EngineLocalShadowCB : register(b1)
 #define SKYLIGHTING_PROBE_REGISTER t50
 #include "Skylighting/Skylighting.hlsli"
 
-struct DirectionalShadowLightData
-{
-	column_major float4x4 ShadowProj[2];
-	column_major float4x4 InvShadowProj[2];
-	float2 EndSplitDistances;
-	float2 StartSplitDistances;
-};
-
-StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t98);
+#include "Common/DirectionalShadowData.hlsli"
 
 // 4D PCG hash matching UE's Rand4DPCG32 (jcgt.org/published/0009/03/02/)
 uint4 Rand4DPCG32(int4 p)
@@ -170,31 +162,33 @@ float SampleDirectionalShadow(float3 positionWS)
 
 	DirectionalShadowLightData directionalShadowLightData = DirectionalShadowLights[0];
 	float shadowMapDepth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(positionWS));
-	if (shadowMapDepth >= directionalShadowLightData.EndSplitDistances.y)
+	float shadowFarDistance = DirectionalShadows::GetFarDistance(directionalShadowLightData);
+	if (shadowMapDepth >= shadowFarDistance)
 		return 1.0f;
 
-	float splitDenom = max(directionalShadowLightData.EndSplitDistances.x - directionalShadowLightData.StartSplitDistances.y, 1e-4f);
-	float cascadeSelect = smoothstep(0.0f, 1.0f, saturate((shadowMapDepth - directionalShadowLightData.StartSplitDistances.y) / splitDenom));
-	uint primaryCascade = (uint)cascadeSelect;
+	uint primaryCascade;
+	uint secondaryCascade;
+	float cascadeSelect;
+	DirectionalShadows::SelectCascades(directionalShadowLightData, shadowMapDepth, primaryCascade, secondaryCascade, cascadeSelect);
+	cascadeSelect = smoothstep(0.0f, 1.0f, cascadeSelect);
 
 	float3 absolutePositionWS = positionWS + FrameBuffer::CameraPosAdjust.xyz;
-	float3 positionLS = mul(directionalShadowLightData.ShadowProj[primaryCascade], float4(absolutePositionWS, 1.0f)).xyz;
+	float3 positionLS = mul(DirectionalShadowLights[0].ShadowProj[primaryCascade], float4(absolutePositionWS, 1.0f)).xyz;
 	if (any(positionLS.xy < 0.0f) || any(positionLS.xy > 1.0f))
 		return 1.0f;
 
 	float shadow = SampleDirectionalShadowPCF(positionLS, primaryCascade);
 
-	[branch] if (cascadeSelect > 0.0f && cascadeSelect < 1.0f)
+	[branch] if (cascadeSelect > 0.0f)
 	{
-		uint secondaryCascade = 1u - primaryCascade;
-		float3 secondaryLS = mul(directionalShadowLightData.ShadowProj[secondaryCascade], float4(absolutePositionWS, 1.0f)).xyz;
+		float3 secondaryLS = mul(DirectionalShadowLights[0].ShadowProj[secondaryCascade], float4(absolutePositionWS, 1.0f)).xyz;
 		if (!any(secondaryLS.xy < 0.0f) && !any(secondaryLS.xy > 1.0f)) {
 			float secondaryShadow = SampleDirectionalShadowPCF(secondaryLS, secondaryCascade);
 			shadow = lerp(shadow, secondaryShadow, cascadeSelect);
 		}
 	}
 
-	float fade = saturate(shadowMapDepth / max(directionalShadowLightData.EndSplitDistances.y, 1.0f));
+	float fade = saturate(shadowMapDepth / max(shadowFarDistance, 1.0f));
 	float fadeFactor = 1.0f - pow(fade * fade, 8.0f);
 	return lerp(1.0f, shadow, fadeFactor);
 }

@@ -9,6 +9,7 @@
 ## Subsystems
 
 - **[Scene Settings Framework](./scene-settings-framework.md)** - Interior/time-of-day/weather/location setting overrides, the generated catalog, and what the port left out
+- **[Shadow Cascade Pipeline](./shadow-cascade-pipeline.md)** - How the engine builds and samples sun shadow cascades, and how 1 to 4 `iNumSplits` are supported
 
 ## Quick Links
 

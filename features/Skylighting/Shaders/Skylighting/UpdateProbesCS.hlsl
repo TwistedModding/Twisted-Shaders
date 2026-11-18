@@ -7,14 +7,8 @@ Texture2DArray<float4> ShadowCascadeMap : register(t1);
 Texture2DArray<float4> ESRAMShadow : register(t3);
 Texture2D<float> srcZenithDepth : register(t4);
 
-struct DirectionalShadowLightData
-{
-	column_major float4x4 ShadowProj[2];
-	column_major float4x4 InvShadowProj[2];
-	float2 EndSplitDistances;
-	float2 StartSplitDistances;
-};
-StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t2);
+#define DIRECTIONAL_SHADOW_LIGHTS_REGISTER t2
+#include "Common/DirectionalShadowData.hlsli"
 
 RWTexture3D<sh2> outProbeArray : register(u0);
 RWTexture3D<uint> outAccumFramesArray : register(u1);
@@ -122,19 +116,23 @@ static const float3 noise3D[32] = {
 			float linearDepth = SharedData::GetScreenDepth(ndcDepth);
 
 			if (ndcDepth > 0 && ndcDepth < 1 && linearDepth > 0) {
-				if (linearDepth >= shadowData.EndSplitDistances.y) {
+				float shadowFarDistance = DirectionalShadows::GetFarDistance(shadowData);
+				if (linearDepth >= shadowFarDistance) {
 					// Past the directional shadow range: fully lit
 					advanceShadowHistory = true;
 				} else {
 					float3 positionWS = jitteredMS + FrameBuffer::CameraPosAdjust.xyz;
 
-					uint cascadeIndex = (linearDepth > shadowData.EndSplitDistances.x) ? 1u : 0u;
-					float3 positionLS = mul(shadowData.ShadowProj[cascadeIndex], float4(positionWS, 1)).xyz;
+					uint cascadeIndex;
+					uint nextCascade;
+					float cascadeBlend;
+					DirectionalShadows::SelectCascades(shadowData, linearDepth, cascadeIndex, nextCascade, cascadeBlend);
+					float3 positionLS = mul(DirectionalShadowLights[0].ShadowProj[cascadeIndex], float4(positionWS, 1)).xyz;
 					bool inCascade = all(positionLS.xy > 0) && all(positionLS.xy < 1) && positionLS.z > 0 && positionLS.z < 1;
-					// The jitter can leave cascade 0's footprint; cascade 1 covers a wider area, so try it next.
-					if (!inCascade && cascadeIndex == 0) {
-						cascadeIndex = 1;
-						positionLS = mul(shadowData.ShadowProj[1], float4(positionWS, 1)).xyz;
+					// The jitter can leave this cascade's footprint; the next one covers a wider area, so try it.
+					if (!inCascade && nextCascade != cascadeIndex) {
+						cascadeIndex = nextCascade;
+						positionLS = mul(DirectionalShadowLights[0].ShadowProj[cascadeIndex], float4(positionWS, 1)).xyz;
 						inCascade = all(positionLS.xy > 0) && all(positionLS.xy < 1) && positionLS.z > 0 && positionLS.z < 1;
 					}
 
@@ -143,7 +141,7 @@ static const float3 noise3D[32] = {
 						float esramShadow = ESRAMShadow.SampleCmpLevelZero(comparisonSampler, float3(positionLS.xy, cascadeIndex), positionLS.z);
 						shadowSample = min(cascadeShadow, esramShadow);
 
-						float fade = saturate(linearDepth / shadowData.EndSplitDistances.y);
+						float fade = saturate(linearDepth / shadowFarDistance);
 						float fadeFactor = 1.0 - pow(fade * fade, 8);
 						shadowSample = lerp(1.0, shadowSample, fadeFactor);
 						advanceShadowHistory = true;

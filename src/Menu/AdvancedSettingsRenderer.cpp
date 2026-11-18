@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "CSEditor/EditorWindow.h"
+#include "EngineFixes/ShadowCascadeExtension.h"
 #include "FeatureIssues.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Fonts.h"
@@ -35,6 +36,9 @@ namespace
 		{ Ids::kShadersCache, "menu.advanced.background_compiler_threads", "Background Compiler Threads" },
 		{ Ids::kShadersCache, "menu.advanced.dump_shaders", "Dump Shaders" },
 		{ Ids::kShadersCache, "menu.advanced.clear_shader_cache", "Clear Shader Cache" },
+		// Shadows
+		{ Ids::kShadows, "menu.settings.shadow_cascades", "Shadow Cascades" },
+		{ Ids::kShadows, "menu.settings.shadow_cascades_save", "Save to INI" },
 		// Developer
 		{ Ids::kDeveloper, "menu.advanced.enable_developer_mode", "Enable Developer Mode" },
 		{ Ids::kDeveloper, "menu.advanced.enable_file_watcher", "Enable File Watcher" },
@@ -170,6 +174,28 @@ void AdvancedSettingsRenderer::RenderCompilerSection()
 		shaderCache->SetDump(useDump);
 	}
 	Util::SettingHint(T("menu.advanced.dump_shaders_tooltip", "Dump shaders at startup. This should be used only when reversing shaders. Normal users don't need this."));
+}
+
+void AdvancedSettingsRenderer::RenderShadowsSection()
+{
+	auto* setting = ShadowCascadeExtension::GetSetting();
+	if (!setting)
+		return;
+
+	const char* label = T("menu.settings.shadow_cascades", "Shadow Cascades");
+	Util::FitNextItemWithLabel(label);
+	ImGui::SliderInt(label, &setting->data.i, 1, static_cast<int>(ShadowCascadeExtension::RuntimeMaxCascades()), "%d", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T("menu.settings.shadow_cascades_tooltip",
+		"Number of sun shadow cascades (iNumSplits). Applies immediately. "
+		"More cascades sharpen nearby shadows at the same shadow map resolution, and each one adds a shadow map pass. "
+		"The game default is 2."));
+	if (!ShadowCascadeExtension::Extended())
+		Util::SettingHint(T("menu.settings.shadow_cascades_unsupported", "Four cascades are not available on this game version, and the count cannot go above the one the game started with."), false);
+
+	ImGui::Spacing();
+	if (Util::LabeledButton("##SaveShadowCascades", Icons::TI(MenuIcons::kSave), T("menu.settings.shadow_cascades_save", "Save to INI")))
+		ShadowCascadeExtension::SaveSetting();
+	Util::HoverTip(T("menu.settings.shadow_cascades_save_tooltip", "Writes the cascade count to the game's INI so it is kept after a restart."));
 }
 
 void AdvancedSettingsRenderer::RenderLoggingSection()

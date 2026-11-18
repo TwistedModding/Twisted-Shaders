@@ -25,8 +25,7 @@ struct ShadowmapRasterizerFix : EngineFix
 	 */
 	static void CloneRasterStates(RasterStateArray* inputArray, int cascade);
 
-	static constexpr uint maxCascades = 3;
-	static inline uint numCascades = 0;
+	static constexpr uint maxCascades = 4;
 
 	static inline RasterStateArray* gRasterStates = nullptr;
 	static inline RasterStateArray backupGameRasterStates = {};
@@ -60,20 +59,14 @@ struct ShadowmapRasterizerFix : EngineFix
 	static constexpr ShadowMapRasterizerDescriptor cascadeDescriptors[maxCascades] = {
 		{ firstCascadeDepthBias, firstCascadeDepthBiasClamp, firstCascadeSlopeScaleBias },
 		{ secondCascadeDepthBias, secondCascadeDepthBiasClamp, secondCascadeSlopeScaleBias },
+		{ thirdCascadeDepthBias, thirdCascadeDepthBiasClamp, thirdCascadeSlopeScaleBias },
+		// The fourth cascade shares the far cascade bias.
 		{ thirdCascadeDepthBias, thirdCascadeDepthBiasClamp, thirdCascadeSlopeScaleBias }
 	};
 
 	struct BSShadowDirectionalLight_RenderShadowmaps_RenderCascade
 	{
-		static void thunk(RE::BSShadowDirectionalLight* light, void* arg1, void* arg2, uint32_t flags);
+		static void thunk(RE::BSShadowDirectionalLight* light, RE::BSShadowLight::ShadowmapDescriptor* descriptor, void* arg2, uint32_t flags);
 		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	std::map<std::string, Util::GameSetting> Settings{
-		{ "iNumSplits:Display", { "Number of Shadow Map Cascades (INI) ",
-									"Controls the number of shadow map cascades used for directional lighting. "
-									"Higher values provide better shadow quality but use more GPU resources. "
-									"Maximum of 3 cascades supported. ",
-									static_cast<uintptr_t>(0), 2, 1, 3 } },
 	};
 };

@@ -6,6 +6,7 @@
 #include "Utils/VersionedRelocation.h"
 
 #include "EngineFix.h"
+#include "EngineFixes/ShadowCascadeExtension.h"
 #include "Feature.h"
 #include "Globals.h"
 #include "Menu.h"
@@ -507,6 +508,9 @@ struct IDXGISwapChain_Present
 
 		globals::state->Reset();
 
+		// Frame boundary: last frame's shadow passes are drained and the next frame's are not accumulated yet.
+		ShadowCascadeExtension::EnforceCascadeCount();
+
 		FrameRecorder::OnPresentEnd();
 
 		NvPerf::OnPresentEnd();
@@ -651,9 +655,14 @@ struct BSShaderRenderTargets_Create
 	static void thunk()
 	{
 		Util::SetGameSettingValue<std::int32_t>("iNumFocusShadow:Display", iNumFocusShadow, 0);
+		// The INIs are loaded by now; the engine is about to size the shadowmap arrays from iNumSplits.
+		ShadowCascadeExtension::ClampSetting();
 		if (globals::features::hdrDisplay.loaded)
 			globals::features::hdrDisplay.PreCreateRenderTargets();
-		func();
+		{
+			ShadowCascadeExtension::AllocationSizeOverride cascadeAllocation;
+			func();
+		}
 		globals::ReInit();
 		globals::state->Setup();
 	}

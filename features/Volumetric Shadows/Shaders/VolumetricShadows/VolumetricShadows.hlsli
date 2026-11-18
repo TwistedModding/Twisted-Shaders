@@ -10,6 +10,8 @@ namespace VolumetricShadows
 
 	static const float VSM_MIN_VARIANCE = 0.00001;
 	static const float VSM_BLEEDING_REDUCTION = 0.2;
+	// SharedShadowMap holds the first two cascades, one per mip.
+	static const uint VSM_CASCADE_COUNT = 2;
 
 	// Chebyshev upper bound on P(X >= t)
 	// moments.x = mean(z), moments.y = mean(z^2)
@@ -70,7 +72,7 @@ namespace VolumetricShadows
 		endPosition += FrameBuffer::CameraPosAdjust.xyz;
 
 		// Early out beyond cascade range
-		if (shadowMapDepth >= directionalShadowLightData.EndSplitDistances.y) {
+		if (directionalShadowLightData.CascadeCount < VSM_CASCADE_COUNT || shadowMapDepth >= directionalShadowLightData.EndSplitDistances.y) {
 			surfaceShadow = 1.0;
 			return 1.0;
 		}
@@ -138,7 +140,7 @@ namespace VolumetricShadows
 		float shadowMapDepth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(position));
 
 		// Early out beyond cascade range
-		if (shadowMapDepth >= directionalShadowLightData.EndSplitDistances.y) {
+		if (directionalShadowLightData.CascadeCount < VSM_CASCADE_COUNT || shadowMapDepth >= directionalShadowLightData.EndSplitDistances.y) {
 			detailedShadow = 1.0;
 			return 1.0;
 		}

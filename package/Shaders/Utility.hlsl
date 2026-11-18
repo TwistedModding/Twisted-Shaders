@@ -290,6 +290,10 @@ struct PS_OUTPUT
 
 #ifdef PSHADER
 
+#	if defined(RENDER_SHADOWMASK)
+#		include "Common/DirectionalShadowData.hlsli"
+#	endif
+
 SamplerState SampBaseSampler : register(s0);
 SamplerState SampNormalSampler : register(s1);
 SamplerState SampDepthSampler : register(s2);
@@ -312,8 +316,8 @@ cbuffer PerTechnique : register(b0)
 {
 	float4 VPOSOffset : packoffset(c0);
 	float4 ShadowSampleParam : packoffset(c1);    // fPoissonRadiusScale / iShadowMapResolution in z and w
-	float4 EndSplitDistances : packoffset(c2);    // cascade end distances int xyz, cascade count int z
-	float4 StartSplitDistances : packoffset(c3);  // cascade start ditances int xyz, 4 int z
+	float4 EndSplitDistances : packoffset(c2);    // cascade end depths in xy, the last cascade's end in z, cascade count in w
+	float4 StartSplitDistances : packoffset(c3);  // cascade start depths in xyz, first focus shadow slice (4) in w
 	float4 FocusShadowFadeParam : packoffset(c4);
 }
 
@@ -331,7 +335,7 @@ cbuffer PerGeometry : register(b2)
 	float4 ShadowLightParam : packoffset(c3);  // Falloff in x, ShadowDistance squared in z
 	float4x3 FocusShadowMapProj[4] : packoffset(c4);
 #	if defined(RENDER_SHADOWMASK)
-	float4x3 ShadowMapProj[3] : packoffset(c16);  // 16, 19, 22
+	float4x3 ShadowMapProj[4] : packoffset(c16);  // 16, 19, 22, 25
 #	elif defined(RENDER_SHADOWMASKSPOT) || defined(RENDER_SHADOWMASKPB) || defined(RENDER_SHADOWMASKDPB)
 	float4x4 ShadowMapProj[3] : packoffset(c16);
 #	endif
@@ -394,6 +398,26 @@ float SampleDualParaboloidShadowPCF(Texture2DArray<float4> tex, SamplerCompariso
 	}
 	return visibility / ShadowPCFSampleCount;
 }
+
+#	if defined(RENDER_SHADOWMASK)
+float SampleCascadeShadow(float3 positionMS, uint cascadeIndex, float depthBias, float2x2 rotationMatrix)
+{
+	float3 positionLS = mul(transpose(ShadowMapProj[cascadeIndex]), float4(positionMS, 1)).xyz;
+	float shadowMapCompareValue = positionLS.z - depthBias;
+
+#		if SHADOWFILTER == 0
+	return TexShadowMapSampler.Sample(SampShadowMapSampler, float3(positionLS.xy, cascadeIndex)).x >= shadowMapCompareValue;
+#		elif SHADOWFILTER == 1
+	return TexShadowMapSamplerComp.SampleCmpLevelZero(SampShadowMapSamplerComp, float3(positionLS.xy, cascadeIndex), shadowMapCompareValue).x;
+#		elif SHADOWFILTER == 2
+	return SampleShadow3x3(TexShadowMapSamplerComp, SampShadowMapSamplerComp, positionLS.xy, cascadeIndex, shadowMapCompareValue, ShadowSampleParam.zw);
+#		elif SHADOWFILTER == 4 || SHADOWFILTER == 8
+	return SampleShadowPCF(TexShadowMapSamplerComp, SampShadowMapSamplerComp, positionLS.xy, cascadeIndex, shadowMapCompareValue, rotationMatrix, ShadowSampleParam.z);
+#		else
+	return 0;
+#		endif
+}
+#	endif
 
 PS_OUTPUT main(PS_INPUT input)
 {
@@ -514,61 +538,36 @@ PS_OUTPUT main(PS_INPUT input)
 	if (SharedData::InInterior)
 		shadowColor = float4(0, 0, 0, 0);
 
-	if (EndSplitDistances.z >= shadowMapDepth) {
-		float4x3 lightProjectionMatrix = ShadowMapProj[0];
-		float shadowMapThreshold = AlphaTestRef.y;
-		float cascadeIndex = 0;
-		if (2.5 < EndSplitDistances.w && EndSplitDistances.y < shadowMapDepth) {
-			lightProjectionMatrix = ShadowMapProj[2];
+	// The engine constants hold three split planes, and with four cascades z is the last
+	// cascade's end instead of cascade 2's. The uploaded data has every plane; the engine
+	// constants stand in until it describes this frame's cascade count.
+	const uint cascadeCount = clamp(uint(EndSplitDistances.w), 1u, 4u);
+	DirectionalShadowLightData shadowData = DirectionalShadowLights[0];
+	float4 endSplits = EndSplitDistances.xyzz;
+	float4 startSplits = float4(0, StartSplitDistances.yzz);
+	float4 cascadeFade = 1;
+	if (shadowData.CascadeCount == cascadeCount) {
+		endSplits = shadowData.EndSplitDepths;
+		startSplits = shadowData.StartSplitDepths;
+		cascadeFade = shadowData.CascadeFade;
+	}
+
+	if (DirectionalShadows::GetLane(endSplits, cascadeCount - 1) >= shadowMapDepth) {
+		uint cascadeIndex;
+		uint nextCascade;
+		float cascadeBlend;
+		DirectionalShadows::SelectCascades(startSplits, endSplits, cascadeCount, shadowMapDepth, cascadeIndex, nextCascade, cascadeBlend);
+
+		float shadowMapThreshold = cascadeIndex == 0 ? AlphaTestRef.y : AlphaTestRef.z;
+		float shadowVisibility = SampleCascadeShadow(positionMS.xyz, cascadeIndex, shadowMapThreshold, rotationMatrix);
+		float fadeIn = DirectionalShadows::GetLane(cascadeFade, cascadeIndex);
+
+		// Vanilla blends only cascade 0 into 1; every boundary is blended the same way here.
+		if (cascadeBlend > 0) {
 			shadowMapThreshold = AlphaTestRef.z;
-			cascadeIndex = 2;
-		} else if (EndSplitDistances.x < shadowMapDepth) {
-			lightProjectionMatrix = ShadowMapProj[1];
-			shadowMapThreshold = AlphaTestRef.z;
-			cascadeIndex = 1;
-		}
-
-		float shadowVisibility = 0;
-
-		float3 positionLS = mul(transpose(lightProjectionMatrix), float4(positionMS.xyz, 1)).xyz;
-		float shadowMapCompareValue = positionLS.z - shadowMapThreshold;
-
-#			if SHADOWFILTER == 0
-		float shadowMapValue = TexShadowMapSampler.Sample(SampShadowMapSampler, float3(positionLS.xy, cascadeIndex)).x;
-		if (shadowMapValue >= shadowMapCompareValue) {
-			shadowVisibility = 1;
-		}
-#			elif SHADOWFILTER == 1
-		shadowVisibility = TexShadowMapSamplerComp.SampleCmpLevelZero(SampShadowMapSamplerComp, float3(positionLS.xy, cascadeIndex), shadowMapCompareValue).x;
-#			elif SHADOWFILTER == 2
-		shadowVisibility = SampleShadow3x3(TexShadowMapSamplerComp, SampShadowMapSamplerComp, positionLS.xy, cascadeIndex, shadowMapCompareValue, ShadowSampleParam.zw);
-#			elif SHADOWFILTER == 4 || SHADOWFILTER == 8
-		shadowVisibility = SampleShadowPCF(TexShadowMapSamplerComp, SampShadowMapSamplerComp, positionLS.xy, cascadeIndex, shadowMapCompareValue, rotationMatrix, ShadowSampleParam.z);
-#			endif
-
-		if (cascadeIndex < 1 && StartSplitDistances.y < shadowMapDepth) {
-			float cascade1ShadowVisibility = 0;
-
-			float3 cascade1PositionLS = mul(transpose(ShadowMapProj[1]), float4(positionMS.xyz, 1)).xyz;
-			float cascade1ShadowMapCompareValue = cascade1PositionLS.z - AlphaTestRef.z;
-
-#			if SHADOWFILTER == 0
-			float cascade1ShadowMapValue = TexShadowMapSampler.Sample(SampShadowMapSampler, float3(cascade1PositionLS.xy, 1)).x;
-			if (cascade1ShadowMapValue >= cascade1ShadowMapCompareValue) {
-				cascade1ShadowVisibility = 1;
-			}
-#			elif SHADOWFILTER == 1
-			cascade1ShadowVisibility = TexShadowMapSamplerComp.SampleCmpLevelZero(SampShadowMapSamplerComp, float3(cascade1PositionLS.xy, 1), cascade1ShadowMapCompareValue).x;
-#			elif SHADOWFILTER == 2
-			cascade1ShadowVisibility = SampleShadow3x3(TexShadowMapSamplerComp, SampShadowMapSamplerComp, cascade1PositionLS.xy, 1, cascade1ShadowMapCompareValue, ShadowSampleParam.zw);
-#			elif SHADOWFILTER == 4 || SHADOWFILTER == 8
-			cascade1ShadowVisibility = SampleShadowPCF(TexShadowMapSamplerComp, SampShadowMapSamplerComp, cascade1PositionLS.xy, 1, cascade1ShadowMapCompareValue, rotationMatrix, ShadowSampleParam.z);
-#			endif
-
-			float cascade1BlendFactor = smoothstep(0, 1, (shadowMapDepth - StartSplitDistances.y) / (EndSplitDistances.x - StartSplitDistances.y));
-			shadowVisibility = lerp(shadowVisibility, cascade1ShadowVisibility, cascade1BlendFactor);
-
-			shadowMapThreshold = AlphaTestRef.z;
+			cascadeBlend = smoothstep(0, 1, cascadeBlend);
+			shadowVisibility = lerp(shadowVisibility, SampleCascadeShadow(positionMS.xyz, nextCascade, shadowMapThreshold, rotationMatrix), cascadeBlend);
+			fadeIn = lerp(fadeIn, DirectionalShadows::GetLane(cascadeFade, nextCascade), cascadeBlend);
 		}
 
 		if (stencilValue != 0) {
@@ -587,7 +586,7 @@ PS_OUTPUT main(PS_INPUT input)
 			shadowVisibility = min(shadowVisibility, lerp(1, focusShadowVisibility, focusShadowFade));
 		}
 
-		shadowColor.xyzw = lerp(1.0 * !SharedData::InInterior, shadowVisibility, fadeFactor);
+		shadowColor.xyzw = lerp(1.0 * !SharedData::InInterior, shadowVisibility, fadeFactor * fadeIn);
 	}
 #		elif defined(RENDER_SHADOWMASKSPOT)
 	float4 positionLS = mul(transpose(ShadowMapProj[0]), float4(positionMS.xyz, 1));
