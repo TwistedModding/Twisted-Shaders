@@ -1,3 +1,5 @@
+#include "Common/BRDF.hlsli"
+#include "Common/Color.hlsli"
 #include "Common/PBRMath.hlsli"
 
 namespace GrassLighting
@@ -11,9 +13,23 @@ namespace GrassLighting
 		reflectionAlbedo = albedo * reflectionWeight;
 	}
 
-	float3 GetLightSpecularInput(float3 L, float3 V, float3 N, float3 lightColor, float shininess)
+	float3 GetLightSpecularInput(float3 L, float3 V, float3 N, float3 lightColor, float shininess, float3 F0)
 	{
 		float3 H = normalize(V + L);
+#if defined(VANILLA_FRESNEL)
+		if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGXOnGrass) {
+			float roughness = saturate(1.0 - shininess * 0.01);
+			float NdotL = saturate(dot(N, L));
+			float NdotV = saturate(dot(N, V));
+			float NdotH = saturate(dot(N, H));
+			float VdotH = saturate(dot(V, H));
+
+			float D = BRDF::D_GGX(roughness, NdotH);
+			float G = BRDF::Vis_SmithJointApprox(roughness, NdotL, NdotV);
+			float3 F = BRDF::F_Schlick(F0, VdotH);
+			return D * G * F * lightColor * NdotL * Color::PBRLightingCompensation;
+		}
+#endif
 		// log2(0) times a zero shininess is NaN
 		float HdotN = max(saturate(dot(H, N)), 1e-6);
 

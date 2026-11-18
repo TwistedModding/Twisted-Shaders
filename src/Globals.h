@@ -30,6 +30,7 @@ struct TerrainHelper;
 struct TerrainShadows;
 struct TreeWind;
 struct UnifiedWater;
+struct VanillaFresnel;
 struct VolumetricLighting;
 struct WaterEffects;
 struct PerformanceOverlay;
@@ -128,6 +129,7 @@ namespace globals
 		extern TerrainShadows terrainShadows;
 		extern TreeWind treeWind;
 		extern UnifiedWater unifiedWater;
+		extern VanillaFresnel vanillaFresnel;
 		extern VolumetricLighting volumetricLighting;
 		extern WaterEffects waterEffects;
 		extern PerformanceOverlay performanceOverlay;
