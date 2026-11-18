@@ -500,6 +500,8 @@ std::string FeatureListRenderer::TranslateCategory(std::string_view category)
 		return T("feature.category.lighting", "Lighting");
 	if (category == FeatureCategories::kMaterials)
 		return T("feature.category.materials", "Materials");
+	if (category == FeatureCategories::kTransparency)
+		return T("feature.category.transparency", "Transparency");
 	if (category == "Post-Processing")
 		return T("feature.category.post_processing", "Post-Processing");
 	if (category == FeatureCategories::kOther)

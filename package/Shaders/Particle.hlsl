@@ -10,6 +10,14 @@
 #	undef IBL
 #endif
 
+#if defined(OIT)
+#	define OIT_CAPTURE_IGNORE_ALPHA_THRESHOULD 1
+#	include "OIT/OITCapture.hlsli"
+#	define OIT_EARLY_DEPTH_STENCIL [earlydepthstencil]
+#else
+#	define OIT_EARLY_DEPTH_STENCIL
+#endif
+
 #if defined(ENVCUBE) && defined(RAIN) && defined(RAIN_REFRACTION)
 namespace Raindrop
 {
@@ -245,6 +253,11 @@ struct PS_OUTPUT
 {
 	float4 Color: SV_Target0;
 	float4 Normal: SV_Target1;
+#if defined(OIT) && OIT == 3
+	float4 OITFrontAccumalation: SV_Target3;
+	float4 OITAccumalation: SV_Target4;
+	float4 OITRevealage: SV_Target5;
+#endif
 };
 
 #ifdef PSHADER
@@ -381,9 +394,15 @@ void AddPointLighting(float3 positionWS, ParticleSurface surface, inout float3 l
 #	endif
 }
 
-PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
+OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
+#	if defined(OIT) && OIT == 3
+	// Refractive rain returns before the capture; these values leave the blended buffers untouched.
+	psout.OITFrontAccumalation = 0;
+	psout.OITAccumalation = 0;
+	psout.OITRevealage = 1;
+#	endif
 
 #	if defined(ENVCUBE)
 	float2 precipitationOcclusionUV = (input.PrecipitationOcclusionTexCoord.xy * 0.5 + 0.5) * TextureSize.x;
@@ -506,6 +525,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 	if (Permutation::RenderToUI && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
 		psout.Color.rgb = ColorManagement::WorkingToUI(psout.Color.rgb);
+#	endif
+#	if defined(OIT)
+#		if OIT == 3
+	WBOITResult oit = OIT_CaptureWBOIT(int2(input.Position.xy), psout.Color, input.Position.z);
+	psout.OITFrontAccumalation = oit.accumFront;
+	psout.OITAccumalation = oit.accumAll;
+	psout.OITRevealage = oit.revealage;
+#		else
+	psout.Color = OIT_Capture(int2(input.Position.xy), psout.Color, input.Position.z);
+#		endif
 #	endif
 	return psout;
 }

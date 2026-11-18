@@ -8,6 +8,7 @@
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
 #include "Menu.h"
+#include "OrderIndependentTransparency.h"
 #include "PostProcessing.h"
 #include "ScreenshotFeature.h"
 #include "ShaderCache.h"
@@ -990,8 +991,9 @@ namespace
 	{
 		static void WINAPI thunk(ID3D11DeviceContext* This, ID3D11BlendState* pBlendState, const FLOAT BlendFactor[4], UINT SampleMask)
 		{
-			if (pBlendState) {
-				auto& hdr = globals::features::hdrDisplay;
+			// Order Independent Transparency turns this off for its alpha pass, which needs its own blend states.
+			auto& hdr = globals::features::hdrDisplay;
+			if (pBlendState && hdr.forceStandardAlphaBlending) {
 				const bool d3d11HdrCapture = hdr.loaded && hdr.settings.enableHDR && hdr.uiTexture;
 				const bool fgCapture = globals::features::upscaling.d3d12SwapChainActive;
 				if (d3d11HdrCapture || fgCapture)

@@ -435,6 +435,11 @@ struct PS_OUTPUT
 #	else
 	float4 Color2: SV_Target2;
 #	endif
+#	if defined(OIT) && OIT == 3
+	float4 OITFrontAccumalation: SV_Target3;
+	float4 OITAccumalation: SV_Target4;
+	float4 OITRevealage: SV_Target5;
+#	endif
 };
 #endif
 
@@ -495,6 +500,16 @@ cbuffer PerGeometry : register(b2)
 #	endif
 
 #	include "Common/ShadowSampling.hlsli"
+
+#	if defined(DEFERRED)
+#		undef OIT
+#	endif
+#	if defined(OIT)
+#		include "OIT/OITCapture.hlsli"
+#		define OIT_EARLY_DEPTH_STENCIL [earlydepthstencil]
+#	else
+#		define OIT_EARLY_DEPTH_STENCIL
+#	endif
 
 #	if defined(LIGHTING)
 float3 GetLightingColor(float3 msPosition, float3 worldPosition, float2 screenPosition, inout float shadowVariance)
@@ -633,7 +648,7 @@ float3 GetLightingShadow(float3 color, float3 worldPosition, float2 screenPositi
 }
 #	endif
 
-PS_OUTPUT main(PS_INPUT input)
+OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout = (PS_OUTPUT)0;
 
@@ -1043,6 +1058,19 @@ PS_OUTPUT main(PS_INPUT input)
 #	if defined(ENABLE_LL)
 	if (Permutation::RenderToUI && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
 		psout.Diffuse.xyz = ColorManagement::WorkingToUI(psout.Diffuse.xyz);
+#	endif
+#	if defined(OIT)
+#		if OIT == 3
+	WBOITResult oit = OIT_CaptureWBOIT(int2(input.Position.xy), psout.Diffuse, input.Position.z);
+	psout.OITFrontAccumalation = oit.accumFront;
+	psout.OITAccumalation = oit.accumAll;
+	psout.OITRevealage = oit.revealage;
+#		else
+	psout.Diffuse = OIT_Capture(int2(input.Position.xy), psout.Diffuse, input.Position.z);
+#			if !defined(MOTIONVECTORS_NORMALS)
+	psout.Color2 = psout.Diffuse;
+#			endif
+#		endif
 #	endif
 	return psout;
 }

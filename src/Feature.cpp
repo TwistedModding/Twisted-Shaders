@@ -23,6 +23,7 @@
 #include "Features/LODBlending.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/OrderIndependentTransparency.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
@@ -278,6 +279,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::dynamicSettings,
 		&globals::features::csEditor,
 		&globals::features::sceneManager,
+		&globals::features::orderIndependentTransparency,
 		&globals::features::screenshotFeature,
 		&globals::features::linearLighting,
 		&globals::features::effects11,

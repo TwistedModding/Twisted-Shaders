@@ -23,6 +23,7 @@
 #include "Features/LODBlending.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/OrderIndependentTransparency.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
@@ -113,6 +114,7 @@ namespace globals
 		CSEditor csEditor{};
 		ExponentialHeightFog exponentialHeightFog{};
 		TruePBR truePBR{};
+		OrderIndependentTransparency orderIndependentTransparency{};
 		Skin skin{};
 		SceneManager sceneManager{};
 		PostProcessing postProcessing{};

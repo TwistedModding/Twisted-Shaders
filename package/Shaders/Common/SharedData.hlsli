@@ -246,6 +246,22 @@ namespace SharedData
 		float Strength;      // [0, 1.0] The inverse blend weight of the effect
 	};
 
+	struct OrderIndependentTransparencySettings
+	{
+		uint MaxListNodes;
+		uint Flags;
+		float AlphaThreshold;
+		float DepthThreshold;
+		float WBOITAdditiveAlphaScale;
+		float WBOITMinProjectedDistance;
+		float WBOITWeightMin;
+		float WBOITWeightMax;
+		float SSRAlphaScale;
+		float Pad0;
+		float Pad1;
+		float Pad2;
+	};
+
 	struct LinearLightingSettings
 	{
 		uint isMainOrLoadingMenu;
@@ -569,6 +585,7 @@ namespace SharedData
 		TerrainVariationSettings terrainVariationSettings;
 		IBLSettings iblSettings;
 		ExtendedTranslucencySettings extendedTranslucencySettings;
+		OrderIndependentTransparencySettings orderIndependentTransparencySettings;
 		LinearLightingSettings linearLightingSettings;
 		ENBSettings enbSettings;
 		TerrainBlendingSettings terrainBlendingSettings;
