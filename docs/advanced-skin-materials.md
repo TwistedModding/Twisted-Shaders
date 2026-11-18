@@ -28,8 +28,11 @@ Each layer is sparse and overrides only the values it sets.
 
 1. **Common settings** — the feature's settings panel. Applies to all compatible skin.
 2. **Texture material** — a file beside the diffuse texture. Shared by everything that shows the texture.
-3. **Character, all skin** — a character file's numeric values for every skin texture the character shows.
-4. **Character, one texture** — a character file's values and textures while the character shows one particular texture.
+3. **Race and sex** — files for everyone of a race, a sex or both.
+4. **Character, all skin** — a character file's numeric values for every skin texture the character shows.
+5. **Character, one texture** — a character file's values and textures while the character shows one particular texture.
+
+Layers 1 and 2 follow the texture. Layers 3 to 5 follow the actor, from a group down to one character.
 
 A compatible surface uses the native FaceGen (4) or FaceGenRGBTint (5) lighting shader without environment mapping, multilayer parallax, decals or menu rendering. No mesh, record or plugin change is needed to make a surface eligible.
 
@@ -161,6 +164,47 @@ When the character no longer shows a texture listed under `materials` — for ex
 
 Limits: 1 MiB per file, 256 texture entries per character.
 
+## Race and sex files
+
+Adjustments for a whole group of characters are files of the same shape, in:
+
+```
+Data/SKSE/Plugins/CommunityShaders/AdvancedSkin/Races/*.json
+```
+
+```json
+{
+    "format": "CommunityShaders.SkinRace",
+    "version": 1,
+    "race": ["NordRace", "NordRaceVampire"],
+    "sex": "female",
+    "name": "Nord women",
+    "all": {
+        "parameters": { "Roughness": 0.58, "Fuzz": 0.7 }
+    },
+    "materials": {
+        "textures/actors/character/female/femalehead.dds": {
+            "parameters": { "Roughness": 0.5 }
+        }
+    }
+}
+```
+
+- `race` is one race editor ID or a list of up to 256, matched without regard to case against the actor's current race. Leave it out to match every race.
+- `sex` is `"female"` or `"male"`, taken from the actor's NPC record. Leave it out to match both.
+- At least one of the two is required. `name`, `all` and `materials` mean what they mean in a character file, with the same checks and limits.
+- Every file that matches a character applies. They stack from least to most specific: files with only `sex`, then files with only `race`, then files with both. Files of the same kind stack in file name order, the later name on top. Within a file, `all` applies before `materials`.
+- A file whose races are all missing from the game is ignored and reported; a list that names some installed races is used for those.
+
+These are the same conditions OSkin NG distributes skin packs by, so one file per pack rule gives each distributed look its own material. Two things make that work:
+
+- The files follow the actor, not the texture, so they apply whichever pack the actor was given.
+- OSkin NG keeps a pack's textures under `textures/OSkin/<pack name>/` at their usual path. A `materials` entry is looked up by the exact material key first and then by the path without the pack folder, so `textures/actors/character/female/femalebody_1.dds` covers that texture in every pack. Name the full pack path to treat one pack differently.
+
+A pack's own painted inputs still belong in a texture material beside the pack's diffuse (`textures/OSkin/<pack name>/.../femalebody_1.csskin.json`), which is found by the exact key only.
+
+In the editor, **Copy and share → Save as a race and sex file...** on either character layer writes the selected character's adjustments as a file for its race and sex, recording pack textures by their usual path. The files are otherwise edited outside the game and read again by **Reload skin resources**.
+
 ## Editor
 
 **CS Editor → Skin Editor** has three workspaces.
@@ -169,7 +213,7 @@ The page follows the Scene Manager's layout:
 
 - **Character bar**: **Player** and **Console selection** chips, the character's name and its record. The page header holds the texture tools and **Reload skin resources**.
 - **Texture column**: every skin texture the character shows, grouped by head, body, hands, feet and other, with where each appears, including outfits and first person. A dot gives the material file's state; markers flag this character's adjustments and unsaved edits. Textures with stored character adjustments that are not shown now are listed separately. The column filters and resizes.
-- **Texture panel**: the texture's name, path, material file badge and warnings; a breadcrumb **Common › Texture material › Whole character › Character on this texture** whose highlighted chip is the layer being edited, with a toolbar (undo, redo, save, revert, copy and share, clear layer, wetness preview); the destination of a save; and the values by category.
+- **Texture panel**: the texture's name, path, material file badge and warnings; a breadcrumb **Common › Texture material › Race and sex files › Whole character › Character on this texture** whose highlighted chip is the layer being edited (the race and sex entry is read-only: its tooltip names the character's race, sex and the files that apply, and clicking it opens their folder), with a toolbar (undo, redo, save, revert, copy and share, clear layer, wetness preview); the destination of a save; and the values by category.
 - **Rows**: each value leads with a gutter box, ticked when the edited layer sets the value. It is green when that value is the one shown, and amber when a higher layer of the selected character sets it too. Editing a value sets it on the layer; untick, or right-click and choose **Inherit again**, to inherit. The tooltip names the layer the value comes from.
 - **Texture tools**: a separate window for channel packing, whose result can be assigned to the layer being edited.
 
@@ -192,7 +236,7 @@ A file created inside a mod folder while the game runs may not be visible throug
 
 - `Material/` — parameters, layering, the material file format, and the per-texture file lookup.
 - `Runtime/` — surface identification, extension textures, rendering and wetness.
-- `Persistence/` — character files.
+- `Persistence/` — character files, and race and sex files.
 - `Editor/` — file publication, texture tools and UI.
 
 The feature installs two `BSLightingShader` virtual hooks and no detours. SE, AE and VR share one code path.
@@ -213,5 +257,7 @@ This implementation builds, but has not been run in the game. Before release, ve
 8. A material file inside a BSA, and mod-manager priority between two mods shipping the same file.
 9. Invalid files, missing extension textures, and **Reload skin resources**.
 10. VR.
+11. Race and sex files: a sex-only, a race-only and a race-and-sex file on one character; a vampire or transformed race; a file naming a race that is not installed; a character file on top.
+12. With OSkin NG: two actors of one race given different packs both take the race file, and a `materials` entry written with the usual path applies to the pack's texture.
 
-Items 5, 7 and 8 rest on assumptions about engine behaviour that could not be checked statically: that the bound diffuse texture's name is its resource path, and that the resource system serves a `.json` file under `textures` from an archive.
+Items 5, 7, 8 and 12 rest on assumptions about engine behaviour that could not be checked statically: that the bound diffuse texture's name is its resource path (for item 12, that OSkin NG's replacement shows up there as the pack path), and that the resource system serves a `.json` file under `textures` from an archive.

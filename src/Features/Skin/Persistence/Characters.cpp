@@ -10,7 +10,6 @@ namespace SkinCharacters
 {
 	namespace
 	{
-		constexpr uint32_t Version = 1;
 		constexpr size_t MaxBytes = 1024 * 1024;
 		constexpr size_t MaxMaterials = 256;
 
@@ -23,12 +22,6 @@ namespace SkinCharacters
 			state = std::make_shared<State>(std::move(a_next));
 		}
 
-		std::string Lower(std::string_view a_text)
-		{
-			std::string result(a_text);
-			std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			return result;
-		}
 		Target PlayerTarget()
 		{
 			return { "player", "player" };
@@ -65,81 +58,6 @@ namespace SkinCharacters
 			return RecordTarget(id & (file->IsLight() ? 0xFFFu : 0xFFFFFFu), file->GetFilename());
 		}
 
-		Customization DecodeCustomization(const json& a_value)
-		{
-			if (!a_value.is_object() || !a_value.contains("format") || a_value.at("format") != Format)
-				throw std::runtime_error(T("feature.skin.character_file_wrong_format", "Not a Skin character file: \"format\" must be \"CommunityShaders.SkinCharacter\"."));
-			if (!a_value.contains("version") || a_value.at("version") != Version)
-				throw std::runtime_error(T("feature.skin.character_file_wrong_version", "Unsupported Skin character file version."));
-			Customization result;
-			if (a_value.contains("name") && a_value.at("name").is_string())
-				result.name = a_value.at("name").get<std::string>();
-			if (a_value.contains("all")) {
-				result.all = SkinMaterials::DecodeChanges(a_value.at("all"));
-				if (result.all != SkinMaterials::ScalarsOnly(result.all))
-					throw std::runtime_error(T("feature.skin.character_file_all_textures", "\"all\" cannot contain textures: a texture only fits one skin texture's UV layout. Put it under \"materials\"."));
-			}
-			if (a_value.contains("materials")) {
-				const auto& materials = a_value.at("materials");
-				if (!materials.is_object() || materials.size() > MaxMaterials)
-					throw std::runtime_error(T("feature.skin.character_file_materials_object", "\"materials\" must be an object with at most 256 skin textures."));
-				for (const auto& [name, changes] : materials.items()) {
-					const auto key = SkinMaterials::TextureKey(name);
-					if (key.empty())
-						throw std::runtime_error(T("feature.skin.character_file_material_key", "Not a skin texture path: ") + name);
-					try {
-						auto decoded = SkinMaterials::DecodeChanges(changes);
-						if (!decoded.Empty())
-							result.materials[key] = std::move(decoded);
-					} catch (const std::exception& e) {
-						throw std::runtime_error(name + ": " + e.what());
-					}
-				}
-			}
-			return result;
-		}
-
-		std::string Encode(const Target& a_target, const Customization& a_value)
-		{
-			auto materials = nlohmann::ordered_json::object();
-			for (const auto& [key, changes] : a_value.materials)
-				if (!changes.Empty())
-					materials[key] = SkinMaterials::Encode(changes);
-			nlohmann::ordered_json result{ { "format", Format }, { "version", Version }, { "target", a_target.text }, { "name", a_value.name } };
-			result["all"] = { { "parameters", SkinMaterials::Encode(SkinMaterials::ScalarsOnly(a_value.all)).at("parameters") } };
-			result["materials"] = std::move(materials);
-			// Names come from game strings, which are not guaranteed to be valid UTF-8.
-			const auto text = result.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace) + "\n";
-			if (text.size() > MaxBytes)
-				throw std::runtime_error(T("feature.skin.character_file_too_large", "The character file exceeds 1 MiB."));
-			return text;
-		}
-
-		json ReadFile(const std::filesystem::path& a_path)
-		{
-			// A plain stream, opened by relative path: this resolves files in a mod manager's virtual Data folder.
-			std::ifstream input(a_path, std::ios::binary);
-			std::string text(MaxBytes + 1, '\0');
-			input.read(text.data(), static_cast<std::streamsize>(text.size()));
-			text.resize(static_cast<size_t>(input.gcount()));
-			if (input.bad() || (input.fail() && !input.eof()))
-				throw std::runtime_error(T("feature.skin.character_file_unreadable", "The file could not be read."));
-			if (text.size() > MaxBytes)
-				throw std::runtime_error(T("feature.skin.character_file_too_large", "The character file exceeds 1 MiB."));
-			return json::parse(text.begin(), text.end(), nullptr, true, true);
-		}
-
-		void Normalize(Customization& a_customization)
-		{
-			a_customization.all = SkinMaterials::ScalarsOnly(a_customization.all);
-			SkinMaterials::Validate(a_customization.all);
-			std::erase_if(a_customization.materials, [](const auto& item) { return item.second.Empty(); });
-			for (const auto& [key, changes] : a_customization.materials)
-				SkinMaterials::Validate(changes);
-			if (a_customization.materials.size() > MaxMaterials)
-				throw std::runtime_error(T("feature.skin.too_many_character_materials", "A character can keep adjustments for at most 256 skin textures."));
-		}
-
 		// Readable in a file browser, and unique per character without depending on its display name.
 		std::filesystem::path FileName(const Target& a_target, const std::string& a_name)
 		{
@@ -153,6 +71,110 @@ namespace SkinCharacters
 			std::replace(id.begin(), id.end(), '~', ' ');
 			return (name.empty() || name.size() > 64 ? id : name + " " + id) + ".json";
 		}
+
+		std::string Encode(const Target& a_target, const Customization& a_value)
+		{
+			return EncodeCustomization({ { "format", Format }, { "version", Version }, { "target", a_target.text } }, a_value);
+		}
+	}
+
+	std::string Lower(std::string_view a_text)
+	{
+		std::string result(a_text);
+		std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return result;
+	}
+
+	Customization DecodeCustomization(const json& a_value, const char* a_format)
+	{
+		if (!a_value.is_object() || !a_value.contains("format") || a_value.at("format") != a_format)
+			throw std::runtime_error(I18n::GetSingleton()->Format("feature.skin.file_wrong_format", { { "format", a_format } }, "Not the expected kind of file: \"format\" must be \"{format}\"."));
+		if (!a_value.contains("version") || a_value.at("version") != Version)
+			throw std::runtime_error(T("feature.skin.character_file_wrong_version", "Unsupported Skin character file version."));
+		Customization result;
+		if (a_value.contains("name") && a_value.at("name").is_string())
+			result.name = a_value.at("name").get<std::string>();
+		if (a_value.contains("all")) {
+			result.all = SkinMaterials::DecodeChanges(a_value.at("all"));
+			if (result.all != SkinMaterials::ScalarsOnly(result.all))
+				throw std::runtime_error(T("feature.skin.character_file_all_textures", "\"all\" cannot contain textures: a texture only fits one skin texture's UV layout. Put it under \"materials\"."));
+		}
+		if (a_value.contains("materials")) {
+			const auto& materials = a_value.at("materials");
+			if (!materials.is_object() || materials.size() > MaxMaterials)
+				throw std::runtime_error(T("feature.skin.character_file_materials_object", "\"materials\" must be an object with at most 256 skin textures."));
+			for (const auto& [name, changes] : materials.items()) {
+				const auto key = SkinMaterials::TextureKey(name);
+				if (key.empty())
+					throw std::runtime_error(T("feature.skin.character_file_material_key", "Not a skin texture path: ") + name);
+				try {
+					auto decoded = SkinMaterials::DecodeChanges(changes);
+					if (!decoded.Empty())
+						result.materials[key] = std::move(decoded);
+				} catch (const std::exception& e) {
+					throw std::runtime_error(name + ": " + e.what());
+				}
+			}
+		}
+		return result;
+	}
+
+	std::string EncodeCustomization(nlohmann::ordered_json a_header, const Customization& a_value)
+	{
+		auto materials = nlohmann::ordered_json::object();
+		for (const auto& [key, changes] : a_value.materials)
+			if (!changes.Empty())
+				materials[key] = SkinMaterials::Encode(changes);
+		a_header["name"] = a_value.name;
+		a_header["all"] = { { "parameters", SkinMaterials::Encode(SkinMaterials::ScalarsOnly(a_value.all)).at("parameters") } };
+		a_header["materials"] = std::move(materials);
+		// Names come from game strings, which are not guaranteed to be valid UTF-8.
+		const auto text = a_header.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace) + "\n";
+		if (text.size() > MaxBytes)
+			throw std::runtime_error(T("feature.skin.character_file_too_large", "The character file exceeds 1 MiB."));
+		return text;
+	}
+
+	json ReadFile(const std::filesystem::path& a_path)
+	{
+		// A plain stream, opened by relative path: this resolves files in a mod manager's virtual Data folder.
+		std::ifstream input(a_path, std::ios::binary);
+		std::string text(MaxBytes + 1, '\0');
+		input.read(text.data(), static_cast<std::streamsize>(text.size()));
+		text.resize(static_cast<size_t>(input.gcount()));
+		if (input.bad() || (input.fail() && !input.eof()))
+			throw std::runtime_error(T("feature.skin.character_file_unreadable", "The file could not be read."));
+		if (text.size() > MaxBytes)
+			throw std::runtime_error(T("feature.skin.character_file_too_large", "The character file exceeds 1 MiB."));
+		return json::parse(text.begin(), text.end(), nullptr, true, true);
+	}
+
+	void Normalize(Customization& a_customization)
+	{
+		a_customization.all = SkinMaterials::ScalarsOnly(a_customization.all);
+		SkinMaterials::Validate(a_customization.all);
+		std::erase_if(a_customization.materials, [](const auto& item) { return item.second.Empty(); });
+		for (const auto& [key, changes] : a_customization.materials)
+			SkinMaterials::Validate(changes);
+		if (a_customization.materials.size() > MaxMaterials)
+			throw std::runtime_error(T("feature.skin.too_many_character_materials", "A character can keep adjustments for at most 256 skin textures."));
+	}
+
+	std::vector<std::filesystem::path> ListFiles(const std::filesystem::path& a_root, std::vector<Problem>& a_problems)
+	{
+		std::vector<std::filesystem::path> files;
+		std::error_code missing;
+		if (std::filesystem::exists(a_root, missing)) {
+			try {
+				for (const auto& entry : std::filesystem::directory_iterator(a_root))
+					if (!entry.is_directory() && Lower(SkinEditor::UTF8(entry.path().extension())) == ".json")
+						files.push_back(entry.path());
+			} catch (const std::exception& e) {
+				a_problems.push_back({ a_root, e.what() });
+			}
+		}
+		std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return Lower(SkinEditor::UTF8(a.filename())) < Lower(SkinEditor::UTF8(b.filename())); });
+		return files;
 	}
 
 	bool Customization::Empty() const
@@ -183,25 +205,12 @@ namespace SkinCharacters
 	void Reload()
 	{
 		State next;
-		const auto root = Directory();
-		std::vector<std::filesystem::path> files;
-		std::error_code missing;
-		if (std::filesystem::exists(root, missing)) {
-			try {
-				for (const auto& entry : std::filesystem::directory_iterator(root))
-					if (!entry.is_directory() && Lower(SkinEditor::UTF8(entry.path().extension())) == ".json")
-						files.push_back(entry.path());
-			} catch (const std::exception& e) {
-				next.problems.push_back({ root, e.what() });
-			}
-		}
 		// A later file name wins when two files target the same character, like any other loose-file conflict.
-		std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return Lower(SkinEditor::UTF8(a.filename())) < Lower(SkinEditor::UTF8(b.filename())); });
-		for (const auto& file : files) {
+		for (const auto& file : ListFiles(Directory(), next.problems)) {
 			try {
 				const auto value = ReadFile(file);
 				Character character;
-				character.customization = DecodeCustomization(value);
+				character.customization = DecodeCustomization(value, Format);
 				character.target = ParseTarget(value.contains("target") ? value.at("target") : json());
 				character.file = file;
 				if (const auto previous = next.characters.find(character.target.key); previous != next.characters.end())
@@ -250,7 +259,7 @@ namespace SkinCharacters
 
 	Customization Import(const std::filesystem::path& a_path)
 	{
-		return DecodeCustomization(ReadFile(a_path));
+		return DecodeCustomization(ReadFile(a_path), Format);
 	}
 
 	void Export(const std::filesystem::path& a_path, const Target& a_target, const Customization& a_customization)

@@ -150,17 +150,19 @@ void Skin::DrawTargetBar()
 
 void Skin::DrawProblems()
 {
-	const auto state = SkinCharacters::Get();
-	if (state->problems.empty())
+	auto problems = SkinCharacters::Get()->problems;
+	const auto races = SkinRaces::Get();
+	problems.insert(problems.end(), races->problems.begin(), races->problems.end());
+	if (problems.empty())
 		return;
-	const auto message = I18n::GetSingleton()->Format("feature.skin.character_problems", { { "count", std::to_string(state->problems.size()) } },
-		"{count} character files are ignored. Click for details.");
+	const auto message = I18n::GetSingleton()->Format("feature.skin.file_problems", { { "count", std::to_string(problems.size()) } },
+		"{count} character or race files are ignored. Click for details.");
 	if (Util::StatusBanner(ICON_TI_ALERT_TRIANGLE, message.c_str(), Util::Colors::GetWarning()))
 		editor.showProblems = !editor.showProblems;
 	if (!editor.showProblems)
 		return;
 	ImGui::Indent();
-	for (const auto& problem : state->problems) {
+	for (const auto& problem : problems) {
 		BrowserUI::MetaText(UTF8(problem.file.filename()).c_str());
 		Util::Text::WrappedSecondary("%s", problem.diagnostic.c_str());
 	}
@@ -265,6 +267,8 @@ void Skin::DrawMaterialEditor()
 		const auto& io = ImGui::GetIO();
 		if (!io.WantTextInput && io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false) && LayerAvailable(editor.layer) && LayerDirty(editor.layer))
 			SaveLayer();
+		editor.identity = SkinRaces::IdentityOf(editor.actor.get().get());
+		editor.race = SkinRaces::Resolve(*SkinRaces::Get(), editor.identity, editor.key);
 		DrawTargetBar();
 		DrawProblems();
 		ImGui::Spacing();

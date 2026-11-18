@@ -6,6 +6,7 @@
 #include "Skin/Editor/TextureTools.h"
 #include "Skin/Material/Library.h"
 #include "Skin/Persistence/Characters.h"
+#include "Skin/Persistence/Races.h"
 #include "Skin/Runtime/Surfaces.h"
 #include "Skin/Runtime/Textures.h"
 
@@ -86,6 +87,7 @@ struct Skin : Feature
 	enum class Layer
 	{
 		Material,          ///< The texture material file shared by everyone showing the texture.
+		Race,              ///< Files for the character's race and sex. Read-only in the editor.
 		CharacterAll,      ///< Scalars applied to every skin surface of one character.
 		CharacterMaterial  ///< Changes applied to one character while it shows one texture.
 	};
@@ -113,6 +115,7 @@ private:
 		RE::NiAVObject* parent = nullptr;
 		RE::ActorHandle actor;
 		std::string target;  ///< `SkinCharacters::Target::key` of the owner; empty when it has none.
+		SkinRaces::Identity identity;
 		std::string key;
 		SkinMaterials::Material effective;
 		std::array<std::shared_ptr<TextureEntry>, SkinMaterials::TextureCount> textures;
@@ -163,6 +166,8 @@ private:
 		std::string fingerprintWarning;
 		bool recordFingerprint = true;
 		SkinCharacters::Target draftTarget;
+		SkinRaces::Identity identity;
+		SkinMaterials::Changes race;  ///< What race and sex files set for the selected character and texture.
 		SkinCharacters::Customization character, characterBaseline;
 		std::vector<Draft> undo, redo;
 		SkinEditor::TextureTools tools;
@@ -204,8 +209,8 @@ private:
 	SkinLibrary::Pointer FindMaterial(const std::string& a_key);
 	SkinMaterials::Material BaseMaterial(const std::string& a_key);
 	const SkinCharacters::Customization* FindCustomization(const std::string& a_target, const SkinCharacters::State& a_state) const;
-	SkinMaterials::Material Compose(const std::string& a_key, const SkinCharacters::Customization* a_customization, Layer a_upTo);
-	void Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_state);
+	SkinMaterials::Material Compose(const std::string& a_key, const SkinMaterials::Changes& a_race, const SkinCharacters::Customization* a_customization, Layer a_upTo);
+	void Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_characters, const SkinRaces::State& a_races);
 	SkinData MakeData(const SkinMaterials::Material& a_material, bool a_head) const;
 	GeometryEntry& Observe(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_property);
 
@@ -234,6 +239,7 @@ private:
 	void Redo();
 	SkinMaterials::Changes* LayerChanges(Layer a_layer, bool a_create = false);
 	SkinMaterials::Material InheritedMaterial(Layer a_layer);
+	Provenance LayerProvenance(Layer a_layer, const std::function<bool(const SkinMaterials::Changes&)>& a_sets) const;
 	Provenance ParameterProvenance(size_t a_parameter, Layer a_layer) const;
 	Provenance TextureProvenance(size_t a_texture, Layer a_layer) const;
 	void DrawTargetBar();

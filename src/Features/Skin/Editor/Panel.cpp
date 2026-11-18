@@ -131,6 +131,19 @@ void Skin::DrawLayerStack()
 		switch (*a_layer) {
 		case Layer::Material:
 			return T("feature.skin.layer_material_tooltip", "Stored in a file beside the skin texture. Shared by every character, race and outfit that shows the texture.");
+		case Layer::Race:
+			{
+				std::string text = T("feature.skin.layer_race_tooltip", "Files for everyone of a race, a sex or both. They win over the texture material and lose to a character's own file. They are not edited here: write them by hand, or use Copy and share on a character layer to save that character's adjustments as one. Click to open their folder.");
+				if (!editor.identity)
+					return text;
+				std::string files;
+				const auto races = SkinRaces::Get();
+				for (const auto& file : races->files)
+					if (SkinRaces::Matches(file, editor.identity))
+						files += (files.empty() ? "" : ", ") + UTF8(file.file.filename());
+				const char* sex = editor.identity.female ? T("feature.skin.sex_female", "female") : T("feature.skin.sex_male", "male");
+				return text + "\n\n" + (files.empty() ? I18n::GetSingleton()->Format("feature.skin.layer_race_unused", { { "race", editor.identity.race }, { "sex", sex } }, "{race}, {sex}: no file applies.") : I18n::GetSingleton()->Format("feature.skin.layer_race_used", { { "race", editor.identity.race }, { "sex", sex }, { "files", files } }, "{race}, {sex}: {files}"));
+			}
 		case Layer::CharacterAll:
 			return I18n::GetSingleton()->Format("feature.skin.layer_character_all_tooltip", { { "name", name } }, "{name}'s character file: numbers applied to every skin texture this character shows.");
 		default:
@@ -144,7 +157,7 @@ void Skin::DrawLayerStack()
 		if (auto* window = EditorWindow::GetSingleton())
 			window->OpenBaseSettings(GetShortName());
 	Util::AddTooltip(describe(std::nullopt).c_str());
-	for (const auto layer : { Layer::Material, Layer::CharacterAll, Layer::CharacterMaterial }) {
+	for (const auto layer : { Layer::Material, Layer::Race, Layer::CharacterAll, Layer::CharacterMaterial }) {
 		ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
 		ImGui::AlignTextToFramePadding();
 		{
@@ -156,7 +169,12 @@ void Skin::DrawLayerStack()
 		auto tooltip = describe(layer);
 		if (LayerDirty(layer))
 			tooltip += std::string("\n\n") + T("feature.skin.layer_unsaved", "Has unsaved changes.");
-		if (layer == editor.layer) {
+		if (layer == Layer::Race) {
+			ImGui::AlignTextToFramePadding();
+			if (BrowserUI::Link("##folder", LayerLabel(layer)))
+				OpenFolder(SkinRaces::Directory());
+			Util::AddTooltip(tooltip.c_str());
+		} else if (layer == editor.layer) {
 			BrowserUI::Chip("##current", LayerLabel(layer), {}, nullptr, &accent);
 			Util::AddTooltip(tooltip.c_str());
 		} else if (LayerAvailable(layer)) {
@@ -283,6 +301,19 @@ void Skin::DrawLayerToolbar()
 				if (const auto path = ChooseFile(true, CharacterFilter, L"json", std::filesystem::path(editor.actorName.empty() ? "Skin character" : editor.actorName).concat(".json"))) {
 					SkinCharacters::Export(*path, editor.draftTarget, editor.character);
 					Notify(T("feature.skin.character_copy_saved", "Copy saved. Share any custom DDS files it refers to alongside it."));
+				}
+			}
+			{
+				Util::DisableGuard disabled(!editor.identity);
+				if (ImGui::MenuItem(T("feature.skin.export_race_file", "Save as a race and sex file..."))) {
+					std::error_code ignored;
+					std::filesystem::create_directories(SkinRaces::Directory(), ignored);
+					const auto name = std::format("{} {}.json", editor.identity.race, editor.identity.female ? "female" : "male");
+					if (const auto path = ChooseFile(true, CharacterFilter, L"json", std::filesystem::absolute(SkinRaces::Directory()) / name)) {
+						SkinRaces::Export(*path, editor.identity, editor.character);
+						ReloadResources();
+						Notify(T("feature.skin.race_file_saved", "Saved. It applies to everyone of this race and sex while it stays in the race files folder."));
+					}
 				}
 			}
 			if (ImGui::MenuItem(T("feature.skin.open_character_folder_v2", "Open folder")))

@@ -129,6 +129,8 @@ namespace SkinMaterials
 	void Validate(const Material& a_material);
 	void Validate(const Changes& a_changes);
 	Material Apply(Material a_base, const Changes& a_changes);
+	/// Stacks two sets of changes: whatever `a_over` sets replaces the value below it.
+	Changes Merge(Changes a_base, const Changes& a_over);
 	Material Resolve(Material a_material, const Parameters& a_defaults);
 	/// Drops texture edits; used for the whole-character layer, which cannot carry UV-bound data.
 	Changes ScalarsOnly(Changes a_changes);

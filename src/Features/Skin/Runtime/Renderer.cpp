@@ -39,6 +39,7 @@ void Skin::DataLoaded()
 {
 	std::lock_guard lock(mutex);
 	SkinCharacters::Reload();
+	SkinRaces::Reload();
 	Invalidate(true);
 }
 
@@ -46,6 +47,7 @@ void Skin::ReloadResources()
 {
 	std::lock_guard lock(mutex);
 	SkinCharacters::Reload();
+	SkinRaces::Reload();
 	Invalidate(true);
 	editor.thumbnailKey.clear();
 	// Files may have been edited outside the game. Drafts without unsaved changes follow the files.
@@ -117,10 +119,14 @@ const SkinCharacters::Customization* Skin::FindCustomization(const std::string& 
 	return character ? &character->customization : nullptr;
 }
 
-SkinMaterials::Material Skin::Compose(const std::string& a_key, const SkinCharacters::Customization* a_customization, Layer a_upTo)
+SkinMaterials::Material Skin::Compose(const std::string& a_key, const SkinMaterials::Changes& a_race, const SkinCharacters::Customization* a_customization, Layer a_upTo)
 {
 	auto material = BaseMaterial(a_key);
-	if (!a_customization || a_upTo == Layer::Material)
+	if (a_upTo == Layer::Material)
+		return material;
+	if (!a_race.Empty())
+		material = Apply(material, a_race);
+	if (!a_customization || a_upTo == Layer::Race)
 		return material;
 	material = Apply(material, ScalarsOnly(a_customization->all));
 	if (a_upTo == Layer::CharacterMaterial)
@@ -148,6 +154,7 @@ Skin::GeometryEntry& Skin::Observe(RE::BSGeometry* a_geometry, RE::BSShaderPrope
 		entry.parent = a_geometry->parent;
 		entry.actor = actorHandle;
 		entry.target = SkinCharacters::TargetOf(actor).key;
+		entry.identity = SkinRaces::IdentityOf(actor);
 		entry.key = SkinSurfaces::Key(a_property);
 		entry.head = SkinSurfaces::IsHead(a_geometry);
 		entry.thickness = SkinSurfaces::HasThickness(a_property);
@@ -156,7 +163,7 @@ Skin::GeometryEntry& Skin::Observe(RE::BSGeometry* a_geometry, RE::BSShaderPrope
 	return entry;
 }
 
-void Skin::Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_state)
+void Skin::Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_characters, const SkinRaces::State& a_races)
 {
 	a_entry.diagnostic.clear();
 	a_entry.textures = {};
@@ -164,7 +171,7 @@ void Skin::Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_state)
 		const auto source = FindMaterial(a_entry.key);
 		if (source->definition.status == Status::Invalid)
 			a_entry.diagnostic = source->path + ": " + source->definition.diagnostic + " ";
-		a_entry.effective = Resolve(Compose(a_entry.key, FindCustomization(a_entry.target, a_state), Layer::CharacterMaterial), settings.DefaultProfile);
+		a_entry.effective = Resolve(Compose(a_entry.key, SkinRaces::Resolve(a_races, a_entry.identity, a_entry.key), FindCustomization(a_entry.target, a_characters), Layer::CharacterMaterial), settings.DefaultProfile);
 		for (size_t i = 0; i < a_entry.textures.size(); ++i) {
 			try {
 				a_entry.textures[i] = RequestTexture(NormalizeTexturePath(a_entry.effective.textures[i]));
@@ -182,7 +189,7 @@ void Skin::Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_state)
 		a_entry.diagnostic = e.what();
 	}
 	a_entry.revision = revision;
-	a_entry.characterRevision = a_state.revision;
+	a_entry.characterRevision = a_characters.revision;
 	a_entry.ready = true;
 }
 
@@ -190,6 +197,7 @@ void Skin::Prepass()
 {
 	std::lock_guard lock(mutex);
 	const auto characters = SkinCharacters::Get();
+	const auto races = SkinRaces::Get();
 	RestoreSampler();
 	const bool open = EditorWindow::GetSingleton()->open;
 	if (editor.open != open) {
@@ -210,7 +218,7 @@ void Skin::Prepass()
 			continue;
 		}
 		if (!entry.ready || entry.revision != revision || entry.characterRevision != characters->revision)
-			Prepare(entry, *characters);
+			Prepare(entry, *characters, *races);
 	}
 	for (auto& [path, entry] : textures) {
 		if (!entry->prepared) {

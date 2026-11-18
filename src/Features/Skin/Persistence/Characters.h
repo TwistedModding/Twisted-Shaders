@@ -10,6 +10,7 @@
 namespace SkinCharacters
 {
 	inline constexpr const char* Format = "CommunityShaders.SkinCharacter";
+	inline constexpr uint32_t Version = 1;
 
 	struct Customization
 	{
@@ -63,4 +64,18 @@ namespace SkinCharacters
 	Customization Import(const std::filesystem::path& a_path);
 	/// Writes a copy for sharing, without changing what the game uses.
 	void Export(const std::filesystem::path& a_path, const Target& a_target, const Customization& a_customization);
+
+	// Shared by every kind of adjustment file.
+
+	std::string Lower(std::string_view a_text);
+	/// Parses a JSON file of at most 1 MiB. Comments are accepted.
+	json ReadFile(const std::filesystem::path& a_path);
+	/// The .json files directly inside a folder, ordered by file name without regard to case.
+	std::vector<std::filesystem::path> ListFiles(const std::filesystem::path& a_root, std::vector<Problem>& a_problems);
+	/// Checks "format" and "version", then reads "name", "all" and "materials".
+	Customization DecodeCustomization(const json& a_value, const char* a_format);
+	/// Drops empty entries and checks every value and limit. Throws when the adjustments cannot be saved.
+	void Normalize(Customization& a_customization);
+	/// The text of a file: `a_header` (its format, version and what it applies to) followed by the adjustments.
+	std::string EncodeCustomization(nlohmann::ordered_json a_header, const Customization& a_value);
 }

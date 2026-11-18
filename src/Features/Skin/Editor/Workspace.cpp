@@ -49,6 +49,8 @@ bool Skin::LayerDirty(Layer a_layer) const
 	switch (a_layer) {
 	case Layer::Material:
 		return MaterialDirty();
+	case Layer::Race:
+		return false;
 	case Layer::CharacterAll:
 		return CharacterDirty() && editor.character.all != editor.characterBaseline.all;
 	default:
@@ -66,6 +68,8 @@ bool Skin::LayerDirty(Layer a_layer) const
 
 bool Skin::LayerAvailable(Layer a_layer) const
 {
+	if (a_layer == Layer::Race)
+		return false;
 	return a_layer == Layer::Material ? !editor.key.empty() : bool(editor.draftTarget) && (a_layer == Layer::CharacterAll || !editor.key.empty());
 }
 
@@ -74,6 +78,8 @@ const char* Skin::LayerLabel(Layer a_layer) const
 	switch (a_layer) {
 	case Layer::Material:
 		return T("feature.skin.layer_material", "Texture material");
+	case Layer::Race:
+		return T("feature.skin.layer_race", "Race and sex files");
 	case Layer::CharacterAll:
 		return T("feature.skin.layer_character_all", "Whole character");
 	default:
@@ -336,6 +342,8 @@ SkinMaterials::Changes* Skin::LayerChanges(Layer a_layer, bool a_create)
 	switch (a_layer) {
 	case Layer::Material:
 		return &editor.material;
+	case Layer::Race:
+		return nullptr;
 	case Layer::CharacterAll:
 		return &editor.character.all;
 	default:
@@ -354,25 +362,26 @@ SkinMaterials::Material Skin::InheritedMaterial(Layer a_layer)
 	case Layer::Material:
 		return Resolve({}, settings.DefaultProfile);
 	case Layer::CharacterAll:
-		return Resolve(BaseMaterial(editor.key), settings.DefaultProfile);
+		return Resolve(Compose(editor.key, editor.race, nullptr, Layer::Race), settings.DefaultProfile);
 	default:
-		return Resolve(Apply(BaseMaterial(editor.key), ScalarsOnly(editor.character.all)), settings.DefaultProfile);
+		return Resolve(Compose(editor.key, editor.race, &editor.character, Layer::CharacterAll), settings.DefaultProfile);
 	}
 }
 
-Skin::Provenance Skin::ParameterProvenance(size_t a_parameter, Layer a_layer) const
+Skin::Provenance Skin::LayerProvenance(Layer a_layer, const std::function<bool(const SkinMaterials::Changes&)>& a_sets) const
 {
-	std::array<bool, 3> set{};
-	set[0] = editor.material.parameters[a_parameter].has_value();
+	std::array<bool, 4> set{};
+	set[static_cast<size_t>(Layer::Material)] = a_sets(editor.material);
+	set[static_cast<size_t>(Layer::Race)] = a_sets(editor.race);
 	if (editor.draftTarget) {
-		set[1] = editor.character.all.parameters[a_parameter].has_value();
+		set[static_cast<size_t>(Layer::CharacterAll)] = a_sets(editor.character.all);
 		const auto found = editor.character.materials.find(editor.key);
-		set[2] = found != editor.character.materials.end() && found->second.parameters[a_parameter].has_value();
+		set[static_cast<size_t>(Layer::CharacterMaterial)] = found != editor.character.materials.end() && a_sets(found->second);
 	}
 	Provenance result;
 	const auto current = static_cast<size_t>(a_layer);
 	result.own = set[current];
-	for (size_t layer = 2; layer > current; --layer)
+	for (size_t layer = set.size() - 1; layer > current; --layer)
 		if (set[layer]) {
 			result.overriddenBy = static_cast<Layer>(layer);
 			break;
@@ -385,21 +394,13 @@ Skin::Provenance Skin::ParameterProvenance(size_t a_parameter, Layer a_layer) co
 	return result;
 }
 
+Skin::Provenance Skin::ParameterProvenance(size_t a_parameter, Layer a_layer) const
+{
+	return LayerProvenance(a_layer, [a_parameter](const Changes& a_changes) { return a_changes.parameters[a_parameter].has_value(); });
+}
+
 Skin::Provenance Skin::TextureProvenance(size_t a_texture, Layer a_layer) const
 {
-	// Whole-character adjustments cannot hold textures, so only the texture material and the per-texture layer compete.
-	std::array<bool, 3> set{};
-	set[0] = editor.material.textures[a_texture].mode != TextureMode::Inherit;
-	if (editor.draftTarget) {
-		const auto found = editor.character.materials.find(editor.key);
-		set[2] = found != editor.character.materials.end() && found->second.textures[a_texture].mode != TextureMode::Inherit;
-	}
-	Provenance result;
-	const auto current = static_cast<size_t>(a_layer);
-	result.own = set[current];
-	if (current < 2 && set[2])
-		result.overriddenBy = Layer::CharacterMaterial;
-	if (current > 0 && set[0])
-		result.inheritedFrom = Layer::Material;
-	return result;
+	// Whole-character adjustments never hold textures, so that layer simply never sets one.
+	return LayerProvenance(a_layer, [a_texture](const Changes& a_changes) { return a_changes.textures[a_texture].mode != TextureMode::Inherit; });
 }

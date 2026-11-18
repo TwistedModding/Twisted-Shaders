@@ -261,6 +261,17 @@ namespace SkinMaterials
 		return a_base;
 	}
 
+	Changes Merge(Changes a_base, const Changes& a_over)
+	{
+		for (size_t i = 0; i < ParameterCount; ++i)
+			if (a_over.parameters[i])
+				a_base.parameters[i] = a_over.parameters[i];
+		for (size_t i = 0; i < TextureCount; ++i)
+			if (a_over.textures[i].mode != TextureMode::Inherit)
+				a_base.textures[i] = a_over.textures[i];
+		return a_base;
+	}
+
 	Material Resolve(Material a_material, const Parameters& a_defaults)
 	{
 		for (size_t i = 0; i < ParameterCount; ++i)

@@ -31,7 +31,7 @@ Open **CS Editor → Skin Editor**. The page works like the Scene Manager: a lis
 
 1. Choose **Player**, or click an NPC in the console and choose **Console selection**.
 2. The left column lists every skin texture the character shows, grouped by head, body, hands and feet. Under each name it says where the texture appears, including outfits and first person. The dot in front describes its material: green, it has a material file; blue, saved this session; red, the file has a mistake and is ignored; hollow, common settings only. Select a texture.
-3. The breadcrumb above the controls reads **Common › Texture material › Whole character › Character on this texture**. **Texture material** is highlighted: you are editing the material shared by everyone who shows this texture.
+3. The breadcrumb above the controls reads **Common › Texture material › Race and sex files › Whole character › Character on this texture**. **Texture material** is highlighted: you are editing the material shared by everyone who shows this texture.
 4. Pick a category (**Textures**, **Dual specular lobes**, **Fuzz and edges**, **Transmission and SSS**, **Detail normals**, **Wet response**) and change values. Changing a value sets it on this layer, and the box in front of it ticks and turns green. Untick it, or right-click and choose **Inherit again**, to go back to the common settings. Hover a name to see where its value comes from.
 5. Watch the result. While the editor is open, your draft is shown on **everything that uses this texture**, on every loaded character, exactly as it will look after saving. The droplet button tests a fixed wetness level.
 6. Save with the disk button or **Ctrl+S**. The line under the breadcrumb shows where the file goes: beside the texture under the game's Data folder (with Mod Organizer, in Overwrite). **Change folder** writes into your own mod instead; it is remembered, and the texture tools write there too.
@@ -113,6 +113,15 @@ The player file applies to whichever character you are playing. To keep several 
 If the character stops showing a texture, for example after a race change, its adjustments stay in the list under **Adjusted, not shown now** and return if the texture returns. Select one to edit or clear it.
 
 **Copy and share** also has **Save a copy...** for sharing and **Open folder**. Texture-specific entries take effect wherever the same texture is shown. If a character file has a mistake, a banner at the top of the page says so; click it for the reason.
+
+## Adjust a whole race or sex
+
+Use this when everyone of a race, a sex or both should share a look, for example with OSkin NG handing each race its own skin packs.
+
+1. Tune one character of that race and sex on the character layers, as above.
+2. Choose **Copy and share → Save as a race and sex file...** and keep the suggested folder, `Data/SKSE/Plugins/CommunityShaders/AdvancedSkin/Races`.
+
+The file applies to every character of that race and sex, above the texture material and below a character's own file. Textures inside an OSkin NG pack are recorded by their usual path, so the file covers every pack given to the race. Edit the file by hand to list more races, or to drop the race or the sex so it matches more widely; the [file format](advanced-skin-materials.md#race-and-sex-files) is in the technical reference. The **Race and sex files** entry in the breadcrumb is read-only: its tooltip shows the selected character's race, sex and the files that apply, and clicking it opens the folder.
 
 ## Package and check
 
