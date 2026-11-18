@@ -14,7 +14,10 @@ namespace Skin
 	{
 		const float3 dNdx = ddx(N);
 		const float3 dNdy = ddy(N);
-		return length(float2(dot(dNdx, dNdx), dot(dNdy, dNdy)));
+		float curvature = length(float2(dot(dNdx, dNdx), dot(dNdy, dNdy)));
+		// The derivatives are undefined where the 2x2 quad straddles a silhouette. The spike
+		// they produce is far above real skin curvature, so it is faded out and the pixel shades as flat.
+		return curvature * (1.0 - smoothstep(0.25, 1.0, curvature));
 	}
 
 #if defined(PSHADER)
