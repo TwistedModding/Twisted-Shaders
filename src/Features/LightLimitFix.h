@@ -137,6 +137,7 @@ public:
 	static constexpr uint32_t LOCAL_SHADOW_MIN_RESOLUTION = 128;
 	static constexpr float LOCAL_SHADOW_FILTER_SCALE_MIN = 0.25f;
 	static constexpr float LOCAL_SHADOW_FILTER_SCALE_MAX = 2.0f;
+	static constexpr float SHADOW_NORMAL_OFFSET_MAX = 4.0f;
 	static constexpr float LOCAL_SHADOW_MAX_POISSON_RADIUS = 16.0f;
 	/** @brief Base depth bias per engine texel, scaled by the light's shadowBiasScale to match the engine's own bias. */
 	static constexpr float LOCAL_SHADOW_DEPTH_BIAS = 0.00025f;
@@ -251,7 +252,8 @@ public:
 	{
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
-		float pad0[2];
+		float ShadowNormalOffset;
+		float pad0;
 		uint ClusterSize[4];
 		uint EnableLocalShadows;
 		uint LocalShadowSamples;
@@ -402,6 +404,8 @@ public:
 	bool IsLocalShadowCacheActive() const { return IsLocalShadowsEnabled() && localShadowCache; }
 	/** @brief Draws the experimental local shadow settings. */
 	void DrawLocalShadowSettings();
+	/** @brief Draws the settings for the game's own shadow-casting lights. */
+	void DrawShadowQualitySettings();
 	void DrawLightAttachSettings();
 	/** @brief Compiles LocalShadowCopyCS and its constant buffer on first use; false when compilation failed. */
 	bool EnsureLocalShadowCopyShader();
@@ -480,6 +484,7 @@ public:
 		uint LocalShadowResolution = 0;
 		uint LocalShadowSamples = 8;
 		float LocalShadowFilterScale = 1.0f;
+		float ShadowNormalOffset = 1.0f;
 
 		// Light attach gate: skips the engine's per-frame attach walk for unchanged dynamic lights.
 		bool SkipRedundantLightAttach = true;

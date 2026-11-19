@@ -399,6 +399,33 @@ float SampleDualParaboloidShadowPCF(Texture2DArray<float4> tex, SamplerCompariso
 	return visibility / ShadowPCFSampleCount;
 }
 
+#	if defined(RENDER_SHADOWMASK_ANY) && !defined(RENDER_SHADOWMASK)
+// How far to move a shadow lookup off its surface, along the geometric normal and furthest at
+// grazing angles. The normal comes from screen derivatives, so call this outside any branch.
+// toLight is unit length and in the same space as position; distance is the receiver's
+// distance from the light, which a shadow texel's footprint grows with.
+float3 GetShadowNormalOffset(float3 position, float3 toLight, float distance)
+{
+	const float scale = SharedData::lightLimitFixSettings.ShadowNormalOffset;
+	float3 normal = cross(ddx(position), ddy(position));
+	const float lengthSquared = dot(normal, normal);
+	if (scale <= 0.0 || lengthSquared < 1e-12)
+		return 0;
+	normal *= rsqrt(lengthSquared);
+
+	const float NdotL = dot(normal, toLight);
+	const float grazing = sqrt(saturate(1.0 - NdotL * NdotL)) + 0.15;
+	return normal * (sign(NdotL) * distance * 0.009 * grazing * scale);
+}
+
+// For a point light, which sits at the origin of its light space.
+float3 ApplyPointShadowNormalOffset(float3 positionLS)
+{
+	const float distance = length(positionLS);
+	return positionLS + GetShadowNormalOffset(positionLS, -positionLS / max(distance, 1e-4), distance);
+}
+#	endif
+
 #	if defined(RENDER_SHADOWMASK)
 float SampleCascadeShadow(float3 positionMS, uint cascadeIndex, float depthBias, float2x2 rotationMatrix)
 {
@@ -589,7 +616,13 @@ PS_OUTPUT main(PS_INPUT input)
 		shadowColor.xyzw = lerp(1.0 * !SharedData::InInterior, shadowVisibility, fadeFactor * fadeIn);
 	}
 #		elif defined(RENDER_SHADOWMASKSPOT)
-	float4 positionLS = mul(transpose(ShadowMapProj[0]), float4(positionMS.xyz, 1));
+	// Offset in model space and project the result: a spot light's projection has perspective.
+	// Its third row is the depth gradient, so the light lies against it, and w is the depth
+	// along the light's axis.
+	const float4x4 shadowMapProj = transpose(ShadowMapProj[0]);
+	const float lightDepth = abs(dot(shadowMapProj[3], float4(positionMS.xyz, 1)));
+	const float3 lookupPositionMS = positionMS.xyz + GetShadowNormalOffset(positionMS.xyz, -normalize(shadowMapProj[2].xyz), lightDepth);
+	float4 positionLS = mul(shadowMapProj, float4(lookupPositionMS, 1));
 	positionLS.xyz /= positionLS.w;
 	float2 shadowMapUv = positionLS.xy * 0.5 + 0.5;
 	float shadowBaseVisibility = 0;
@@ -635,8 +668,11 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float shadowVisibility = 0;
 
+	// Ahead of the hemisphere test, where the derivatives are defined for the whole quad
+	const float lightW = abs(unadjustedPositionLS.w) < 1e-6 ? 1e-6 : unadjustedPositionLS.w;
+	const float3 positionLS = ApplyPointShadowNormalOffset(unadjustedPositionLS.xyz / lightW);
+
 	if (unadjustedPositionLS.z * 0.5 + 0.5 >= 0) {
-		float3 positionLS = unadjustedPositionLS.xyz / unadjustedPositionLS.w;
 		float3 lightDirection = normalize(normalize(positionLS) + float3(0, 0, 1));
 		float2 shadowMapUv = lightDirection.xy / lightDirection.z * 0.5 + 0.5;
 		float shadowMapCompareValue = saturate(length(positionLS) / ShadowLightParam.x) - AlphaTestRef.y;
@@ -658,7 +694,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	shadowColor.xyzw = fadeFactor * shadowVisibility;
 #		elif defined(RENDER_SHADOWMASKDPB)
-	float3 positionLS = mul(transpose(ShadowMapProj[0]), float4(positionMS.xyz, 1)).xyz;
+	float3 positionLS = ApplyPointShadowNormalOffset(mul(transpose(ShadowMapProj[0]), float4(positionMS.xyz, 1)).xyz);
 
 	bool lowerHalf = positionLS.z * 0.5 + 0.5 < 0;
 	float3 normalizedPositionLS = normalize(positionLS);

@@ -92,7 +92,8 @@ namespace SharedData
 	{
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
-		float2 pad0;
+		float ShadowNormalOffset;
+		float pad0;
 		uint4 ClusterSize;
 		uint EnableLocalShadows;
 		uint LocalShadowSamples;

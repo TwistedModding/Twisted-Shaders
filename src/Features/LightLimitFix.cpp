@@ -29,6 +29,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LocalShadowResolution,
 	LocalShadowSamples,
 	LocalShadowFilterScale,
+	ShadowNormalOffset,
 	SkipRedundantLightAttach)
 
 static constexpr uint CLUSTER_MAX_LIGHTS = 128;
@@ -92,6 +93,21 @@ void LightLimitFix::DrawLocalShadowSettings()
 	ImGui::Spacing();
 }
 
+void LightLimitFix::DrawShadowQualitySettings()
+{
+	ImGui::SeparatorText(T(TKEY("shadow_quality"), "Shadow Quality"));
+
+	ImGui::SliderFloat(T(TKEY("shadow_normal_offset"), "Shadow Normal Offset"), &settings.ShadowNormalOffset, 0.0f, SHADOW_NORMAL_OFFSET_MAX, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("shadow_normal_offset_tooltip"),
+							  "Removes the striping (shadow acne) on curved surfaces such as bodies under the game's shadow-casting point and spot lights.\n"
+							  "The shadow lookup is moved along the surface normal instead of adding depth bias, so shadows stay attached where objects meet surfaces. With this on, fShadowDirectionalBiasScale in the game INI can be set to 0.\n"
+							  "0 turns it off. High values detach shadows and can leak light at edges."));
+	}
+
+	ImGui::Spacing();
+}
+
 void LightLimitFix::DrawLightAttachSettings()
 {
 	Util::DisableGuard disableUnsupported(!LightAttach::IsSupported());
@@ -113,6 +129,8 @@ void LightLimitFix::DrawSettings()
 	DrawLightAttachSettings();
 
 	ImGui::Spacing();
+
+	DrawShadowQualitySettings();
 
 	DrawLocalShadowSettings();
 }
@@ -186,6 +204,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	PerFrame perFrame{};
 	perFrame.EnableLightsVisualisation = settings.EnableLightsVisualisation;
 	perFrame.LightsVisualisationMode = settings.LightsVisualisationMode;
+	perFrame.ShadowNormalOffset = std::isfinite(settings.ShadowNormalOffset) ? std::clamp(settings.ShadowNormalOffset, 0.0f, SHADOW_NORMAL_OFFSET_MAX) : 0.0f;
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);
 	if (!IsLocalShadowsEnabled())
 		return perFrame;
