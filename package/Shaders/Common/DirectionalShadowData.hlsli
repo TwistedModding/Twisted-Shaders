@@ -41,6 +41,18 @@ namespace DirectionalShadows
 		return GetLane(shadowData.EndSplitDistances, max(shadowData.CascadeCount, 1u) - 1);
 	}
 
+	// The cascade containing `depth`. `depth` and the split planes must be in the same space.
+	uint GetCascade(float4 endSplits, uint cascadeCount, float depth)
+	{
+		uint cascade = 0;
+		[unroll] for (uint i = 1; i < 4; i++)
+		{
+			if (i < cascadeCount && depth > endSplits[i - 1])
+				cascade = i;
+		}
+		return cascade;
+	}
+
 	// Picks the cascade containing `depth`, the next cascade, and how far `depth` is through
 	// the band where the two overlap. `depth` and the split planes must be in the same space.
 	// When there is nothing to blend toward, the secondary equals the primary and the blend is 0.
@@ -48,12 +60,7 @@ namespace DirectionalShadows
 		out uint primaryCascade, out uint secondaryCascade, out float blend)
 	{
 		cascadeCount = clamp(cascadeCount, 1u, 4u);
-		primaryCascade = 0;
-		[unroll] for (uint i = 1; i < 4; i++)
-		{
-			if (i < cascadeCount && depth > endSplits[i - 1])
-				primaryCascade = i;
-		}
+		primaryCascade = GetCascade(endSplits, cascadeCount, depth);
 		secondaryCascade = min(primaryCascade + 1, cascadeCount - 1);
 		blend = 0.0;
 		if (secondaryCascade != primaryCascade) {

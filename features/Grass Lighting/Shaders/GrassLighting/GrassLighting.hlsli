@@ -13,9 +13,9 @@ namespace GrassLighting
 		reflectionAlbedo = albedo * reflectionWeight;
 	}
 
-	float3 GetLightSpecularInput(float3 L, float3 V, float3 N, float3 lightColor, float shininess, float3 F0)
+	float3 GetLightSpecularInput(float3 L, float3 V, float3 N, float3 lightColor, float shininess, float3 F0, float2 disk = float2(0.0, 1.0))
 	{
-		float3 H = normalize(V + L);
+		float3 H = normalize(V + LightDisk::SpecularDirection(N, V, L, disk));
 #if defined(VANILLA_FRESNEL)
 		if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGXOnGrass) {
 			float roughness = saturate(1.0 - shininess * 0.01);
@@ -33,7 +33,7 @@ namespace GrassLighting
 		// log2(0) times a zero shininess is NaN
 		float HdotN = max(saturate(dot(H, N)), 1e-6);
 
-		float lightColorMultiplier = exp2(shininess * log2(HdotN));
+		float lightColorMultiplier = exp2(shininess * log2(HdotN)) * LightDisk::PowerLobeNormalization(0.25 * shininess, disk);
 		return lightColor * lightColorMultiplier.xxx;
 	}
 
@@ -76,7 +76,8 @@ namespace GrassLighting
 		float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
 
 		// construct a scale-invariant frame
-		float invmax = rsqrt(max(dot(T, T), dot(B, B)));
+		float maxLengthSq = max(dot(T, T), dot(B, B));
+		float invmax = rsqrt(maxLengthSq == 0.0 ? 1.0 : maxLengthSq);
 		return float3x3(T * invmax, B * invmax, N);
 	}
 }
