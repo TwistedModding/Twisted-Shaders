@@ -27,6 +27,7 @@
 #include <fstream>
 #include <imgui.h>
 #include <nlohmann/json.hpp>
+#include <ranges>
 #include <span>
 #include <stb_image.h>
 #include <vector>
@@ -57,8 +58,6 @@ namespace
 	constexpr const char* kDefaultPacksSeenKey = "defaultPacksSeen";
 	/// Packs shipped with features, best first; each is a candidate only with its requiredFeatures installed.
 	constexpr std::array<std::string_view, 2> kDefaultPackIds = { "Default Physical Sky", "Default Post Processing" };
-	/// Where an Effects 11 Legacy install or a real ENB keeps enbseries.ini, relative to the game folder.
-	constexpr std::array<const char*, 2> kEnbSeriesRoots = { ".", "Data" };
 
 	/** @brief Whether a pack id names one of the shipped default packs. */
 	bool IsDefaultPackId(const std::string& id)
@@ -77,15 +76,6 @@ namespace
 			return std::filesystem::exists(Util::PathHelpers::GetFeatureIniPath(shortName), ec);
 		});
 		return installed ? std::optional(std::move(manifest)) : std::nullopt;
-	}
-
-	/** @brief Whether an enbseries.ini sits in the game or Data folder, meaning the user already runs an ENB-style preset. */
-	bool HasEnbSeriesInstall()
-	{
-		std::error_code ec;
-		return std::ranges::any_of(kEnbSeriesRoots, [&](const char* root) {
-			return std::filesystem::exists(std::filesystem::path(root) / PresetManager::kEnbSeriesIniName, ec);
-		});
 	}
 
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
@@ -743,6 +733,7 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 
 	// A Baseline-only pack is its own layer, so it must not displace the active Effects 11 / CS pack.
 	if (appliedAny) {
+		RemoveReplaceableBaselines(id);
 		// The scene layer always follows the active pack, so a pack without scene files clears it.
 		activePackId = id;
 		globals::features::sceneManager.ReloadOverwrites();
@@ -803,7 +794,8 @@ std::optional<json> UnifiedPresetCatalog::ApplyDefaultPackIfNew()
 
 	// Another default pack in use is replaced by a better one; anything the user picked is left alone.
 	const bool otherPresetInUse = (!activePackId.empty() && !IsDefaultPackId(activePackId)) ||
-	                              !std::ranges::all_of(baselinePackIds, IsDefaultPackId) || HasEnbSeriesInstall();
+	                              !std::ranges::all_of(baselinePackIds, IsDefaultPackId) ||
+	                              PresetManager::GetSingleton().HasLegacyInstall();
 	if (!bestIsNew || otherPresetInUse) {
 		SaveActiveState();
 		return std::nullopt;
@@ -946,6 +938,45 @@ bool UnifiedPresetCatalog::RemoveBaseline(const std::string& id)
 	globals::state->ReapplySettingsLayers();
 	logger::info("[Presets] Removed Baseline pack '{}'", id);
 	return true;
+}
+
+void UnifiedPresetCatalog::RemoveReplaceableBaselines(const std::string& keepId)
+{
+	std::vector<const PackInfo*> removed;
+	// Copied because RemoveBaseline edits the list.
+	for (const auto& id : std::vector<std::string>(baselinePackIds)) {
+		const auto* pack = FindPack(id);
+		if (id == keepId || !pack || !pack->HasReplaceablePayload())
+			continue;
+		RemoveBaseline(id);
+		removed.push_back(pack);
+	}
+
+	// The highest-priority surviving pack that sets a toggle keeps owning it.
+	const auto survivingToggle = [this](const std::string& featureName) -> std::optional<bool> {
+		for (const auto& id : baselinePackIds | std::views::reverse) {
+			const auto* pack = FindPack(id);
+			if (!pack)
+				continue;
+			if (const auto it = pack->disableAtBoot.find(featureName); it != pack->disableAtBoot.end())
+				return it->second;
+		}
+		return std::nullopt;
+	};
+	auto* state = globals::state;
+	bool bootTogglesChanged = false;
+	for (const auto* pack : removed) {
+		for (const auto& [featureName, disabled] : pack->disableAtBoot) {
+			// A toggle changed since the pack set it is the user's to keep.
+			if (state->IsFeatureDisabled(featureName) != disabled)
+				continue;
+			const auto* feature = Feature::FindFeatureByShortName(featureName);
+			state->SetFeatureDisabled(featureName, survivingToggle(featureName).value_or(feature && feature->IsDisabledByDefault()));
+			bootTogglesChanged = true;
+		}
+	}
+	if (bootTogglesChanged)
+		state->CheckCoreSettingsChanged();
 }
 
 bool UnifiedPresetCatalog::MoveBaseline(const std::string& id, bool raise)
