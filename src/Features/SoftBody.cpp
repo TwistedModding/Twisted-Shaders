@@ -214,6 +214,7 @@ void SoftBody::BeginFrame()
 	if (device != resourceDevice) {
 		ClearShaderCache();
 		pools = {};
+		surfaceRanges = {};
 		slots.clear();
 		curveBuffer.reset();
 		curveBufferData = {};
@@ -251,21 +252,25 @@ void SoftBody::BeginFrame()
 	});
 	shapes.erase(std::ranges::unique(shapes, {}, byGeometry).begin(), shapes.end());
 
-	std::array<uint32_t, kKinds> records{};
+	std::array<uint32_t, kDynamicKinds> records{};
 	for (auto& entry : shapes) {
 		const auto& shape = *entry.shape;
 		auto& slot = slots[shape.geometry];
 		if (slot.provider != entry.provider || slot.vertexCount != shape.vertexCount || slot.generation != shape.generation) {
+			FreeSurfaceRange(slot);
 			slot = {};
 			slot.provider = entry.provider;
 			slot.vertexCount = shape.vertexCount;
 			slot.generation = shape.generation;
+		} else if (!shape.surfaces) {
+			FreeSurfaceRange(slot);
+			slot.surface = {};
 		}
 		entry.settling = shape.rest && entry.serial != entry.previousSerial && entry.previousSerial != 0 &&
 		                 slot.ranges[kVertices].uploaded == entry.previousSerial && slot.lastDrawn == frame - 1;
-		const bool needsRecords[kKinds] = { !shape.vertices.empty() || entry.settling, !shape.contacts.empty(), shape.surfaces != nullptr };
+		const bool needsRecords[kDynamicKinds] = { !shape.vertices.empty() || entry.settling, !shape.contacts.empty() };
 		bool fits = true;
-		for (size_t kind = 0; kind < kKinds; ++kind) {
+		for (size_t kind = 0; kind < kDynamicKinds; ++kind) {
 			if (!needsRecords[kind])
 				continue;
 			if (shape.vertexCount > UINT_MAX / kRecordSizes[kind] - records[kind]) {
@@ -279,20 +284,25 @@ void SoftBody::BeginFrame()
 
 		slot.seen = frame;
 		entry.slot = &slot;
-		for (size_t kind = 0; kind < kKinds; ++kind) {
+		for (size_t kind = 0; kind < kDynamicKinds; ++kind) {
 			if (needsRecords[kind])
 				records[kind] += shape.vertexCount;
 		}
 	}
-	std::erase_if(slots, [this](const auto& a_slot) { return a_slot.second.seen != frame; });
-	for (size_t kind = 0; kind < kKinds; ++kind) {
+	std::erase_if(slots, [this](const auto& a_slot) {
+		if (a_slot.second.seen == frame)
+			return false;
+		FreeSurfaceRange(a_slot.second);
+		return true;
+	});
+	for (size_t kind = 0; kind < kDynamicKinds; ++kind) {
 		if (records[kind] > pools[kind].capacity)
 			GrowPool(static_cast<Kind>(kind), records[kind]);
 	}
 	std::erase_if(shapes, [this](const FrameShape& a_entry) {
 		if (!a_entry.slot)
 			return true;
-		for (size_t kind = 0; kind < kKinds; ++kind) {
+		for (size_t kind = 0; kind < kDynamicKinds; ++kind) {
 			if (a_entry.first[kind] && *a_entry.first[kind] + a_entry.shape->vertexCount > pools[kind].capacity) {
 				a_entry.slot->ranges = {};
 				return true;
@@ -300,11 +310,12 @@ void SoftBody::BeginFrame()
 		}
 		return false;
 	});
+	AllocateSurfaceRanges();
 
 	cardShapes = 0;
 	for (auto& entry : shapes) {
 		auto& ranges = entry.slot->ranges;
-		for (size_t kind = 0; kind < kKinds; ++kind) {
+		for (size_t kind = 0; kind < kDynamicKinds; ++kind) {
 			auto& range = ranges[kind];
 			if (range.first != entry.first[kind] || range.epoch != pools[kind].epoch)
 				range = { entry.first[kind], pools[kind].epoch };
@@ -338,6 +349,48 @@ void SoftBody::BeginFrame()
 	publishedShapes = static_cast<uint32_t>(shapes.size());
 }
 
+void SoftBody::AllocateSurfaceRanges()
+{
+	const auto allocate = [this](const FrameShape& a_entry) {
+		auto& first = a_entry.slot->surface.first;
+		if (first || !a_entry.shape->surfaces)
+			return true;
+		const auto offset = surfaceRanges.Allocate(a_entry.shape->vertexCount);
+		if (offset == UINT32_MAX)
+			return false;
+		first = offset;
+		return true;
+	};
+
+	uint64_t unplaced = 0;
+	for (const auto& entry : shapes) {
+		if (!allocate(entry))
+			unplaced += entry.shape->vertexCount;
+	}
+	if (!unplaced)
+		return;
+
+	// Grow once for all pending surfaces, keeping the offsets already assigned.
+	const auto capacity = surfaceRanges.Capacity();
+	const auto requested = static_cast<uint32_t>(std::min<uint64_t>(UINT_MAX / kRecordSizes[kSurfaces], capacity + unplaced));
+	if (requested > capacity) {
+		GrowPool(kSurfaces, requested);
+		surfaceRanges.Grow(pools[kSurfaces].capacity);
+	}
+	std::erase_if(shapes, [&](const FrameShape& a_entry) {
+		if (allocate(a_entry))
+			return false;
+		a_entry.slot->ranges = {};
+		return true;
+	});
+}
+
+void SoftBody::FreeSurfaceRange(const Slot& a_slot)
+{
+	if (a_slot.surface.first)
+		surfaceRanges.Free(*a_slot.surface.first, a_slot.vertexCount);
+}
+
 void SoftBody::GrowPool(Kind a_kind, uint32_t a_records)
 try {
 	const UINT stride = kRecordSizes[a_kind];
@@ -350,6 +403,10 @@ try {
 	auto buffer = std::make_unique<Buffer>(desc, nullptr, kPoolNames[a_kind]);
 	buffer->CreateSRV(SoftBodyProviders::ViewOfRecords(capacity));
 	auto& pool = pools[a_kind];
+	if (a_kind == kSurfaces && pool.buffer) {
+		const D3D11_BOX oldRange{ 0, 0, 0, pool.buffer->desc.ByteWidth, 1, 1 };
+		globals::d3d::context->CopySubresourceRegion(buffer->resource.get(), 0, 0, 0, 0, pool.buffer->resource.get(), 0, &oldRange);
+	}
 	pool = { std::move(buffer), capacity, pool.epoch + 1 };
 } catch (const std::exception& a_error) {
 	logger::warn("[Soft Body] Could not allocate {} for {} CPU records: {}", kPoolNames[a_kind], a_records, a_error.what());
@@ -395,7 +452,7 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 
 	auto& vertices = slot.ranges[kVertices];
 	auto& contacts = slot.ranges[kContacts];
-	auto& surfaces = slot.ranges[kSurfaces];
+	auto& surfaces = slot.surface;
 	if (!shape.vertices.empty() && vertices.uploaded != entry->serial) {
 		Upload(kVertices, *vertices.first, shape.vertexCount, shape.vertices.data());
 		vertices.uploaded = entry->serial;
@@ -409,7 +466,7 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	}
 	if (surfaces.first && !surfaces.uploaded) {
 		Upload(kSurfaces, *surfaces.first, shape.vertexCount, shape.surfaces->data());
-		surfaces.uploaded = entry->serial;
+		surfaces.uploaded = true;
 	}
 
 	const bool onCard = shape.vertexView.get() != nullptr;

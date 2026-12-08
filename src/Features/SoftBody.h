@@ -3,6 +3,7 @@
 #include "Buffer.h"
 #include "Feature.h"
 #include "Utils/AsyncShaderSet.h"
+#include "Utils/BufferRangeAllocator.h"
 
 namespace SoftBodyProviders
 {
@@ -78,6 +79,7 @@ private:
 		kSurfaces,
 		kKinds
 	};
+	static constexpr size_t kDynamicKinds = kSurfaces;
 
 	struct RecordPool
 	{
@@ -91,6 +93,12 @@ private:
 		std::optional<uint32_t> first;
 		uint32_t epoch = 0;
 		uint64_t uploaded = 0;
+	};
+
+	struct SurfaceRange
+	{
+		std::optional<uint32_t> first;
+		bool uploaded = false;
 	};
 
 	/// Mirrored by SoftBody::Shape in SoftBody.hlsli.
@@ -111,7 +119,8 @@ private:
 		uint32_t vertexCount = 0;
 		uint32_t generation = 0;
 
-		std::array<RecordRange, kKinds> ranges;
+		std::array<RecordRange, kDynamicKinds> ranges;
+		SurfaceRange surface;
 		std::unique_ptr<ConstantBuffer> shape;
 		ShapeBufferData shapeData{};
 		const void* skeleton = nullptr;
@@ -128,7 +137,7 @@ private:
 		uint64_t serial;
 		uint64_t previousSerial;
 		Slot* slot = nullptr;
-		std::array<std::optional<uint32_t>, kKinds> first{};
+		std::array<std::optional<uint32_t>, kDynamicKinds> first{};
 		bool settling = false;
 	};
 
@@ -152,6 +161,8 @@ private:
 
 	/** @brief Samples each provider once and resolves the frame's geometry owners. */
 	void BeginFrame();
+	void AllocateSurfaceRanges();
+	void FreeSurfaceRange(const Slot& a_slot);
 	/** @brief Grows the pool for one kind of CPU record. */
 	void GrowPool(Kind a_kind, uint32_t a_records);
 	/** @brief Updates a range of a pool. */
@@ -166,6 +177,7 @@ private:
 	std::vector<const FrameShape*> byVertexBuffer;
 	std::vector<uint32_t> contactScratch;
 	std::array<RecordPool, kKinds> pools;
+	Util::BufferRangeAllocator surfaceRanges;
 	ID3D11Device* resourceDevice = nullptr;
 	uint32_t cardShapes = 0;
 	uint32_t sharedDraws = 0;

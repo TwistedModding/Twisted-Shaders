@@ -36,7 +36,7 @@ struct VS_INPUT
 };
 #endif
 
-struct VS_OUTPUT
+struct RasterOutput
 {
 	float4 PositionCS: SV_POSITION0;
 
@@ -75,12 +75,17 @@ struct VS_OUTPUT
 	float Depth: TEXCOORD2;
 #	endif
 #endif
+};
 
 #if defined(SOFT_BODY_UTILITY_CURVE) && defined(SKINNED) && !defined(PSHADER)
+struct VS_OUTPUT : RasterOutput
+{
 	SoftBody::CurvePoint SoftBodyCurve;
 	float3 SoftBodyWorldPosition: TEXCOORD18;
-#endif
 };
+#else
+typedef RasterOutput VS_OUTPUT;
+#endif
 
 #ifdef VSHADER
 cbuffer PerTechnique : register(b0)
@@ -177,7 +182,7 @@ VS_OUTPUT main(VS_INPUT input)
 	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
 	positionWS.xyz += softBody.Offset;
 #				if defined(SOFT_BODY_UTILITY_CURVE)
-	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, mul(softBody.Rotation, Skinned::GetBoneRSMatrix(Bones, boneIndices, boneWeights)), FrameBuffer::CameraViewProj);
+	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, mul(softBody.Rotation, (float3x3)worldMatrix), FrameBuffer::CameraViewProj);
 	vsout.SoftBodyWorldPosition = positionWS.xyz;
 #				endif
 #			endif
@@ -207,9 +212,10 @@ VS_OUTPUT main(VS_INPUT input)
 #		if defined(RENDER_NORMAL)
 	float3 normalVS = float3(1, 1, 1);
 #			if defined(SKINNED)
-	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, boneIndices, boneWeights);
 #				if defined(SOFT_BODY_VS)
-	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
+	float3x3 boneRSMatrix = mul(softBody.Rotation, (float3x3)worldMatrix);
+#				else
+	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, boneIndices, boneWeights);
 #				endif
 	normalMS = normalize(mul(normalMS, transpose(boneRSMatrix)));
 	normalVS = mul(FrameBuffer::CameraView, float4(normalMS, 0)).xyz;
@@ -304,8 +310,8 @@ VS_OUTPUT main(VS_INPUT input)
 #	include "SoftBody/Hull.hlsli"
 
 #	if defined(DOMAINSHADER)
-[domain("tri")] VS_OUTPUT main(SoftBody::PatchConstants constants, float3 uvw : SV_DomainLocation, const OutputPatch<VS_OUTPUT, 3> patch) {
-	VS_OUTPUT vsout;
+[domain("tri")] RasterOutput main(SoftBody::PatchConstants constants, float3 uvw : SV_DomainLocation, const OutputPatch<VS_OUTPUT, 3> patch) {
+	RasterOutput vsout;
 	SOFT_BODY_BLEND(PositionCS);
 #		if defined(ALPHA_TEST) || defined(ADDITIONAL_ALPHA_MASK)
 	SOFT_BODY_BLEND(TexCoord1);
@@ -313,8 +319,6 @@ VS_OUTPUT main(VS_INPUT input)
 #		if defined(ALPHA_TEST) && defined(VC) && !defined(TREE_ANIM)
 	SOFT_BODY_BLEND(Alpha);
 #		endif
-	vsout.SoftBodyCurve = patch[0].SoftBodyCurve;
-	vsout.SoftBodyWorldPosition = patch[0].SoftBodyWorldPosition;
 
 	vsout.PositionCS += SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
 		patch[0].SoftBodyWorldPosition, patch[1].SoftBodyWorldPosition, patch[2].SoftBodyWorldPosition, uvw).Clip;

@@ -162,29 +162,33 @@ namespace SoftBody
 	bool IsOffScreen(CurvePoint a, CurvePoint b, CurvePoint c, float4 clipA, float4 clipB, float4 clipC,
 		float3 worldA, float3 worldB, float3 worldC)
 	{
-		float3 ab = worldB - worldA;
-		float3 bc = worldC - worldB;
-		float3 ca = worldA - worldC;
-		float reach = CurveStrength * max(a.Normal.w, max(b.Normal.w, c.Normal.w)) * sqrt(max(dot(ab, ab), max(dot(bc, bc), dot(ca, ca))));
-		float4 margin = reach * max(abs(a.ClipNormal), max(abs(b.ClipNormal), abs(c.ClipNormal)));
-
 		// How far inside the left, bottom, right and top planes the corner nearest to each one is
 		float4 inside = max(clipA.w + float4(clipA.xy, -clipA.xy), max(clipB.w + float4(clipB.xy, -clipB.xy), clipC.w + float4(clipC.xy, -clipC.xy)));
 		float front = max(clipA.w, max(clipB.w, clipC.w));
-		return any(inside < -(margin.xyxy + margin.w)) || front < -margin.w;
+		bool offScreen = false;
+		// A curve can only expand the patch bounds.
+		[branch] if (any(inside < 0.0) || front < 0.0) {
+			float3 ab = worldB - worldA;
+			float3 bc = worldC - worldB;
+			float3 ca = worldA - worldC;
+			float reach = CurveStrength * max(a.Normal.w, max(b.Normal.w, c.Normal.w)) * sqrt(max(dot(ab, ab), max(dot(bc, bc), dot(ca, ca))));
+			float4 margin = reach * max(abs(a.ClipNormal), max(abs(b.ClipNormal), abs(c.ClipNormal)));
+			offScreen = any(inside < -(margin.xyxy + margin.w)) || front < -margin.w;
+		}
+		return offScreen;
 	}
 
 	// All zero for a patch that is off screen, which drops it
 	PatchConstants GetPatchConstants(CurvePoint a, CurvePoint b, CurvePoint c, float4 clipA, float4 clipB, float4 clipC,
 		float3 worldA, float3 worldB, float3 worldC)
 	{
-		float visible = IsOffScreen(a, b, c, clipA, clipB, clipC, worldA, worldB, worldC) ? 0.0 : 1.0;
-
-		PatchConstants constants;
-		constants.Edge[0] = visible * GetEdgeSegments(clipB, clipC, b.Normal.w, c.Normal.w);
-		constants.Edge[1] = visible * GetEdgeSegments(clipC, clipA, c.Normal.w, a.Normal.w);
-		constants.Edge[2] = visible * GetEdgeSegments(clipA, clipB, a.Normal.w, b.Normal.w);
-		constants.Inside = max(constants.Edge[0], max(constants.Edge[1], constants.Edge[2]));
+		PatchConstants constants = (PatchConstants)0;
+		[branch] if (!IsOffScreen(a, b, c, clipA, clipB, clipC, worldA, worldB, worldC)) {
+			constants.Edge[0] = GetEdgeSegments(clipB, clipC, b.Normal.w, c.Normal.w);
+			constants.Edge[1] = GetEdgeSegments(clipC, clipA, c.Normal.w, a.Normal.w);
+			constants.Edge[2] = GetEdgeSegments(clipA, clipB, a.Normal.w, b.Normal.w);
+			constants.Inside = max(constants.Edge[0], max(constants.Edge[1], constants.Edge[2]));
+		}
 		return constants;
 	}
 

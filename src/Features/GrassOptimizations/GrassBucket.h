@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "GrassMeshLibrary.h"
+#include "Utils/BufferRangeAllocator.h"
 
 struct GrassBucket;
 struct GrassShapeRegistration;
@@ -102,35 +103,11 @@ struct CullGroup
 };
 static_assert(sizeof(CullGroup) == 24);
 
-/** @brief Best-fit allocator for element ranges of one shared GPU buffer. */
-class GrassRangeAllocator
-{
-public:
-	/** @brief Returns the offset of the smallest free range that fits `count` elements, or UINT32_MAX when none fits. */
-	uint32_t Allocate(uint32_t count);
-	/** @brief Grows the range at `offset` to `newCount` in place when the elements after it are free. */
-	bool TryExtend(uint32_t offset, uint32_t count, uint32_t newCount);
-	/** @brief Returns a range to the free list, merging it with free neighbours. */
-	void Free(uint32_t offset, uint32_t count);
-	/** @brief Adds the elements between the current and new capacity as free space. */
-	void Grow(uint32_t newCapacity);
-
-	uint32_t Capacity() const { return capacity; }
-
-private:
-	void Insert(uint32_t offset, uint32_t count);
-	void Erase(std::map<uint32_t, uint32_t>::iterator range);
-
-	std::map<uint32_t, uint32_t> freeRanges;               // Offset to element count.
-	std::set<std::pair<uint32_t, uint32_t>> rangesBySize;  // Element count and offset, so allocation stays logarithmic.
-	uint32_t capacity = 0;
-};
-
 /** @brief One GPU buffer shared by every bucket, suballocated into per-slice or per-bucket ranges. */
 struct GrassPool
 {
 	std::unique_ptr<Buffer> buffer;
-	GrassRangeAllocator ranges;
+	Util::BufferRangeAllocator ranges;
 };
 
 /** @brief The cull output shared by every bucket, with one view per LOD tier. */

@@ -92,7 +92,7 @@ struct VS_INPUT
 };
 #endif
 
-struct VS_OUTPUT
+struct RasterOutput
 {
 	float4 Position: SV_POSITION0;
 #if (defined(PROJECTED_UV) && !defined(SKINNED)) || defined(LANDSCAPE)
@@ -129,7 +129,6 @@ struct VS_OUTPUT
 
 #if defined(SOFT_BODY) && defined(SKINNED)
 	float4 SoftBodyContact: TEXCOORD13;  // pressure, stretch, curve weight; w: 1 on a shape the soft body plugin publishes
-	SoftBody::CurvePoint SoftBodyCurve;
 #endif
 
 #if defined(FUR_SHELLS)
@@ -137,6 +136,16 @@ struct VS_OUTPUT
 	float4 FurRoot: TEXCOORD15;                  // clip position of the strand's root
 #endif
 };
+
+#if defined(SOFT_BODY) && defined(SKINNED) && !defined(PSHADER)
+struct VS_OUTPUT : RasterOutput
+{
+	SoftBody::CurvePoint SoftBodyCurve;
+};
+#else
+typedef RasterOutput VS_OUTPUT;
+#endif
+
 #ifdef VSHADER
 
 cbuffer PerTechnique : register(b0)
@@ -317,9 +326,10 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 
 #	if defined(SKINNED)
-	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, boneWeights);
 #		if defined(SOFT_BODY_VS)
-	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
+	float3x3 boneRSMatrix = mul(softBody.Rotation, (float3x3)worldMatrix);
+#		else
+	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, boneWeights);
 #		endif
 #	endif
 
@@ -472,8 +482,8 @@ VS_OUTPUT StrandMain(uint vertexID : SV_VertexID, uint segment : SV_InstanceID)
 #	include "SoftBody/Hull.hlsli"
 
 #	if defined(DOMAINSHADER)
-[domain("tri")] VS_OUTPUT main(SoftBody::PatchConstants constants, float3 uvw : SV_DomainLocation, const OutputPatch<VS_OUTPUT, 3> patch) {
-	VS_OUTPUT vsout;
+[domain("tri")] RasterOutput main(SoftBody::PatchConstants constants, float3 uvw : SV_DomainLocation, const OutputPatch<VS_OUTPUT, 3> patch) {
+	RasterOutput vsout;
 	SOFT_BODY_BLEND(Position);
 	SOFT_BODY_BLEND(TexCoord0);
 #		if defined(WORLD_MAP)
@@ -496,7 +506,6 @@ VS_OUTPUT StrandMain(uint vertexID : SV_VertexID, uint segment : SV_InstanceID)
 	SOFT_BODY_BLEND(FogParam);
 	SOFT_BODY_BLEND(ModelPosition);
 	SOFT_BODY_BLEND(SoftBodyContact);
-	vsout.SoftBodyCurve = patch[0].SoftBodyCurve;
 #		if defined(FUR_SHELLS)
 	vsout.FurShell = patch[0].FurShell;
 	SOFT_BODY_BLEND(FurRoot);
