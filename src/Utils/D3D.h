@@ -1,55 +1,23 @@
 #pragma once
+#include "ShaderInclude.h"
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <winrt/base.h>
+
+namespace DirectX
+{
+	class ScratchImage;
+}
 
 namespace Util
 {
-	/**
-	 * @brief ID3DInclude handler resolving #include paths under Data\Shaders,
-	 *        shared by every HLSL compile call site in this codebase.
-	 */
-	struct CustomInclude : public ID3DInclude
-	{
-		HRESULT Open([[maybe_unused]] D3D_INCLUDE_TYPE IncludeType, LPCSTR pFileName, [[maybe_unused]] LPCVOID pParentData, LPCVOID* ppData, UINT* pBytes) override
-		{
-			std::filesystem::path filePath = pFileName;
-			filePath = L"Data\\Shaders" / filePath;
-
-			std::ifstream file(filePath, std::ios::binary);
-			if (!file.is_open()) {
-				*ppData = NULL;
-				*pBytes = 0;
-				return E_FAIL;
-			}
-
-			file.seekg(0, std::ios::end);
-			UINT size = static_cast<UINT>(file.tellg());
-			file.seekg(0, std::ios::beg);
-
-			char* data = new char[size];
-			if (!file.read(data, size)) {
-				delete[] data;
-				*ppData = NULL;
-				*pBytes = 0;
-				return E_FAIL;
-			}
-			*ppData = data;
-			*pBytes = size;
-			return S_OK;
-		}
-
-		HRESULT Close(LPCVOID pData) override
-		{
-			delete[] static_cast<const char*>(pData);
-			return S_OK;
-		}
-	};
+	class HeightMap;
 	/**
 	 * @brief Look up the matching SRV for a given render target view.
 	 * @param a_rtv The render target view to look up.
@@ -92,6 +60,18 @@ namespace Util
 	 */
 	uint64_t ResourceBytes(ID3D11Resource* a_resource);
 
+	using DepthStates = std::map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>>;
+
+	/**
+	 * @brief A depth state's counterpart for geometry no earlier pass drew: the plain depth test, the same way
+	 * round, with depth writes on. A character's own lighting draw may pass only the depth its depth pass wrote.
+	 * @param a_state The depth state of the draw; null for the default.
+	 * @param a_made Counterparts made so far, one for each state; this adds to it.
+	 * @param a_name Resource name, a literal.
+	 * @return Null when it could not be made.
+	 */
+	ID3D11DepthStencilState* GetPlainDepthState(ID3D11DepthStencilState* a_state, DepthStates& a_made, const char* a_name);
+
 	/**
 	 * @brief Mip count for a texture of the given size, capped at a_maxMips.
 	 * D3D11 allows at most floor(log2(largest side)) + 1 levels, and minimizing shrinks the engine's targets to 8x8.
@@ -130,6 +110,13 @@ namespace Util
 	 * @return The compiled shader object, or nullptr on failure. A failed compile is not retried until ClearShaderCompileFailures().
 	 */
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program = "main", ID3DBlob** OutBlob = nullptr);
+
+	/**
+	 * @brief Logs a compiler's warning output at debug level.
+	 * @param ErrorBlob The compiler's message blob; may be null.
+	 * @param Context A short identifier (e.g. file name) prefixed to the log line.
+	 */
+	void LogShaderCompileWarnings(ID3DBlob* ErrorBlob, const std::string& Context);
 
 	/**
 	 * @brief Allow previously failed CompileShader requests to compile again.
@@ -177,6 +164,12 @@ namespace Util
 	 * @return S_OK on success, or an error HRESULT.
 	 */
 	HRESULT LoadTextureFromFile(ID3D11Device* device, const std::filesystem::path& path, ID3D11Texture2D** outTex, ID3D11ShaderResourceView** outSRV);
+	/** @brief Decodes a Data-relative DDS through the engine's loose-file and archive resource system. */
+	HRESULT LoadDDSImageFromResource(const char* filename, DirectX::ScratchImage& image);
+	/** @brief Loads an R8 or BC4 DDS into a CPU height map, clearing the destination on failure. */
+	bool LoadR8HeightMapFromDDS(const std::filesystem::path& path, HeightMap& map);
+	/** @brief Creates a named immutable 1x1 R32_FLOAT texture and shader resource view; throws on failure. */
+	winrt::com_ptr<ID3D11ShaderResourceView> CreateConstantFloatTexture(ID3D11Device* device, float value, const char* name);
 
 	/**
 	 * @brief Get the current scene depth SRV, preferring terrain-blended depth when active.
@@ -192,4 +185,59 @@ namespace Util
 	 * @return The depth SRV, or nullptr if unavailable.
 	 */
 	ID3D11ShaderResourceView* GetCurrentSceneDepthSRV(bool prefer16bit = false);
+
+	/**
+	 * @brief Snapshots the pipeline state a raster pass clobbers and restores it on scope exit.
+	 *
+	 * Covers OM (targets, blend, depth-stencil), RS (state, viewports), the VS/PS/GS/HS/DS shaders,
+	 * IA (layout, vertex and index buffers, topology), PS samplers, PS SRVs t0..t15 and every PS and
+	 * VS constant buffer, keeping their constant windows when ID3D11DeviceContext1 is available.
+	 */
+	class FullscreenPassScope
+	{
+	public:
+		explicit FullscreenPassScope(ID3D11DeviceContext* a_context);
+		~FullscreenPassScope();
+		FullscreenPassScope(const FullscreenPassScope&) = delete;
+		FullscreenPassScope& operator=(const FullscreenPassScope&) = delete;
+
+	private:
+		static constexpr UINT kPSSRVCount = 16;
+		static constexpr UINT kCBCount = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
+		static constexpr UINT kVBCount = D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT;
+
+		ID3D11DeviceContext* ctx = nullptr;
+		winrt::com_ptr<ID3D11DeviceContext1> ctx1;
+		ID3D11RenderTargetView* rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+		ID3D11DepthStencilView* dsv = nullptr;
+		UINT viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+		D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+		ID3D11BlendState* blend = nullptr;
+		FLOAT blendFactor[4] = {};
+		UINT sampleMask = 0;
+		ID3D11DepthStencilState* depthState = nullptr;
+		UINT stencilRef = 0;
+		ID3D11VertexShader* vs = nullptr;
+		ID3D11PixelShader* ps = nullptr;
+		ID3D11GeometryShader* gs = nullptr;
+		ID3D11HullShader* hs = nullptr;
+		ID3D11DomainShader* ds = nullptr;
+		ID3D11RasterizerState* rasterizer = nullptr;
+		ID3D11SamplerState* psSamplers[D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT] = {};
+		ID3D11ShaderResourceView* psSRVs[kPSSRVCount] = {};
+		ID3D11Buffer* psCBs[kCBCount] = {};
+		ID3D11Buffer* vsCBs[kCBCount] = {};
+		UINT psFirstConstant[kCBCount] = {};
+		UINT psNumConstants[kCBCount] = {};
+		UINT vsFirstConstant[kCBCount] = {};
+		UINT vsNumConstants[kCBCount] = {};
+		ID3D11InputLayout* inputLayout = nullptr;
+		ID3D11Buffer* vertexBuffers[kVBCount] = {};
+		UINT strides[kVBCount] = {};
+		UINT offsets[kVBCount] = {};
+		ID3D11Buffer* indexBuffer = nullptr;
+		DXGI_FORMAT indexFormat = DXGI_FORMAT_UNKNOWN;
+		UINT indexOffset = 0;
+		D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+	};
 }  // namespace Util

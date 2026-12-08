@@ -26,6 +26,7 @@ struct Skylighting;
 struct TerrainVariation;
 struct SkySync;
 struct SoftBody;
+struct BodyFluids;
 struct SubsurfaceScattering;
 struct TerrainBlending;
 struct TerrainHelper;
@@ -33,6 +34,7 @@ struct TerrainShadows;
 struct TreeWind;
 struct UnifiedWater;
 struct VanillaFresnel;
+struct VRAMSaver;
 struct VolumetricLighting;
 class ViewAtmosphere;
 struct WaterEffects;
@@ -51,6 +53,12 @@ struct OrderIndependentTransparency;
 struct Skin;
 struct SceneManager;
 struct ProceduralAurora;
+struct FoliageLighting;
+struct CloudRelight;
+struct LODShadows;
+struct FootstepParticles;
+struct SnowCover;
+struct FurShells;
 
 class State;
 class Deferred;
@@ -128,6 +136,7 @@ namespace globals
 		extern TerrainVariation terrainVariation;
 		extern SkySync skySync;
 		extern SoftBody softBody;
+		extern BodyFluids bodyFluids;
 		extern SubsurfaceScattering subsurfaceScattering;
 		extern TerrainBlending terrainBlending;
 		extern TerrainHelper terrainHelper;
@@ -135,6 +144,7 @@ namespace globals
 		extern TreeWind treeWind;
 		extern UnifiedWater unifiedWater;
 		extern VanillaFresnel vanillaFresnel;
+		extern VRAMSaver vramSaver;
 		extern VolumetricLighting volumetricLighting;
 		extern ViewAtmosphere viewAtmosphere;
 		extern WaterEffects waterEffects;
@@ -158,6 +168,12 @@ namespace globals
 		extern SceneManager sceneManager;
 		extern PostProcessing postProcessing;
 		extern ProceduralAurora proceduralAurora;
+		extern FoliageLighting foliageLighting;
+		extern CloudRelight cloudRelight;
+		extern LODShadows lodShadows;
+		extern FootstepParticles footstepParticles;
+		extern SnowCover snowCover;
+		extern FurShells furShells;
 
 	}
 

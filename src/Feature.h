@@ -169,6 +169,13 @@ public:
 	virtual bool DrawFailLoadMessage() const { return true; }
 
 	/**
+	 * @brief Why an installed feature is switched off at runtime, such as a missing companion plugin or a
+	 * conflicting mod. Unlike failedLoadedMessage this is not a load failure, so it does not hold the shader disk cache.
+	 * @return Localized reason, or null while the feature is available.
+	 */
+	virtual const char* GetUnavailableMessage() const { return nullptr; }
+
+	/**
 	 * @brief Gets the feature summary and key features for hover tooltip and unloaded UI.
 	 * @return Pair of {description, key feature bullet points}.
 	 */
@@ -205,6 +212,9 @@ public:
 
 	/** @brief Per-frame work executed before Prepass, earliest per-frame hook. */
 	virtual void EarlyPrepass() {}
+
+	/** @brief Called in the main world pass just before the engine renders blended decals, after terrain blending's deferred passes. */
+	virtual void OnBeforeBlendedDecals() {}
 
 	/**
 	 * @brief Called during disk-cache shader loading to generate additional shader permutations.
@@ -308,6 +318,9 @@ public:
 
 	/** @brief Invalidates any cached compiled shaders owned by this feature. */
 	virtual void ClearShaderCache() {}
+
+	/** @brief Drops this feature's shaders for a scene-scoped (smart) clear. Defaults to ClearShaderCache(). */
+	virtual void ClearShaderCacheScoped() { ClearShaderCache(); }
 
 	static const std::vector<Feature*>& GetFeatureList();
 

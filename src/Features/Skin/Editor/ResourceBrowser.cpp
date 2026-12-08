@@ -1,9 +1,11 @@
 #include "ResourceBrowser.h"
 
 #include "Files.h"
+#include "Utils/UI.h"
 
 #include <cctype>
 #include <imgui_stdlib.h>
+#include <set>
 
 namespace SkinEditor
 {
@@ -26,6 +28,15 @@ namespace SkinEditor
 			const auto split = a_path.rfind('/');
 			return split == std::string::npos ? std::string(Root) : a_path.substr(0, split);
 		}
+		// The archived files under a folder, as a range of ArchivedTextures()
+		std::span<const ArchivedResource> ArchivedUnder(const std::string& a_directory)
+		{
+			const auto all = ArchivedTextures();
+			const auto prefix = Lower(a_directory) + "/";
+			const auto first = std::ranges::lower_bound(all, prefix, {}, &ArchivedResource::path);
+			const auto last = std::find_if(first, all.end(), [&](const ArchivedResource& a_file) { return !a_file.path.starts_with(prefix); });
+			return { first, last };
+		}
 		std::string StartDirectory(const std::string& a_start)
 		{
 			auto directory = Lower(a_start);
@@ -34,11 +45,11 @@ namespace SkinEditor
 				directory.erase(0, 5);
 			if (!directory.starts_with("textures/"))
 				return Root;
-			// The hint is a file, and it may come from an archive: show the nearest folder that exists loose.
+			// The hint is a file: show the nearest folder that exists, loose or in an archive.
 			std::error_code error;
 			do
 				directory = Parent(directory);
-			while (directory != Root && !std::filesystem::is_directory(OnDisk(directory), error));
+			while (directory != Root && !std::filesystem::is_directory(OnDisk(directory), error) && ArchivedUnder(directory).empty());
 			return directory;
 		}
 		void List(ResourceBrowser& a_state, std::string_view a_suffix)
@@ -47,20 +58,33 @@ namespace SkinEditor
 			a_state.files.clear();
 			a_state.error.clear();
 			a_state.listed = true;
-			try {
-				for (const auto& entry : std::filesystem::directory_iterator(OnDisk(a_state.directory))) {
-					auto name = UTF8(entry.path().filename());
-					if (entry.is_directory())
-						a_state.folders.push_back(std::move(name));
-					else if (Lower(name).ends_with(a_suffix))
-						a_state.files.push_back(std::move(name));
+			std::set<std::string> folders, files;  // lower case, for a loose file to hide the archived one it replaces
+			std::error_code missing;
+			if (std::filesystem::is_directory(OnDisk(a_state.directory), missing)) {
+				try {
+					for (const auto& entry : std::filesystem::directory_iterator(OnDisk(a_state.directory))) {
+						auto name = UTF8(entry.path().filename());
+						if (entry.is_directory() && folders.insert(Lower(name)).second)
+							a_state.folders.push_back(std::move(name));
+						else if (!entry.is_directory() && Lower(name).ends_with(a_suffix) && files.insert(Lower(name)).second)
+							a_state.files.push_back({ std::move(name), {} });
+					}
+				} catch (const std::exception& e) {
+					a_state.error = e.what();
 				}
-			} catch (const std::exception& e) {
-				a_state.error = e.what();
+			}
+			const auto prefixLength = a_state.directory.size() + 1;
+			for (const auto& archived : ArchivedUnder(a_state.directory)) {
+				const auto rest = std::string_view(archived.path).substr(prefixLength);
+				if (const auto slash = rest.find('/'); slash != std::string_view::npos) {
+					if (auto folder = std::string(rest.substr(0, slash)); folders.insert(folder).second)
+						a_state.folders.push_back(std::move(folder));
+				} else if (rest.ends_with(a_suffix) && files.insert(std::string(rest)).second)
+					a_state.files.push_back({ std::string(rest), archived.archive });
 			}
 			const auto order = [](const std::string& a, const std::string& b) { return Lower(a) < Lower(b); };
 			std::sort(a_state.folders.begin(), a_state.folders.end(), order);
-			std::sort(a_state.files.begin(), a_state.files.end(), order);
+			std::sort(a_state.files.begin(), a_state.files.end(), [&](const auto& a, const auto& b) { return order(a.name, b.name); });
 		}
 		void Enter(ResourceBrowser& a_state, std::string a_directory)
 		{
@@ -112,14 +136,22 @@ namespace SkinEditor
 			for (const auto& folder : a_state.folders)
 				if (visible(folder) && ImGui::Selectable((folder + "/").c_str(), false, ImGuiSelectableFlags_NoAutoClosePopups))
 					enter = a_state.directory + "/" + folder;
-			for (const auto& file : a_state.files)
-				if (visible(file) && ImGui::Selectable(file.c_str()))
-					chosen = Lower(a_state.directory + "/" + file);
+			for (const auto& file : a_state.files) {
+				if (!visible(file.name))
+					continue;
+				if (ImGui::Selectable(file.name.c_str()))
+					chosen = Lower(a_state.directory + "/" + file.name);
+				if (!file.archive.empty()) {
+					if (auto _tt = Util::HoverTooltipWrapper())
+						ImGui::Text(T("feature.skin.browser_in_archive", "Packed in %s"), file.archive.c_str());
+					ImGui::SameLine();
+					ImGui::TextDisabled("%s", T("feature.skin.browser_archive_tag", "BSA"));
+				}
+			}
 			if (a_state.folders.empty() && a_state.files.empty() && a_state.error.empty())
-				ImGui::TextDisabled("%s", T("feature.skin.browser_empty", "No matching loose files here."));
+				ImGui::TextDisabled("%s", T("feature.skin.browser_no_files", "No matching files here."));
 		}
 		ImGui::EndChild();
-		ImGui::TextDisabled("%s", T("feature.skin.browser_archive_hint", "Files packed in a BSA are not listed; enter their resource path as text instead."));
 		if (!enter.empty())
 			Enter(a_state, std::move(enter));
 		if (chosen || ImGui::Button(T("feature.skin.cancel", "Cancel")))

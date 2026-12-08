@@ -148,7 +148,16 @@ void EvaluateLighting(DirectContext context, MaterialProperties material,
 	float3x3 tbnTr, float2 uv, float2 uv_ddx, float2 uv_ddy, out DirectLightingOutput lightingOutput)
 {
 	lightingOutput = (DirectLightingOutput)0;
-#if defined(TRUE_PBR)
+#if defined(LIGHTING) && defined(BODY_FLUIDS_VOLUME)
+	// The gel's body uses its softened normal. Lighting.hlsl adds the material's separate highlight.
+	const float3 fluidLight = context.lightColor * context.detailedShadow;
+#	if defined(TRUE_PBR)
+	const float3 lightDir = context.coatLightDir;
+#	else
+	const float3 lightDir = context.lightDir;
+#	endif
+	lightingOutput.diffuse = LightDisk::DiffuseCosine(dot(context.worldNormal, lightDir), context.lightDisk) * fluidLight * Color::BRDFScale;
+#elif defined(TRUE_PBR)
 	PBR::GetDirectLightInput(lightingOutput, context, material, tbnTr, uv);
 #elif defined(LIGHTING)
 #	if defined(CS_HAIR_SHADING)
@@ -171,6 +180,12 @@ void EvaluateLighting(DirectContext context, MaterialProperties material,
 	const float NdotL = dot(context.worldNormal, context.lightDir);
 	float3 diffuseLightColor = context.lightColor * context.detailedShadow;
 	lightingOutput.diffuse = (LightDisk::DiffuseCosine(NdotL, context.lightDisk) * diffuseLightColor + EvaluateSoftLighting(context, material, NdotL)) * Color::BRDFScale;
+#	if defined(TREE_ANIM)
+	[branch] if (SharedData::foliageLightingSettings.EnableFoliageScattering != 0)
+	{
+		lightingOutput.transmission += material.BaseColor * GetFoliageTransmission(NdotL, dot(context.viewDir, context.lightDir), context.lightDisk) * diffuseLightColor * Color::BRDFScale;
+	}
+#	endif
 
 #	if defined(VANILLA_FRESNEL)
 	if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX) {
@@ -190,16 +205,18 @@ void GetIndirectLobeWeights(out IndirectLobeWeights lobeWeights, IndirectContext
 	float2 uv)
 {
 	lobeWeights = (IndirectLobeWeights)0;
-#if defined(TRUE_PBR)
+#if defined(BODY_FLUIDS_VOLUME)
+	lobeWeights.diffuse = material.BaseColor;
+#elif defined(TRUE_PBR)
 	PBR::GetIndirectLobeWeights(lobeWeights, context, material);
 #else
-#	if defined(CS_HAIR_SHADING)
+#	if defined(CS_HAIR_SHADING) && !defined(BODY_FLUIDS_VOLUME)
 	if (SharedData::hairSpecularSettings.Enabled) {
 		Hair::GetHairIndirectLobeWeights(lobeWeights, context, material, uv);
 		return;
 	}
 #	endif
-#	if defined(CS_SKIN_SHADING)
+#	if defined(CS_SKIN_SHADING) && !defined(BODY_FLUIDS_VOLUME)
 	if (Skin::GetSkinData().skinParams.w > 0.0f) {
 		Skin::SkinIndirectLobeWeights(lobeWeights, material, context);
 		return;

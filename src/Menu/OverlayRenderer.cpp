@@ -57,9 +57,10 @@ namespace
 	}
 
 	constexpr ImGuiWindowFlags SKIP_WINDOW_FLAGS = ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove;
-	constexpr const char* MAIN_WINDOW_PREFIX = "Community Shaders";
+	// The main window's title is translated and versioned; its ### id is not
+	constexpr const char* MAIN_WINDOW_ID = "###CommunityShaders";
 
-	bool IsMainWindow(ImGuiWindow* win) { return win->Name && strncmp(win->Name, MAIN_WINDOW_PREFIX, strlen(MAIN_WINDOW_PREFIX)) == 0; }
+	bool IsMainWindow(ImGuiWindow* win) { return win->Name && std::strstr(win->Name, MAIN_WINDOW_ID) != nullptr; }
 
 	/**
 	 * @brief Keeps a status card from covering the menu: when the main menu window is displayed behind the card, the
@@ -142,7 +143,7 @@ namespace
 		if (failed) {
 			ImGui::TextColored(themeSettings.StatusPalette.Error, "%s",
 				I18n::GetSingleton()->Format("overlay.shaders_failed", { { "count", std::to_string(failed) } },
-										"ERROR: {count} shaders failed to compile. Check installation and CommunityShaders.log")
+										"ERROR: {count} shaders failed to compile. Check installation and TwistedShaders.log")
 					.c_str());
 
 			if (FeatureIssues::HasPotentialShaderModifyingFeatures()) {

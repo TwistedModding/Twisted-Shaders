@@ -107,6 +107,9 @@ public:
 	bool resetCapture[2] = { true, true };
 	bool cubemapValid[2] = {};
 	bool recompileFlag = false;
+	// Set in PostPostLoad. The boot compile already uses the boot EnabledSSR, so only a later
+	// settings load that flips it clears the cached ISReflectionsRayTracing shaders.
+	bool bootSettingsApplied = false;
 	float previousHoursPassed = 0.0f;
 
 	enum class NextTask

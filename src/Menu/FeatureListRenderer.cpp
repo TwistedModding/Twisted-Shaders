@@ -687,8 +687,8 @@ std::vector<FeatureListRenderer::MenuFuncInfo> FeatureListRenderer::BuildMenuLis
 		BuiltInMenu{ MenuPageIds::kHome, T("menu.features.home", "Home"), []() { HomePageRenderer::RenderHomePage(); },
 			Icons::TI(MenuIcons::kHome), {}, false },
 		BuiltInMenu{ MenuPageIds::kPresets, T("menu.features.presets", "Presets"), []() { PresetsPageRenderer::Render(); },
-			Icons::TI(MenuIcons::kPresets), T("menu.features.presets_hint", "Control, change and manage your visual Presets to customise your CS experience"), true },
-		BuiltInMenu{ MenuPageIds::kCSEditor, T("menu.features.cs_editor", "CS Editor"), []() { globals::features::csEditor.DrawSettings(); },
+			Icons::TI(MenuIcons::kPresets), T("menu.features.presets_hint", "Control, change and manage your visual Presets to customise your Twisted Shaders experience"), true },
+		BuiltInMenu{ MenuPageIds::kCSEditor, T("menu.features.cs_editor", "TS Editor"), []() { globals::features::csEditor.DrawSettings(); },
 			Icons::TI(MenuIcons::kCSEditor), {}, true },
 	};
 	menuList.push_back(BuiltInMenu{ MenuPageIds::kSettings, T("menu.features.settings", "Settings"), drawSettings, Icons::TI(MenuIcons::kSettings) });
@@ -863,8 +863,8 @@ void FeatureListRenderer::RenderLeftColumn(
 			// The CS Editor segment opens its window instead of a page
 			if (menu.id == MenuPageIds::kCSEditor) {
 				segments[n].disabled = !canOpenEditor;
-				segments[n].tooltip = canOpenEditor ? T("menu.features.cs_editor_tooltip", "Opens the CS Editor window") :
-				                                      T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor");
+				segments[n].tooltip = canOpenEditor ? T("menu.features.cs_editor_tooltip", "Opens the TS Editor window") :
+				                                      T("menu.features.cs_editor_needs_save", "Load a save to open the TS Editor");
 			} else if (selectedMenu == topIds[n]) {
 				selected = static_cast<int>(n);
 			}
@@ -1256,6 +1256,8 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	ImVec4 textColor;
 	if (isDisabled)
 		textColor = palette.Disable;
+	else if (feat->GetUnavailableMessage())
+		textColor = palette.Error;
 	else if (isLoaded)
 		textColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
 	else if (hasFailedMessage)
@@ -1687,6 +1689,8 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, 
 
 	if (isDisabled) {
 		RenderDisabledAtBootNotice(feat);
+	} else if (const auto unavailableMessage = feat->GetUnavailableMessage()) {
+		Util::Text::WrappedError("%s", unavailableMessage);
 	} else {
 		if (isLoaded) {
 			DrawFeatureBody(feat);
@@ -1746,7 +1750,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderActionsMenu(Feature* feat, bool
 		Util::AddTooltip(canExport ? T("feature.scene_manager.overwrites.export.button_tooltip",
 										 "Writes this feature's settings into a Baseline preset pack, applied from the Presets page. "
 										 "Scene layers are left out.\n"
-										 "For a full preset with scene layers, use Export Preset in the CS Editor (Ctrl+Shift+S).") :
+										 "For a full preset with scene layers, use Export Preset in the TS Editor (Ctrl+Shift+S).") :
 									 T("menu.features.export_unavailable", "Only loaded features with settings an overwrite can carry can be exported"),
 			Util::kTooltipWhenDisabled);
 

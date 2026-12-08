@@ -11,6 +11,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
+#include "Utils/FileSystem.h"
 
 std::list<std::string> errors;
 
@@ -21,13 +22,12 @@ void InitializeLog([[maybe_unused]] spdlog::level::level_enum a_level = spdlog::
 #ifndef NDEBUG
 	auto sink = std::make_shared<spdlog::sinks::msvc_sink_mt>();
 #else
-	auto path = logger::log_directory();
-	if (!path) {
+	const auto path = Util::PathHelpers::GetLogPath();
+	if (path.empty()) {
 		util::report_and_fail("Failed to find standard logging directory"sv);
 	}
 
-	*path /= std::format("{}.log"sv, Plugin::NAME);
-	auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path->string(), true);
+	auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path.string(), true);
 #endif
 
 #ifndef NDEBUG
@@ -51,7 +51,8 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 #endif
 	InitializeLog();
 	SKSE::Init(a_skse);
-	logger::info("Community Shaders {} | branch: {} | describe: {} | hash: {}{}",
+	logger::info("{} {} | branch: {} | describe: {} | hash: {}{}",
+		Plugin::DISPLAY_NAME,
 		Util::GetFormattedVersion(Plugin::VERSION),
 		Plugin::BUILD_BRANCH.empty() ? "(detached)" : Plugin::BUILD_BRANCH,
 		Plugin::BUILD_DESCRIBE,
@@ -120,7 +121,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		{
 			for (auto it = errors.begin(); it != errors.end(); ++it) {
 				auto& errorMessage = *it;
-				RE::DebugMessageBox(std::format("Community Shaders\n{}, will disable all hooks and features", errorMessage).c_str());
+				RE::DebugMessageBox(std::format("{}\n{}, will disable all hooks and features", Plugin::DISPLAY_NAME, errorMessage).c_str());
 			}
 
 			if (errors.empty()) {
@@ -140,7 +141,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 					break;
 				}
 
-				if (shaderCache->IsDiskCache()) {
+				if (shaderCache->HasFeatureSetChanges()) {
+					shaderCache->CommitFeatureSetChange();
+				} else if (shaderCache->IsDiskCacheActive()) {
 					shaderCache->WriteDiskCacheInfo();
 				}
 

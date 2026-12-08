@@ -76,6 +76,8 @@ struct LandscapeSeamsFix : EngineFix
 	struct Quad
 	{
 		std::array<RE::TESLandTexture*, EngineLayers> slots{};
+		// Engine slots plus the borrowed textures, which neighbours restrict their borders to.
+		std::array<RE::TESLandTexture*, MaxLayers> renderable{};
 		Border border{};
 		std::unique_ptr<WeightGrid> grid;
 		RE::BSGeometry* geometry = nullptr;
@@ -101,13 +103,13 @@ struct LandscapeSeamsFix : EngineFix
 	bool IsBlended(RE::BSGeometry* a_geometry);
 	/** @brief Binds the quad's weights, quad data and borrowed textures to t117-t124. Render thread only, before the draw. */
 	void Bind(RE::BSGeometry* a_geometry);
-	/** @brief Reads a newly set up land record's quads and rebuilds them and their neighbours. */
+	/** @brief Reads a newly set up land record's quads and rebuilds them and every quad within two of them. */
 	void TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land);
 
 private:
 	struct Hooks;
 
-	void Heal(const QuadKey& a_key, const Quad& a_quad, Healed& a_out) const;
+	void Heal(const QuadKey& a_key, const Quad& a_quad, Healed& a_out, bool a_extrasOnly) const;
 	std::shared_ptr<Resources> CreateResources(const Healed& a_healed) const;
 	void Rebuild(const std::vector<QuadKey>& a_keys);
 

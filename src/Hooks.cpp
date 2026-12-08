@@ -36,6 +36,7 @@
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
+#include "Features/SnowCover.h"
 #include "Features/Upscaling.h"
 #include "Features/VolumetricLighting.h"
 
@@ -395,6 +396,8 @@ namespace WeatherExtensions
 				globals::features::effects11.OnSkyUpdateColors(sky);
 			globals::features::skySync.OnSkyUpdateColors(sky);
 			globals::features::proceduralAurora.OnSkyUpdate(sky);
+			if (globals::features::snowCover.loaded)
+				globals::features::snowCover.OnSkyUpdateColors();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

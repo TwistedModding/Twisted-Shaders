@@ -12,7 +12,8 @@
 
 #define DEPTH_SKY_SENTINEL 999999.0f  // Linearized depth sentinel for sky/unmapped pixels (beyond any real geometry)
 
-// GetWaterData returns .w = INT_MIN (~-2.147e9) when the tile is out of the 5x5 grid.
+// GetWaterData returns .w = INT_MIN (~-2.147e9) when the tile is out of the 5x5 grid, except within the
+// border blend band next to a tile with water, where it returns a finite height.
 // Use this threshold to test for "no water body present": waterHeight > WATER_HEIGHT_NO_TILE_SENTINEL.
 #define WATER_HEIGHT_NO_TILE_SENTINEL -1e9f
 

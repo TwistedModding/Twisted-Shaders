@@ -223,13 +223,37 @@ struct TreeWind::Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	// RE::BGSDistantObjectBlock, which our CommonLib lacks: only the member used here. Layout from CommonLibVR 15.2.0
+	// RE/B/BGSDistantObjectBlock.h, one layout for SE and AE.
+	struct DistantObjectBlock
+	{
+		std::uint64_t pad00;             // 00 terrain node
+		RE::NiPointer<RE::NiNode> node;  // 08
+	};
+	static_assert(offsetof(DistantObjectBlock, node) == 0x08);
+
+	// The object LOD block constructor, which loads the block's node from its stream
+	struct LoadDistantObjects
+	{
+		static DistantObjectBlock* thunk(DistantObjectBlock* a_self, RE::BGSTerrainNode* a_terrain, RE::BSStream& a_stream)
+		{
+			auto* block = func(a_self, a_terrain, a_stream);
+			// The node is attached to the scene later, so nothing draws it while its crowns build
+			if (globals::features::treeWind.prepareModdedCrowns.load(std::memory_order_relaxed) && block && block->node)
+				TreeShapes::BendWeights::PrepareCrowns(block->node.get());
+			return block;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	static void Install()
 	{
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x7, BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x6, BSUtilityShader_SetupGeometry>(RE::VTABLE_BSUtilityShader[0]);
 		stl::write_vfunc<0x7, BSUtilityShader_RestoreGeometry>(RE::VTABLE_BSUtilityShader[0]);
-		logger::info("[Tree Wind] Installed hooks - BSLightingShader and BSUtilityShader Setup/RestoreGeometry");
+		stl::detour_thunk<LoadDistantObjects>(REL::RelocationID(30737, 31575));
+		logger::info("[Tree Wind] Installed hooks - BSLightingShader and BSUtilityShader Setup/RestoreGeometry, BGSDistantObjectBlock constructor");
 	}
 };
 
@@ -248,9 +272,9 @@ void TreeWind::PostPostLoad()
 void TreeWind::BeginDraw(RE::BSRenderPass* a_pass)
 {
 	drawBendWeights = nullptr;
-	if (!swayActive)
+	if (!swayActive || !a_pass || !a_pass->geometry)
 		return;
-	const auto kind = TreeShapes::Classify(a_pass, settings.TreeModSupport);
+	const auto kind = TreeShapes::Classify(a_pass->geometry, a_pass->shaderProperty, settings.TreeModSupport, a_pass->geometry->world.scale);
 	drawBendWeights = kind == TreeShapes::Kind::None ? nullptr : bendWeights.Get(a_pass->geometry, kind, settings.TreeModSupport);
 }
 
@@ -261,6 +285,8 @@ void TreeWind::EndDraw()
 
 void TreeWind::SetupResources()
 {
+	canStreamWeights = (globals::d3d::device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) == 0;
+	bendWeights.SetCanStreamWeights(canStreamWeights);
 	windOnCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindCB>(), "TreeWind::WindOn");
 	windOffCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindCB>(), "TreeWind::WindOff");
 }
@@ -322,6 +348,7 @@ void TreeWind::Reset()
 	// The map menus draw the LOD too, and it should stand still there. While off, the draws skip all
 	// per-draw work; both buffers then read as off, whatever is still bound at VS b3.
 	swayActive = settings.Enabled && !globals::state->isMapMenuOpen;
+	prepareModdedCrowns.store(canStreamWeights && swayActive && settings.TreeModSupport, std::memory_order_relaxed);
 
 	WindCB data{};
 	data.Wind = { static_cast<float>(phase), static_cast<float>(prevPhase), windSpeed, windAngle };

@@ -74,7 +74,7 @@ namespace
 		Util::AddTooltip(T(TKEY("export.toolbar_tooltip"),
 			"Writes settings of one or more features to a Baseline preset pack, applied from the Presets page. "
 			"Scene layers are left out.\n"
-			"For a full preset with scene layers, use Export Preset in the CS Editor (Ctrl+Shift+S)."));
+			"For a full preset with scene layers, use Export Preset in the TS Editor (Ctrl+Shift+S)."));
 
 		auto count = static_cast<size_t>(std::ranges::count_if(rows, [](const OverwriteRow& row) { return !row.unknownKeys.empty(); }));
 		notAppliedOnly &= count != 0;

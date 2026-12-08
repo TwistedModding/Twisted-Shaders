@@ -153,7 +153,7 @@ namespace
 		else
 			ImGui::TextUnformatted(formEditSummary.c_str());
 		Util::AddTooltip(T(TKEY("scene_export_form_edits_tooltip"),
-			"Weather, lighting, ImageSpace and other form edits saved in the CS Editor. They are written into the pack."));
+			"Weather, lighting, ImageSpace and other form edits saved in the TS Editor. They are written into the pack."));
 	}
 
 	/** @brief Shows a success or failure notification for an export. */

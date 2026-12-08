@@ -40,6 +40,8 @@ public:
 	bool IsAvailable() const { return renderDocApi != nullptr; }
 	/** @brief True when renderdoc.dll is in the process, whether loaded by CS or injected by the RenderDoc UI. */
 	static bool IsLoaded();
+	/** @brief True when RenderDoc is loaded and Debug Shaders was on at startup. Fixed for the session, as the shader cache keys on it. */
+	static bool IsDebugShaders();
 	void TriggerCapture();
 	/** @brief Captures with the configured frame count after checking disk space, as the panel's button does. @return False when it could not start. */
 	bool CaptureNow() { return TriggerConfiguredCapture(); }
@@ -113,6 +115,8 @@ public:
 	// RenderDoc capture enable setting
 	bool enableRenderDocCapture = false;
 	uint32_t captureFrameCount = 1;
+	/** @brief Compile shaders with debug info and no optimization while RenderDoc is loaded, for HLSL stepping. Applies at the next start. */
+	bool debugShaders = false;
 
 	/** @brief Hides the RenderDoc warning in the overlay. Session-only: deliberately never saved or loaded, so it resets on every launch. */
 	bool hideOverlay = false;

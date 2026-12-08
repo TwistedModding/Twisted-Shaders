@@ -235,15 +235,6 @@ file_common_defines:
             - SHADOWSPLITCOUNT=3
         CSHADER: []
 warnings:
-    x4000:use of potentially uninitialized variable (grasscollision::getdisplacedposition):
-        code: X4000
-        message: use of potentially uninitialized variable (GrassCollision::GetDisplacedPosition)
-        instances:
-            grasscollision/grasscollision.hlsli:52,3:
-                entries:
-                    - Grass:Vertex:6
-                    - Grass:Vertex:7
-                    - Grass:Vertex:5
     x4000:use of potentially uninitialized variable (terrainshadows::getterrainshadow):
         code: X4000
         message: use of potentially uninitialized variable (TerrainShadows::GetTerrainShadow)

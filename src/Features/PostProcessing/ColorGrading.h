@@ -1,4 +1,5 @@
 #pragma once
+#include "Composite.h"
 #include "OpenDRT.h"
 #include "PostProcessFeature.h"
 
@@ -155,6 +156,7 @@ struct ColorGrading : public PostProcessFeature
 	bool saveImagesFlag = false;
 	winrt::com_ptr<ID3D11VertexShader> colorgradingVS = nullptr;
 	winrt::com_ptr<ID3D11PixelShader> colorgradingPS = nullptr;
+	winrt::com_ptr<ID3D11PixelShader> colorgradingMirrorPS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> lutgenCS = nullptr;
 
 	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
@@ -174,12 +176,20 @@ struct ColorGrading : public PostProcessFeature
 	virtual void DrawSettings() override;
 
 	virtual void Draw(TextureInfo&) override;
+	/**
+	 * @brief Grades into the main direct target when it fits, mirroring into the alternate when that fits too;
+	 *        otherwise into a scratch target.
+	 * @return Whether the alternate target now holds the graded image.
+	 */
+	bool DrawToTarget(TextureInfo& inout_tex, const Composite::DirectTargets& direct);
 	/// @brief Refreshes the active shaders if needed and checks whether grading can run.
 	bool PrepareDraw();
 	/// @brief Updates grading constants and regenerates the LUT when its inputs change.
 	void UpdateConstantsAndLUT();
-	/// @brief Runs requested diagnostic captures after the graded output is ready.
-	void FinishDraw(const Texture2D& colorOutput);
+	/// @brief Draws the grading pass from source into target, and into mirror as well when given.
+	void DrawGradingPass(ID3D11RenderTargetView* target, ID3D11RenderTargetView* mirror, ID3D11ShaderResourceView* source, float width, float height);
+	/// @brief Runs requested diagnostic captures after the graded output is ready; the image save waits for a scratch output.
+	void FinishDraw(const Texture2D* colorOutput);
 	void UpdateColorSpaceTransforms(bool hdrEnabled = false);
 
 	/**

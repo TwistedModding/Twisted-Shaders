@@ -17,6 +17,7 @@
 #include "../Menu/Icons/helpers/IconFonts.h"
 #include "../Menu/ThemeManager.h"
 #include "Utils/Input.h"
+#include "Utils/ShaderCacheClearScope.h"
 
 // Forward declarations
 struct ID3D11Device;
@@ -190,8 +191,11 @@ namespace Util
 	/** @brief True when the worldspace's editor ID is in the list, case-insensitive like the engine. */
 	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace);
 
-	/** @brief Draws an editable list of worldspace editor IDs with an Add Current button; true when it changed. */
-	bool WorldspaceListEditor(std::vector<std::string>& a_list);
+	/**
+	 * @brief Draws an editable list of worldspace editor IDs with an Add Current button; true when it changed.
+	 * Edits a copy and writes it back under a_mutex, so readers holding a_mutex never see the list change mid-scan.
+	 */
+	bool WorldspaceListEditor(std::vector<std::string>& a_list, std::mutex& a_mutex);
 
 	/** @brief ImGui::SeparatorText in the given font role. */
 	void SeparatorTextWithFont(const char* a_text, Menu::FontRole a_role);
@@ -239,6 +243,16 @@ namespace Util
 	{
 		const bool changed = ImGui::Checkbox(a_label, a_value);
 		HoverTip(a_tooltip);
+		return changed;
+	}
+
+	/** @brief A checkbox over a uint flag, as shader-side settings store booleans; returns true when the value changed. */
+	inline bool CheckboxFlag(const char* a_label, uint& a_flag)
+	{
+		bool value = a_flag != 0;
+		const bool changed = ImGui::Checkbox(a_label, &value);
+		if (changed)
+			a_flag = value;
 		return changed;
 	}
 
@@ -448,8 +462,13 @@ namespace Util
 	 * Call RequestClearShaderCacheConfirmation() when the clear button is clicked.
 	 * Call DrawClearShaderCacheConfirmation() every frame to render the popup.
 	 * The popup respects the "don't ask me again" setting.
+	 * @param a_scope Full clear, or only the shaders drawing the current scene.
 	 */
-	void RequestClearShaderCacheConfirmation();
+	void RequestClearShaderCacheConfirmation(ShaderCacheClearScope a_scope);
+	/** @brief The clear scope a click gives now: the Smart Clear default, inverted while Shift is held. */
+	ShaderCacheClearScope ResolveShaderCacheClearScope();
+	/** @brief Tooltip describing what a clear-cache click does with the current scope. */
+	const char* GetClearShaderCacheTooltip();
 	/** @brief Renders the shader-cache clear confirmation popup; call every frame. */
 	void DrawClearShaderCacheConfirmation();
 	/** @brief Draws the banner telling the user that shaders were cleared and will be fully recompiled; click dismisses it. */
@@ -995,11 +1014,12 @@ namespace Util
 		ID3D11ShaderResourceView** out_srv,
 		ImVec2& out_size);
 
-	/** @brief Loads a DDS file into a shader resource view; same ownership rules as LoadTextureFromFile. */
+	/** @brief Loads a DDS file into a shader resource view; same ownership rules as LoadTextureFromFile. @param resourceName Debug name for the texture and SRV, or nullptr for "UI::DDS:<filename>". */
 	bool LoadDDSTextureFromFile(ID3D11Device* device,
 		const char* filename,
 		ID3D11ShaderResourceView** out_srv,
-		ImVec2& out_size);
+		ImVec2& out_size,
+		const char* resourceName = nullptr);
 
 	/** @brief Loads the menu icon textures; forwards to IconLoader. */
 	bool InitializeMenuIcons(Menu* menu);

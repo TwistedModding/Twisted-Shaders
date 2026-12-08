@@ -54,7 +54,7 @@ namespace FeatureIssues
 										  .displayName = "Complex Parallax Materials",
 										  .rejectionReason = "Integrated into ExtendedMaterials feature",
 										  .replacementFeature = "ExtendedMaterials",
-										  .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
+										  .userMessage = "This functionality is now built into Twisted Shaders. Remove the old feature as it's no longer needed.",
 										  .removedInVersion = { 1, 0, 0 },
 										  .modifiedShaderDirectory = false,
 										  .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
@@ -62,7 +62,7 @@ namespace FeatureIssues
 								 .displayName = "Tree LOD Lighting",
 								 .rejectionReason = "Functionality integrated into base CS lighting system",
 								 .replacementFeature = "",
-								 .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
+								 .userMessage = "This functionality is now built into Twisted Shaders. Remove the old feature as it's no longer needed.",
 								 .removedInVersion = { 1, 0, 0 },
 								 .modifiedShaderDirectory = true,
 								 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
@@ -94,7 +94,7 @@ namespace FeatureIssues
 									 .displayName = "Distant Tree Lighting",
 									 .rejectionReason = "Replaced by TreeLODLighting, which was later integrated into CS core",
 									 .replacementFeature = "",
-									 .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
+									 .userMessage = "This functionality is now built into Twisted Shaders. Remove the old feature as it's no longer needed.",
 									 .removedInVersion = { 0, 8, 0 },
 									 .modifiedShaderDirectory = true,
 									 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
@@ -466,7 +466,7 @@ namespace FeatureIssues
 			if (!logPath.empty()) {
 				if (Util::LabeledButton("##OpenLogs", Icons::TI(MenuIcons::kLogs), logsLabel, buttonSize))
 					openPath(logPath);
-				Util::HoverTip(T("menu.issues.open_logs_tooltip", "Opens the CommunityShaders.log file for manual review."));
+				Util::HoverTip(T("menu.issues.open_logs_tooltip", "Opens the TwistedShaders.log file for manual review."));
 			}
 			if (Util::LabeledButton("##ClearIssues", Icons::TI(ICON_TI_TRASH), clearLabel, buttonSize))
 				ClearFeatureIssues();
@@ -661,7 +661,7 @@ namespace FeatureIssues
 			ImGui::Text("%s", coreInstalled);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::TextWrapped("%s", T("menu.issues.core_feature_installed_tooltip",
-											 "This feature is already included as part of the core Community Shaders installation. Uninstall this feature with your mod manager."));
+											 "This feature is already included as part of the core Twisted Shaders installation. Uninstall this feature with your mod manager."));
 			}
 		} else if (issue.IsVersionMismatch()) {
 			if (!issue.replacementFeatureModLink.empty()) {
@@ -774,7 +774,7 @@ namespace FeatureIssues
 					ImGui::TextColored(theme.StatusPalette.Warning, "%s", T("menu.issues.compilation_persist_warning", "If compilation issues persist after deletion:"));
 					ImGui::BulletText("%s", T("menu.issues.uninstall_via_mod_manager", "Completely uninstall the feature via your mod manager"));
 					ImGui::BulletText("%s", T("menu.issues.check_modified_files", "Check for modified files in Data/Shaders/ (not in feature subfolders)"));
-					ImGui::BulletText("%s", T("menu.issues.reinstall_cs", "Consider reinstalling Community Shaders if issues persist"));
+					ImGui::BulletText("%s", T("menu.issues.reinstall_cs", "Consider reinstalling Twisted Shaders if issues persist"));
 					ImGui::Spacing();
 					ImGui::Separator();
 					ImGui::Spacing();
@@ -1570,7 +1570,7 @@ namespace FeatureIssues
 						if (hasActiveTests) {  // Warning section using theme colors
 							ImGui::PushStyleColor(ImGuiCol_Text, themeSettings.StatusPalette.RestartNeeded);
 							ImGui::TextWrapped("%s", T("menu.issues.test.active_inis_warning",
-														 "Test INI files are currently active. Restart CS to see feature issues."));
+														 "Test INI files are currently active. Restart the game to see feature issues."));
 							ImGui::PopStyleColor();  // Show detailed test state information
 							ImGui::Spacing();
 							ImGui::PushStyleColor(ImGuiCol_Text, themeSettings.StatusPalette.RestartNeeded);
@@ -1599,7 +1599,7 @@ namespace FeatureIssues
 												  "- Obsolete features (ComplexParallaxMaterials, TerrainBlending, etc.)\n"
 												  "- Unknown features (fake non-existent features)\n"
 												  "- Version mismatch (modifies existing feature version)\n"
-												  "Restart CS after creating to see the issues in action."));
+												  "Restart the game after creating to see the issues in action."));
 						}
 
 						// Restore button
@@ -1624,7 +1624,7 @@ namespace FeatureIssues
 							ImGui::Text("%s", T("menu.issues.test.restore_tooltip",
 												  "Removes all test INI files and restores any modified INI files to their original state.\n"
 												  "This undoes all changes made by 'Create Test Inis'.\n"
-												  "Restart CS after restoring to see normal operation."));
+												  "Restart the game after restoring to see normal operation."));
 						}
 					}
 				}

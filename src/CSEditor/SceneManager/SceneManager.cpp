@@ -422,13 +422,13 @@ namespace
 				T("feature.scene_manager.open_editor", "Open Scene Manager")))
 			SceneSettingsUI::OpenSceneManagerPage();
 		Util::AddTooltip(T("feature.scene_manager.open_editor_tooltip",
-			"Open the CS Editor's Scene Manager page, to author time of day and interior settings."));
+			"Open the TS Editor's Scene Manager page, to author time of day and interior settings."));
 
 		ImGui::SameLine();
 		if (Util::LabeledButton("##SceneManagerOpenLocations", Icons::TI(MenuIcons::kLocations),
 				T("feature.scene_manager.open_locations", "Locations")))
 			SceneSettingsUI::OpenLocationsPage();
-		Util::AddTooltip(T("feature.scene_manager.open_locations_tooltip", "Open the CS Editor's Locations page, to add places to override."));
+		Util::AddTooltip(T("feature.scene_manager.open_locations_tooltip", "Open the TS Editor's Locations page, to add places to override."));
 
 		ImGui::SameLine();
 		{
@@ -453,7 +453,7 @@ namespace
 			ImGui::SameLine();
 		} else {
 			Util::Text::WrappedDisabled("%s",
-				T("feature.scene_manager.not_in_game", "Load a save to see what applies here and to open the CS Editor."));
+				T("feature.scene_manager.not_in_game", "Load a save to see what applies here and to open the TS Editor."));
 		}
 		PresetsPageRenderer::DrawOpenButton("##SceneManagerOpenPresets",
 			T("feature.scene_manager.open_presets_tooltip", "Apply scene presets on the Presets page."));
@@ -473,7 +473,7 @@ std::pair<std::string, std::vector<std::string>> SceneManager::GetFeatureSummary
 {
 	return {
 		T("feature.scene_manager.description",
-			"Applies selected Community Shaders settings by interior, time of day, weather, and location."),
+			"Applies selected Twisted Shaders settings by interior, time of day, weather, and location."),
 		{
 			T("feature.scene_manager.key_feature_1", "Blends exterior settings across time of day and weather transitions"),
 			T("feature.scene_manager.key_feature_2", "Applies interior settings separately from exterior settings"),
@@ -515,7 +515,7 @@ void SceneManager::DrawSettings()
 		T("feature.scene_manager.location_transition", "Location Transition"), "%.1f s", ImGuiSliderFlags_Logarithmic,
 		T("feature.scene_manager.location_transition_tooltip",
 			"Seconds location overrides take to ease in and out when you move between places.\n"
-			"A single setting can override this from its own transition field in the CS Editor.\n"
+			"A single setting can override this from its own transition field in the TS Editor.\n"
 			"The active preset supplies this until you set your own."),
 		T("feature.scene_manager.location_transition_reset", "Reset##LocationTransition"));
 	drawTransitionControl(TransitionControl::WeatherScale,

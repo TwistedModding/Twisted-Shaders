@@ -41,11 +41,13 @@ struct HorizonFix : Feature
 		return t == RE::BSShader::Type::Water || t == RE::BSShader::Type::Sky || t == RE::BSShader::Type::ImageSpace;
 	}
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kWater; }
+	/** @brief Explains a missing HorizonFix plugin once PostPostLoad has looked for it. */
+	const char* GetUnavailableMessage() const override;
 
 	/** @brief The subtitle under the feature's name in the settings header; no key features. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.horizon_fix.description", "Community Shaders integration feature for Horizon Fix"), {} };
+		return { T("feature.horizon_fix.description", "Twisted Shaders integration feature for Horizon Fix"), {} };
 	}
 
 	virtual void DrawSettings() override;
@@ -139,4 +141,6 @@ private:
 	std::optional<int> appliedSkirtRadius;
 	std::optional<int> appliedRimQuality;
 	std::optional<bool> appliedBandHidden;  // Empty until the first call
+
+	bool companionMissing = false;  // The feature was loaded but PostPostLoad found no HorizonFix.dll
 };

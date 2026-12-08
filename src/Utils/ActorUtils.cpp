@@ -1,9 +1,89 @@
 #include "ActorUtils.h"
+
+#include "Globals.h"
+
 #include <algorithm>
 #include <cmath>
 
+namespace
+{
+	RE::NiPoint3 TransformHavokPoint(const RE::hkTransform& transform, const RE::hkVector4& point)
+	{
+		alignas(16) float localPoint[4];
+		_mm_store_ps(localPoint, point.quad);
+
+		__m128 worldPoint = transform.translation.quad;
+		worldPoint = _mm_add_ps(worldPoint, _mm_mul_ps(transform.rotation.col0.quad, _mm_set1_ps(localPoint[0])));
+		worldPoint = _mm_add_ps(worldPoint, _mm_mul_ps(transform.rotation.col1.quad, _mm_set1_ps(localPoint[1])));
+		worldPoint = _mm_add_ps(worldPoint, _mm_mul_ps(transform.rotation.col2.quad, _mm_set1_ps(localPoint[2])));
+
+		alignas(16) float transformedPoint[4];
+		_mm_store_ps(transformedPoint, worldPoint);
+		return RE::NiPoint3(transformedPoint[0], transformedPoint[1], transformedPoint[2]) *
+		       RE::bhkWorld::GetWorldScaleInverse();
+	}
+
+	bool IsCapsuleFinite(const Util::ShapeCollisionCapsule& capsule)
+	{
+		return std::isfinite(capsule.pointA.x) && std::isfinite(capsule.pointA.y) && std::isfinite(capsule.pointA.z) &&
+		       std::isfinite(capsule.pointB.x) && std::isfinite(capsule.pointB.y) && std::isfinite(capsule.pointB.z) &&
+		       std::isfinite(capsule.radius) && capsule.radius > 0.0f;
+	}
+}
+
 namespace Util
 {
+	// Actor query pattern adapted from po3 under MIT.
+	// https://github.com/powerof3/PapyrusExtenderSSE/blob/7a73b47bc87331bec4e16f5f42f2dbc98b66c3a7/include/Papyrus/Functions/Faction.h#L24C7-L46
+	void ForEachLoadedActor(const std::function<void(RE::Actor*)>& a_callback)
+	{
+		if (!a_callback)
+			return;
+
+		auto* player = globals::game::player;
+		if (player)
+			a_callback(player);
+
+		if (const auto* processLists = RE::ProcessLists::GetSingleton()) {
+			for (const auto& actorHandle : processLists->highActorHandles) {
+				if (const auto actor = actorHandle.get(); actor && actor.get() != player)
+					a_callback(actor.get());
+			}
+		}
+	}
+
+	bool GetShapeCollisionCapsule(RE::bhkNiCollisionObject* collisionObj, ShapeCollisionCapsule& capsule)
+	{
+		if (!collisionObj)
+			return false;
+
+		RE::bhkRigidBody* bhkRigid = collisionObj->body.get() ? collisionObj->body.get()->AsBhkRigidBody() : nullptr;
+		RE::hkpRigidBody* hkpRigid = bhkRigid ? skyrim_cast<RE::hkpRigidBody*>(bhkRigid->referencedObject.get()) : nullptr;
+		const auto* shape = hkpRigid ? hkpRigid->collidable.GetShape() : nullptr;
+		if (bhkRigid && hkpRigid && shape && !skyrim_cast<const RE::hkpListShape*>(shape)) {  // Ignore hkpListShape, unsupported
+			if (shape->type == RE::hkpShapeType::kCapsule) {
+				const auto* capsuleShape = static_cast<const RE::hkpCapsuleShape*>(shape);
+				RE::hkTransform transform;
+				bhkRigid->GetTransform(transform);
+
+				capsule.pointA = TransformHavokPoint(transform, capsuleShape->vertexA);
+				capsule.pointB = TransformHavokPoint(transform, capsuleShape->vertexB);
+				capsule.radius = capsuleShape->radius * RE::bhkWorld::GetWorldScaleInverse();
+				return IsCapsuleFinite(capsule);
+			}
+
+			RE::hkVector4 massCenter;
+			bhkRigid->GetCenterOfMassWorld(massCenter);
+			float massTrans[4];
+			// Use unaligned store to avoid UB from potential stack misalignment
+			_mm_storeu_ps(massTrans, massCenter.quad);
+			capsule.pointA = RE::NiPoint3(massTrans[0], massTrans[1], massTrans[2]) * RE::bhkWorld::GetWorldScaleInverse();
+			capsule.pointB = capsule.pointA;
+			return Util::ExtractShapeBound(shape, capsule.radius) && IsCapsuleFinite(capsule);
+		}
+		return false;
+	}
+
 	bool GetShapeBound(RE::bhkNiCollisionObject* collisionObj, RE::NiPoint3& centerPos, float& radius)
 	{
 		if (!collisionObj)

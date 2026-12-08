@@ -86,6 +86,13 @@ namespace Permutation
 		static const uint IsSecunda = (1 << 14);
 		static const uint ProjectedTextureIsSRGB = (1 << 12);
 		static const uint GrassPBR = (1 << 13);
+#if defined(SNOW_COVER) && defined(PSHADER)
+		static const uint SnowInactive = (1u << 21);
+		static const uint SnowLODTree = (1u << 22);
+		static const uint SnowRooftop = (1u << 23);
+		static const uint NoFoliageTint = (1u << 24);
+		static const uint NoSnow = (1u << 25);
+#endif
 	}
 
 	namespace ExtraFeatureFlags
@@ -98,6 +105,8 @@ namespace Permutation
 		static const int THLand5HasDisplacement = (1 << 5);
 		static const int THLandHasDisplacement = (1 << 9);
 		static const int TVMeshVariation = (1 << 10);
+		static const int BFFilm = (1 << 15);
+		static const int BFTorso = (1 << 16);
 	}
 
 	cbuffer PerShader : register(b4)

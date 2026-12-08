@@ -462,6 +462,7 @@ public:
 		std::vector<InputCombo> Effects11EditorKey = { InputCombo::Keyboard(VK_SHIFT), InputCombo::Keyboard(VK_RETURN) };    // Effects 11 editor key
 		bool EnableShaderBlocking = false;                                                                                   // Enable shader blocking hotkeys for debugging
 		bool FirstTimeSetupCompleted = false;                                                                                // Track if first-time setup has been completed
+		bool SmartClearShaderCacheDefault = false;  // Plain-click clears only active shaders instead of the full cache; Shift-click inverts
 		bool SkipClearCacheConfirmation = false;                                                                             // Skip confirmation dialog when clearing shader cache
 		bool ShowPerformanceOverlay = false;                                                                                 // Performance overlay window shown
 		bool AutoHideFeatureList = false;                                                                                    // Auto-hide left feature list panel, show on hover

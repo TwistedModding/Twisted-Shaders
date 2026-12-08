@@ -88,7 +88,7 @@ namespace
 			T(TKEY("feature_boot_toggle_tooltip"),
 				"Toggle whether this feature loads when the game starts.\n"
 				"Restart required for changes to take effect.\n"
-				"Same as Disable at Boot in the main Community Shaders menu."))
+				"Same as Disable at Boot in the main Twisted Shaders menu."))
 				.c_str());
 		return true;
 	}
@@ -118,9 +118,10 @@ namespace
 			Util::Text::WrappedSecondary("%s",
 				T(TKEY("feature_boot_unloaded_hint"),
 					"This feature is not loaded. Boot enable/disable still applies after a restart; settings stay hidden until then."));
-			if (!feature->failedLoadedMessage.empty()) {
+			const char* reason = feature->failedLoadedMessage.empty() ? feature->GetUnavailableMessage() : feature->failedLoadedMessage.c_str();
+			if (reason) {
 				ImGui::Spacing();
-				Util::Text::WrappedError("%s", feature->failedLoadedMessage.c_str());
+				Util::Text::WrappedError("%s", reason);
 			}
 			return;
 		}

@@ -123,6 +123,8 @@ struct MaterialProperties
 #endif
 };
 
+#include "Common/FoliageTransmission.hlsli"
+
 float ShininessToRoughness(float shininess)
 {
 	return pow(abs(2.0 / (shininess + 2.0)), 0.25);

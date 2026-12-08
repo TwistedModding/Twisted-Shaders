@@ -132,18 +132,10 @@ float4 SSSSBlurCS(
 	// Scale the step into DR-UV space so blur width in rendered pixels stays consistent.
 	finalStep *= FrameBuffer::DynamicResolutionParams1.xy;
 
-	// Per-pixel rotation to break separable axis-aligned banding
-	float jitter = Random::InterleavedGradientNoise(texcoord * SharedData::BufferDim.xy, SharedData::FrameCount) * Math::TAU;
-	float2x2 rotationMatrix = float2x2(cos(jitter), sin(jitter), -sin(jitter), cos(jitter));
-
-	// Accumulate the other samples:
+	// Accumulate the other samples along fixed screen axes. The two passes then form one 2D kernel that
+	// is the same on every pixel and frame, so the result holds still when the body or camera moves.
 	for (uint i = kernelOffset + 1; i < kernelOffset + SSSS_N_SAMPLES; i++) {
-		float2 offset = Kernels[i].a * finalStep;
-
-		// Apply randomized rotation
-		offset = mul(offset, rotationMatrix);
-
-		float2 sampleCoord = texcoord + offset;
+		float2 sampleCoord = texcoord + Kernels[i].a * finalStep;
 
 		// Clamp to the DR-rendered region to avoid sampling outside it.
 		sampleCoord = FrameBuffer::ClampDynamicResolutionAdjustedScreenPosition(sampleCoord, texcoordNonDR);

@@ -56,7 +56,7 @@ namespace MenuShortcuts
 			add(Ids::kGeneral, ImGuiMod_Ctrl | ImGuiKey_3, [] { return T("menu.shortcuts.page_general", "Go to General"); }, {}, [open] { open(MenuPageIds::kGeneral); });
 		}
 
-		add(Ids::kOpenEditor, ImGuiMod_Ctrl | ImGuiKey_E, [] { return T("menu.shortcuts.open_editor", "Open the CS Editor"); }, actions.canOpenEditor, actions.openEditor);
+		add(Ids::kOpenEditor, ImGuiMod_Ctrl | ImGuiKey_E, [] { return T("menu.shortcuts.open_editor", "Open the TS Editor"); }, actions.canOpenEditor, actions.openEditor);
 		add(Ids::kHelp, ImGuiKey_F1, [] { return T("menu.shortcuts.help", "Help and shortcuts"); }, {}, actions.openHelp);
 
 		return table;

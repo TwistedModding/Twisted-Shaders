@@ -1678,9 +1678,9 @@ std::pair<std::vector<DrawCallRow>, std::vector<DrawCallRow>> PerformanceOverlay
 		totalTestCostPerCall = itTotal->second.costPerCall;
 	}
 	DrawCallRow csPassesRow = {
-		"CS Passes:", magic_enum::enum_integer(SpecialShaderType::CSPasses), kDrawCallsNotApplicable, csPassesTime, csPercent,
+		"TS Passes:", magic_enum::enum_integer(SpecialShaderType::CSPasses), kDrawCallsNotApplicable, csPassesTime, csPercent,
 		0.0f,
-		std::string("GPU time spent in Community Shaders compute passes (profiled)."),
+		std::string("GPU time spent in Twisted Shaders compute passes (profiled)."),
 		true, std::nullopt, std::nullopt
 	};
 	DrawCallRow presentRow = {

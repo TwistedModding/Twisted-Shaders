@@ -1,25 +1,12 @@
 <p align="center">
-  <img src="package/Interface/CommunityShaders/Icons/Community%20Shaders%20Logo/cs-logo.png#gh-dark-mode-only" alt="Community Shaders logo" width="160">
+  <img src="package/Interface/CommunityShaders/Icons/Twisted%20Shaders%20Logo/ts-logo.png" alt="Twisted Shaders logo" width="160">
 </p>
 
-<h1 align="center">Skyrim Community Shaders</h1>
+<h1 align="center">Twisted Shaders</h1>
 
-<p align="center">SKSE core plugin for community-driven advanced graphics modifications.</p>
+<p align="center">SKSE graphics plugin for Skyrim. An independent fork of <a href="https://github.com/community-shaders/skyrim-community-shaders">Community Shaders</a>; not affiliated with or endorsed by the Community Shaders team.</p>
 
-<p align="center"><a href="https://www.nexusmods.com/skyrimspecialedition/mods/86492"><b>Nexus</b></a> &nbsp;·&nbsp; <a href="https://modding.wiki/en/skyrim/developers/community-shaders"><b>User Wiki</b></a></p>
-
-<p align="center">
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/releases"><img src="https://img.shields.io/github/v/release/community-shaders/skyrim-community-shaders?style=flat-square" alt="Latest Release"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/actions"><img src="https://img.shields.io/github/actions/workflow/status/community-shaders/skyrim-community-shaders/release-build.yaml?event=release&style=flat-square" alt="Build Status"></a>
-  <a href="./COPYING.txt"><img src="https://img.shields.io/github/license/community-shaders/skyrim-community-shaders?style=flat-square" alt="License"></a>
-  <a href="https://discord.com/invite/nkrQybAsyy"><img src="https://img.shields.io/discord/1080142797870485606?label=discord&logo=discord&logoColor=white&color=5865F2&style=flat-square" alt="Discord"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/stargazers"><img src="https://img.shields.io/github/stars/community-shaders/skyrim-community-shaders?logo=github&style=flat-square" alt="Stars"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/graphs/contributors"><img src="https://img.shields.io/github/contributors/community-shaders/skyrim-community-shaders?style=flat-square" alt="Contributors"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/issues"><img src="https://img.shields.io/github/issues/community-shaders/skyrim-community-shaders?style=flat-square" alt="Open Issues"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/commits"><img src="https://img.shields.io/github/last-commit/community-shaders/skyrim-community-shaders?style=flat-square" alt="Last Commit"></a>
-  <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/community-shaders/skyrim-community-shaders?label=CodeRabbit%20reviews&color=FF570A&style=flat-square" alt="CodeRabbit Pull Request Reviews"></a>
-  <a href="https://deepwiki.com/doodlum/skyrim-community-shaders"><img src="https://img.shields.io/badge/DeepWiki-ask-0A66C2?style=flat-square" alt="Ask DeepWiki"></a>
-</p>
+<p align="center"><a href="https://www.nexusmods.com/skyrimspecialedition/mods/199664"><b>Nexus</b></a> &nbsp;·&nbsp; <a href="https://discord.gg/ezUQCDCH8N"><b>Discord</b></a> &nbsp;·&nbsp; <a href="./COPYING.txt"><b>License</b></a></p>
 
 ## Requirements
 
@@ -225,8 +212,9 @@ Shaders are [GPL-3.0 with exceptions](#default) unless a file carries its own li
 
 ### Icons
 
-- [Community Shaders Logo](package/Interface/CommunityShaders/Icons/Community%20Shaders%20Logo/) is not covered by the GPL-3.0 license. It is provided solely for personal use (e.g., building from source) and may only be used in unmodified form. There is no license for any other purpose or to distribute the logo. No trademark license is granted for the logo. Any use not expressly permitted is prohibited without the express written consent of the Community Shaders team.
+- The Community Shaders logo is not licensed for redistribution and is not included in this fork.
+- The [Twisted Shaders logo](package/Interface/CommunityShaders/Icons/Twisted%20Shaders%20Logo/) is a placeholder and is covered by the [default license](#default).
 
 ### Trademarks
 
-The "Community Shaders" name and logo are not licensed under the GPL-3.0. See the [Trademark Policy](TRADEMARKS.md) for what you may do without asking, what needs permission, and how to name forks. The policy does not limit your rights to the code.
+Twisted Shaders is a fork of Community Shaders. "Community Shaders" is used here only to identify the upstream project, as its [trademark policy](https://github.com/community-shaders/skyrim-community-shaders/blob/dev/TRADEMARKS.md) allows. See [TRADEMARKS.md](TRADEMARKS.md).

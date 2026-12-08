@@ -165,7 +165,7 @@ float MenuHeaderRenderer::RenderNavButtons(bool docked, ImVec2 min, float size, 
 
 std::string MenuHeaderRenderer::GetTitleText()
 {
-	return std::format("Community Shaders {}", Util::GetFormattedVersion(Plugin::VERSION));
+	return std::format("{} {}", Plugin::DISPLAY_NAME, Util::GetFormattedVersion(Plugin::VERSION));
 }
 
 std::string MenuHeaderRenderer::GetBuildTagText()
@@ -395,7 +395,7 @@ std::vector<MenuHeaderRenderer::ActionIcon> MenuHeaderRenderer::BuildActionIcons
 	actionIcons.push_back({ uiIcons.clearCache.texture, Icons::TI(MenuIcons::kClearCache),
 		T("menu.clear_shader_cache", "Clear Shader Cache"),  // the confirmation dialog explains what is cleared
 		[]() {
-			Util::RequestClearShaderCacheConfirmation();
+			Util::RequestClearShaderCacheConfirmation(Util::ResolveShaderCacheClearScope());
 		} });
 	return actionIcons;
 }

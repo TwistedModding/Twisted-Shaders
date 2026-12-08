@@ -486,12 +486,12 @@ void PresetsPageRenderer::RenderToolbar()
 
 void PresetsPageRenderer::DrawOpenCSEditorButton(const char* id)
 {
-	const char* title = T("menu.presets.open_cs_editor", "CS Editor");
+	const char* title = T("menu.presets.open_cs_editor", "TS Editor");
 	const Icons::GlyphRef brush = Icons::TI(MenuIcons::kCSEditor);
 	BrowserUI::RightAlign(Util::MeasureLabeledButton(brush, title));
 	if (Util::LabeledButton(id, brush, title))
 		CSEditor::OpenEditorWindow();
-	Util::AddTooltip(T("menu.presets.open_cs_editor_tooltip", "Open the CS Editor for weather, lighting, and scene editing."));
+	Util::AddTooltip(T("menu.presets.open_cs_editor_tooltip", "Open the TS Editor for weather, lighting, and scene editing."));
 }
 
 void PresetsPageRenderer::RenderBaselineOrder()

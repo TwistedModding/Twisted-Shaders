@@ -532,13 +532,9 @@ void ScreenSpaceGI::SetupResources()
 			texIlY[1]->CreateSRV(srvDesc);
 			texIlY[1]->CreateUAV(uavDesc);
 
-			texGiSpecular[0] = eastl::make_unique<Texture2D>(texDesc, "SSGI::GiSpecular[0]");
-			texGiSpecular[0]->CreateSRV(srvDesc);
-			texGiSpecular[0]->CreateUAV(uavDesc);
-
-			texGiSpecular[1] = eastl::make_unique<Texture2D>(texDesc, "SSGI::GiSpecular[1]");
-			texGiSpecular[1]->CreateSRV(srvDesc);
-			texGiSpecular[1]->CreateUAV(uavDesc);
+			for (auto& tex : texGiSpecular)
+				tex.reset();
+			UpdateSpecularTextures();
 		}
 		srvDesc.Format = uavDesc.Format = texDesc.Format = DXGI_FORMAT_R16G16_FLOAT;
 		{
@@ -640,6 +636,36 @@ void ScreenSpaceGI::SetupResources()
 	}
 
 	CompileComputeShaders();
+}
+
+void ScreenSpaceGI::UpdateSpecularTextures()
+{
+	if (!settings.EnableExperimentalSpecularGI) {
+		for (auto& tex : texGiSpecular)
+			tex.reset();
+		return;
+	}
+	if (texGiSpecular[0] || !texIlY[0])
+		return;
+
+	const auto& texDesc = texIlY[0]->desc;
+	const D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
+		.Format = texDesc.Format,
+		.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+		.Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 }
+	};
+	const D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
+		.Format = texDesc.Format,
+		.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
+		.Texture2D = { .MipSlice = 0 }
+	};
+	constexpr FLOAT clear[4]{};
+	for (uint i = 0; i < 2; ++i) {
+		texGiSpecular[i] = eastl::make_unique<Texture2D>(texDesc, i == 0 ? "SSGI::GiSpecular[0]" : "SSGI::GiSpecular[1]");
+		texGiSpecular[i]->CreateSRV(srvDesc);
+		texGiSpecular[i]->CreateUAV(uavDesc);
+		globals::d3d::context->ClearUnorderedAccessViewFloat(texGiSpecular[i]->uav.get(), clear);
+	}
 }
 
 void ScreenSpaceGI::ClearShaderCache()
@@ -795,6 +821,8 @@ void ScreenSpaceGI::DrawSSGI()
 
 	//////////////////////////////////////////////////////
 
+	UpdateSpecularTextures();
+
 	if (recompileFlag)
 		ClearShaderCache();
 
@@ -863,7 +891,7 @@ void ScreenSpaceGI::DrawSSGI()
 		srvs.at(6) = texAo[inputAoTexIdx]->srv.get();
 		srvs.at(7) = texIlY[inputGITexIdx]->srv.get();
 		srvs.at(8) = texIlCoCg[inputGITexIdx]->srv.get();
-		srvs.at(9) = texGiSpecular[inputAoTexIdx]->srv.get();
+		srvs.at(9) = SpecularSRV(inputAoTexIdx);
 		srvs.at(10) = Util::GetCurrentSceneDepthSRV();
 
 		uavs.at(0) = texRadianceTemp->uav.get();
@@ -871,7 +899,7 @@ void ScreenSpaceGI::DrawSSGI()
 		uavs.at(2) = texAo[!inputAoTexIdx]->uav.get();
 		uavs.at(3) = texIlY[!inputGITexIdx]->uav.get();
 		uavs.at(4) = texIlCoCg[!inputGITexIdx]->uav.get();
-		uavs.at(5) = texGiSpecular[!inputAoTexIdx]->uav.get();
+		uavs.at(5) = SpecularUAV(!inputAoTexIdx);
 
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -940,14 +968,14 @@ void ScreenSpaceGI::DrawSSGI()
 		srvs.at(4) = texAccumFrames[lastFrameAccumTexIdx]->srv.get();
 		srvs.at(5) = texIlY[inputGITexIdx]->srv.get();
 		srvs.at(6) = texIlCoCg[inputGITexIdx]->srv.get();
-		srvs.at(7) = texGiSpecular[inputAoTexIdx]->srv.get();
+		srvs.at(7) = SpecularSRV(inputAoTexIdx);
 		srvs.at(8) = texNormal->srv.get();
 		srvs.at(9) = texAo[inputAoTexIdx]->srv.get();
 
 		uavs.at(0) = texAo[!inputAoTexIdx]->uav.get();
 		uavs.at(1) = texIlY[!inputGITexIdx]->uav.get();
 		uavs.at(2) = texIlCoCg[!inputGITexIdx]->uav.get();
-		uavs.at(3) = texGiSpecular[!inputAoTexIdx]->uav.get();
+		uavs.at(3) = SpecularUAV(!inputAoTexIdx);
 		uavs.at(4) = texPrevGeo->uav.get();
 		uavs.at(5) = texAoOutput->uav.get();
 
@@ -998,12 +1026,12 @@ void ScreenSpaceGI::DrawSSGI()
 		srvs.at(1) = texAo[inputAoTexIdx]->srv.get();
 		srvs.at(2) = texIlY[inputGITexIdx]->srv.get();
 		srvs.at(3) = texIlCoCg[inputGITexIdx]->srv.get();
-		srvs.at(4) = texGiSpecular[inputAoTexIdx]->srv.get();
+		srvs.at(4) = SpecularSRV(inputAoTexIdx);
 
 		uavs.at(0) = texAoOutput->uav.get();
 		uavs.at(1) = texIlY[!inputGITexIdx]->uav.get();
 		uavs.at(2) = texIlCoCg[!inputGITexIdx]->uav.get();
-		uavs.at(3) = texGiSpecular[!inputAoTexIdx]->uav.get();
+		uavs.at(3) = SpecularUAV(!inputAoTexIdx);
 
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);

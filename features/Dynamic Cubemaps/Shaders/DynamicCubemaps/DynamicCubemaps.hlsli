@@ -25,7 +25,7 @@ namespace DynamicCubemaps
 	float3 GetDynamicCubemapSpecularIrradiance(float3 N, float3 V, float roughness, float3 positionMS)
 #	endif
 	{
-#	if defined(DEFERRED)
+#	if defined(DEFERRED) && !defined(BODY_FLUIDS_OPTICS)
 		return 1.0;
 #	else
 		float3 R = reflect(-V, N);

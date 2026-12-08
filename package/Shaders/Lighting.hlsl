@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT AND (LicenseRef-GPL-3.0-with-Modding-Exception WITH GPL-3.0-linking-source-exception)
 // Original code Copyright (c) 2022 Ilya Perapechka (MIT), modifications GPL-3.0 with Modding Exception (see EXCEPTIONS.md)
+#if defined(SKINNED) || defined(SKIN) || defined(FACEGEN) || defined(FACEGEN_RGB_TINT) || defined(EYE) || defined(HAIR)
+#	undef SNOW_COVER
+#endif
 
 #define LIGHTING
+
+#if defined(BODY_FLUIDS_VOLUME)
+#	undef OIT
+#endif
 
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
@@ -15,6 +22,23 @@
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
 #include "Common/Triplanar.hlsli"
+
+#if defined(SOFT_BODY)
+#	include "SoftBody/SoftBody.hlsli"
+#endif
+
+#if defined(FUR_SHELLS)
+#	include "FurShells/FurShells.hlsli"
+#endif
+
+#if defined(BODY_FLUIDS) && defined(PSHADER) && !defined(LANDSCAPE)
+#	define BODY_FLUIDS_PS
+#	include "BodyFluids/BodyFluids.hlsli"
+#	include "BodyFluids/Debug.hlsli"
+#	if defined(BODY_FLUIDS_OPTICS)
+#		include "BodyFluids/Transmission.hlsli"
+#	endif
+#endif
 
 #if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
 #	define SKIN
@@ -30,6 +54,12 @@
 
 #if defined(LODOBJECTS) || defined(LODOBJECTSHD) || defined(LODLANDNOISE) || defined(WORLD_MAP)
 #	define LOD
+#endif
+
+// Snow Cover adds glints to PBR surfaces it covers.
+#if defined(SNOW_COVER) && defined(TRUE_PBR) && !defined(GLINT)
+#	define SNOW_COVER_GLINT
+#	define GLINT
 #endif
 
 #if defined(VSHADER)
@@ -56,6 +86,9 @@ struct VS_INPUT
 #	if defined(EYE)
 	float EyeParameter: TEXCOORD2;
 #	endif  // EYE
+#	if defined(FUR_SHELLS)
+	uint InstanceID: SV_INSTANCEID;
+#	endif
 };
 #endif
 
@@ -93,6 +126,16 @@ struct VS_OUTPUT
 	float4 FogParam: COLOR1;
 
 	float3 ModelPosition: TEXCOORD12;
+
+#if defined(SOFT_BODY) && defined(SKINNED)
+	float4 SoftBodyContact: TEXCOORD13;  // pressure, stretch, curve weight; w: 1 on a shape the soft body plugin publishes
+	SoftBody::CurvePoint SoftBodyCurve;
+#endif
+
+#if defined(FUR_SHELLS)
+	nointerpolation float FurShell: TEXCOORD14;  // layer height, 0 for the base surface
+	float4 FurRoot: TEXCOORD15;                  // clip position of the strand's root
+#endif
 };
 #ifdef VSHADER
 
@@ -150,9 +193,12 @@ float2 GetTreeShiftVector(float4 position, float4 color)
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
 
-#	if defined(SOFT_BODY)
-#		include "SoftBody/SoftBody.hlsli"
-#	endif
+float4 GetFogParam(float4 viewPos)
+{
+	float fogColorParam = min(FogParam.w,
+		exp2(FogParam.z * log2(saturate(length(viewPos.xyz) * FogParam.y - FogParam.x))));
+	return float4(lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogColorParam), fogColorParam);
+}
 
 #	if defined(TREE_WIND_VS) || defined(SOFT_BODY_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
@@ -169,6 +215,19 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif  // defined(LODLANDNOISE) || defined(LODLANDSCAPE)                                                                   \
 
 	precise float4 previousInputPosition = inputPosition;
+
+#	if defined(FUR_SHELLS)
+	const float furShell = FurShells::GetShell(input.InstanceID);
+	const float4 furRootPosition = inputPosition;
+#		if defined(MODELSPACENORMALS)
+	const float3 furNormal = FurShells::GetModelNormal(input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy);
+#		else
+	const float3 furNormal = input.Normal.xyz * 2.0 - 1.0;
+#		endif
+	const float3 furOffset = furNormal * (FurShells::Length * furShell);
+	inputPosition.xyz += furOffset;
+	previousInputPosition.xyz += furOffset;
+#	endif
 
 #	if defined(TREE_ANIM)
 	precise float2 treeShiftVector = GetTreeShiftVector(input.Position, input.Color);
@@ -188,19 +247,32 @@ VS_OUTPUT main(VS_INPUT input)
 
 #	if defined(SKINNED)
 	precise int4 actualIndices = 765.01.xxxx * input.BoneIndices.xyzw;
+	// The stored weights do not sum to exactly one. Left as they are, a vertex lands in a different
+	// place in each pass that measures the bones from its own origin, shadow maps against lighting
+	precise float4 boneWeights = input.BoneWeights / dot(input.BoneWeights, 1.0);
 
 	float3x4 previousWorldMatrix =
-		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot, input.BoneWeights);
+		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot, boneWeights);
 	precise float4 previousWorldPosition =
 		float4(mul(inputPosition, transpose(previousWorldMatrix)), 1);
 
-	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
+	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, boneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
 #		if defined(SOFT_BODY_VS)
 	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
 	previousWorldPosition.xyz += softBody.PreviousOffset;
 	worldPosition.xyz += softBody.Offset;
+#		endif
+
+#		if defined(FUR_SHELLS)
+	float3 furRootWorld = mul(furRootPosition, transpose(worldMatrix));
+#			if defined(SOFT_BODY_VS)
+	furRootWorld += softBody.Offset;
+#			endif
+	const float3 furDisplacement = FurShells::GetDisplacement(furShell, length(mul((float3x3)worldMatrix, furNormal)));
+	worldPosition.xyz += furDisplacement;
+	previousWorldPosition.xyz += furDisplacement;
 #		endif
 
 	float4 viewPos = mul(ViewProj, worldPosition);
@@ -211,15 +283,24 @@ VS_OUTPUT main(VS_INPUT input)
 	precise float4 previousWorldPosition = float4(mul(PreviousWorld, inputPosition), 1);
 #		endif
 	precise float4 worldPosition = float4(mul(World, inputPosition), 1);
+#		if defined(FUR_SHELLS)
+	const float3 furRootWorld = mul(World, furRootPosition);
+	const float3 furDisplacement = FurShells::GetDisplacement(furShell, length(mul((float3x3)World, furNormal)));
+	worldPosition.xyz += furDisplacement;
+	previousWorldPosition.xyz += furDisplacement;
+#		endif
 	precise float4x4 world4x4 = float4x4(World[0], World[1], World[2], float4(0, 0, 0, 1));
 	precise float4x4 modelView = mul(ViewProj, world4x4);
 	float4 viewPos = mul(modelView, inputPosition);
+#		if defined(FUR_SHELLS)
+	viewPos += mul(ViewProj, float4(furDisplacement, 0.0));
+#		endif
 #	endif  // SKINNED
 
 	vsout.Position = viewPos;
 
 #	if defined(LODLANDNOISE) || defined(LODLANDSCAPE)
-	vsout.Position.z += min(1, 1e-4 * max(0, viewPos.z - 70000)) * 0.5;
+	vsout.Position.z += min(1, 1e-4 * max(0, viewPos.z - LodLandscape::DepthBiasStart)) * 0.5;
 #	endif
 
 	float2 uv = input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy;
@@ -236,7 +317,7 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 
 #	if defined(SKINNED)
-	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, input.BoneWeights);
+	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, boneWeights);
 #		if defined(SOFT_BODY_VS)
 	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
 #		endif
@@ -307,17 +388,130 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.Color = 1.0.xxxx;
 #	endif  // VC
 
-	float fogColorParam = min(FogParam.w,
-		exp2(FogParam.z * log2(saturate(length(viewPos.xyz) * FogParam.y - FogParam.x))));
-
-	vsout.FogParam.xyz = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogColorParam);
-	vsout.FogParam.w = fogColorParam;
+	vsout.FogParam = GetFogParam(viewPos);
 
 	vsout.ModelPosition = input.Position.xyz;
 
+#	if defined(SOFT_BODY_VS)
+	vsout.SoftBodyContact = float4(softBody.Contact, softBody.Published);
+	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, boneRSMatrix, worldPosition.xyz, ViewProj);
+#	endif
+
+#	if defined(FUR_SHELLS)
+	vsout.FurShell = furShell;
+	vsout.FurRoot = mul(ViewProj, float4(furRootWorld, 1.0));
+#	endif
+
 	return vsout;
 }
+
+#	if defined(BODY_FLUIDS_ATLAS)
+// Body Fluids draws a body a second time, laid out like its texture, to know where each point of the texture is
+struct BodyFluidsAtlasVertex
+{
+	float4 Position: SV_POSITION0;
+	float4 WorldPosition: POSITION1;
+	float4 PreviousWorldPosition: POSITION2;
+};
+
+BodyFluidsAtlasVertex ToAtlas(VS_OUTPUT vsout)
+{
+	BodyFluidsAtlasVertex atlas;
+	atlas.Position = float4(vsout.TexCoord0.x * 2.0 - 1.0, 1.0 - vsout.TexCoord0.y * 2.0, 0.5, 1.0);
+	atlas.WorldPosition = vsout.WorldPosition;
+	atlas.PreviousWorldPosition = vsout.PreviousWorldPosition;
+	return atlas;
+}
+
+#		if defined(TREE_WIND_VS) || defined(SOFT_BODY_VS)
+BodyFluidsAtlasVertex AtlasMain(VS_INPUT input, uint vertexID : SV_VertexID)
+{
+	return ToAtlas(main(input, vertexID));
+}
+#		else
+BodyFluidsAtlasVertex AtlasMain(VS_INPUT input)
+{
+	return ToAtlas(main(input));
+}
+#		endif
+#	endif
+
+#	if defined(BODY_FLUIDS_STRAND)
+#		include "BodyFluids/Strand.hlsli"
+
+// Body Fluids draws fluid that stands off the skin with the skin's own pixel shader, so it is lit as the body is
+VS_OUTPUT StrandMain(uint vertexID : SV_VertexID, uint segment : SV_InstanceID)
+{
+	VS_OUTPUT vsout = (VS_OUTPUT)0;
+	BodyFluids::StrandVertex vertex = BodyFluids::GetStrandVertexOnGrid(segment, vertexID / (BodyFluids::Sides + 1u), vertexID % (BodyFluids::Sides + 1u), ViewProj);
+
+	// Outside the view where the body it lies on has not been drawn
+	vsout.Position = vertex.Valid ? mul(ViewProj, float4(vertex.Position, 1.0)) : float4(2.0, 2.0, 2.0, 1.0);
+	vsout.TexCoord0.xy = vertex.UV;
+#		if defined(SKINNED) || !defined(MODELSPACENORMALS)
+	vsout.TBN0 = float3(vertex.Tangent.x, vertex.Bitangent.x, vertex.Normal.x);
+	vsout.TBN1 = float3(vertex.Tangent.y, vertex.Bitangent.y, vertex.Normal.y);
+	vsout.TBN2 = float3(vertex.Tangent.z, vertex.Bitangent.z, vertex.Normal.z);
+#		endif
+	vsout.WorldPosition = float4(vertex.Position, 1.0);
+	vsout.PreviousWorldPosition = float4(vertex.PreviousPosition, 1.0);
+	// The pixel shader has no use for a strand's vertex colour: it takes from it how clear of what it lies on
+	// the strand is there, whether it lies on something, whether that is skin, and how thick it is
+	vsout.Color = float4(vertex.Contact, vertex.OnSkin, vertex.OverSkin, vertex.Thickness);
+	vsout.FogParam = GetFogParam(vsout.Position);
+	// Nor for where it is in a model: it takes a position that stays with the fluid from that
+	vsout.ModelPosition = vertex.Coordinate;
+	return vsout;
+}
+#	endif
 #endif  // VSHADER
+
+#if defined(SOFT_BODY_CURVE)
+#	define SOFT_BODY_CLIP Position
+#	include "SoftBody/Hull.hlsli"
+
+#	if defined(DOMAINSHADER)
+[domain("tri")] VS_OUTPUT main(SoftBody::PatchConstants constants, float3 uvw : SV_DomainLocation, const OutputPatch<VS_OUTPUT, 3> patch) {
+	VS_OUTPUT vsout;
+	SOFT_BODY_BLEND(Position);
+	SOFT_BODY_BLEND(TexCoord0);
+#		if defined(WORLD_MAP)
+	SOFT_BODY_BLEND(InputPosition);
+#		endif
+	SOFT_BODY_BLEND(TBN0);
+	SOFT_BODY_BLEND(TBN1);
+	SOFT_BODY_BLEND(TBN2);
+#		if defined(EYE)
+	SOFT_BODY_BLEND(EyeNormal);
+#		elif defined(LANDSCAPE)
+	SOFT_BODY_BLEND(LandBlendWeights1);
+	SOFT_BODY_BLEND(LandBlendWeights2);
+#		endif
+	SOFT_BODY_BLEND(WorldPosition);
+	SOFT_BODY_BLEND(PreviousWorldPosition);
+	SOFT_BODY_BLEND(Color);
+	SOFT_BODY_BLEND(FogParam);
+	SOFT_BODY_BLEND(ModelPosition);
+	SOFT_BODY_BLEND(SoftBodyContact);
+	vsout.SoftBodyCurve = patch[0].SoftBodyCurve;
+#		if defined(FUR_SHELLS)
+	vsout.FurShell = patch[0].FurShell;
+	SOFT_BODY_BLEND(FurRoot);
+#		endif
+
+	SoftBody::Bulge bulge = SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve, uvw);
+	vsout.Position += bulge.Clip;
+	vsout.WorldPosition.xyz += bulge.World;
+	vsout.PreviousWorldPosition.xyz += SoftBody::GetPreviousBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
+		patch[0].PreviousWorldPosition.xyz, patch[1].PreviousWorldPosition.xyz, patch[2].PreviousWorldPosition.xyz, uvw);
+#		if defined(FUR_SHELLS)
+	// The root lies on the curved base surface too
+	vsout.FurRoot += bulge.Clip;
+#		endif
+	return vsout;
+}
+#	endif
+#endif
 
 typedef VS_OUTPUT PS_INPUT;
 
@@ -933,6 +1127,15 @@ bool HasLightingFlag(uint flag)
 	return flags & flag;
 }
 
+bool IsEyeMaterial()
+{
+#	if defined(EYE)
+	return true;
+#	else
+	return (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
+#	endif
+}
+
 bool HasSpecular()
 {
 	return HasLightingFlag(Permutation::LightingFlags::Specular);
@@ -982,6 +1185,12 @@ bool UseSkylightingShadowVisibility()
 #		include "Skylighting/Skylighting.hlsli"
 #	endif
 
+// Snow Cover replaces the vanilla snow shader's normal, rim and specular handling.
+#	if defined(SNOW_COVER)
+#		undef SNOW
+#		include "SnowCover/SnowCover.hlsli"
+#	endif
+
 #	if defined(CS_HAIR_SHADING)
 #		include "Hair/Hair.hlsli"
 #	endif
@@ -1026,9 +1235,13 @@ bool UseSkylightingShadowVisibility()
 #	if defined(OIT)
 #		define OIT_WRITE_DEPTH 1
 #		include "OIT/OITCapture.hlsli"
-#		define OIT_EARLY_DEPTH_STENCIL [earlydepthstencil]
+#	endif
+// Body Fluids' strands leave out part of what they draw, and there the depth must be left alone too. Fur's shading
+// pass writes no depth and only shades what its prepass wrote; the prepass discards the gaps between strands.
+#	if (defined(OIT) && !defined(BODY_FLUIDS_VOLUME)) || (defined(FUR_SHELLS) && !defined(FUR_SHELLS_DEPTH))
+#		define EARLY_DEPTH_STENCIL [earlydepthstencil]
 #	else
-#		define OIT_EARLY_DEPTH_STENCIL
+#		define EARLY_DEPTH_STENCIL
 #	endif
 
 #	if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
@@ -1037,7 +1250,59 @@ bool UseSkylightingShadowVisibility()
 
 #	include "Common/LightingEval.hlsli"
 
-OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
+#	if defined(BODY_FLUIDS_PS)
+#		define BODY_FLUIDS_HIGHLIGHT
+// The film and raised gel both use the material's separate specular branch.
+void AddFluidHighlight(BodyFluids::Layer fluid, DirectContext context, inout DirectLightingOutput lightingOutput)
+{
+#		if defined(BODY_FLUIDS_VOLUME)
+	lightingOutput.specular = 0.0;
+#		endif
+	[branch] if (fluid.Wet > 0.0)
+	{
+		context.worldNormal = fluid.Normal;
+#		if defined(TRUE_PBR)
+		context.lightDir = context.coatLightDir;
+		context.viewDir = context.coatViewDir;
+		context.halfVector = context.coatHalfVector;
+#		endif
+		float NdotL = dot(fluid.Normal, context.lightDir);
+		float NdotV = dot(fluid.Normal, context.viewDir);
+		if (NdotL <= 0.0 || NdotV <= 0.0)
+			return;
+		float3 underlying = (1.0 - fluid.Wet * BRDF::F_Schlick(BodyFluids::Reflectance, NdotL)) *
+		                    (1.0 - fluid.Wet * BRDF::F_Schlick(BodyFluids::Reflectance, NdotV));
+		lightingOutput.diffuse *= underlying;
+		lightingOutput.specular *= underlying;
+		lightingOutput.specular += fluid.Wet * context.lightColor * context.detailedShadow * MicrofacetSpecular(context, BodyFluids::Reflectance, fluid.Roughness) *
+		                           Color::PBRLightingCompensation * Color::PBRLightingScale;
+	}
+}
+
+float3 FluidEnvironmentReflectance(BodyFluids::Layer fluid, float3 viewDirection)
+{
+	float2 brdf = BRDF::EnvBRDF(fluid.Roughness, saturate(dot(fluid.Normal, viewDirection)));
+	return BodyFluids::Reflectance * brdf.x + brdf.y;
+}
+
+#		if !defined(BODY_FLUIDS_VOLUME)
+void ApplyFluidEnvironmentLayer(BodyFluids::Layer fluid, float3 viewDirection, bool viewSpace,
+	inout float3 normal, inout float roughness, inout float3 reflectance)
+{
+	// The G-buffer has one reflection lobe. Blend it continuously as the smoother film takes over.
+	float weight = fluid.Wet * saturate(1.0 - fluid.Roughness / max(roughness, 1e-4));
+	[branch] if (weight > 0.0)
+	{
+		float3 layerNormal = viewSpace ? normalize(FrameBuffer::WorldToView(fluid.Normal, false)) : fluid.Normal;
+		normal = normalize(lerp(normal, layerNormal, weight));
+		roughness = lerp(roughness, fluid.Roughness, weight);
+		reflectance = lerp(reflectance, FluidEnvironmentReflectance(fluid, viewDirection), weight);
+	}
+}
+#		endif
+#	endif
+
+EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
 
@@ -1072,8 +1337,12 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 #		if !defined(TREE_ANIM) && !defined(LOD)
 	// Fix incorrect vertex normals on double-sided meshes
-#			if defined(TRUE_PBR)
+#			if defined(TRUE_PBR) && defined(FUR_SHELLS)
+	if (!frontFace && !isThinSurface && input.FurShell <= 0.0)
+#			elif defined(TRUE_PBR)
 	if (!frontFace && !isThinSurface)
+#			elif defined(FUR_SHELLS)
+	if (!frontFace && input.FurShell <= 0.0)
 #			else
 	if (!frontFace)
 #			endif
@@ -1129,6 +1398,31 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 	float2 uv = input.TexCoord0.xy;
 	float2 uvOriginal = uv;
+
+#	if defined(FUR_SHELLS)
+	// Derivatives are taken outside the branch, which spares the base instance the shell sample, coverage and root test
+	const float furMipScale = exp2(SharedData::MipBias);
+	const float2 furUvDx = ddx(uv);
+	const float2 furUvDy = ddy(uv);
+	const float2 furRootUv = FurShells::GetRootUv(input.FurRoot);
+	const float2 furRootUvDx = ddx(furRootUv);
+	const float2 furRootUvDy = ddy(furRootUv);
+	const float2 furRootDepthSlope = float2(ddx(input.FurRoot.w), ddy(input.FurRoot.w));
+	float4 furSample = 0.0;
+	[branch] if (input.FurShell > 0.0)
+	{
+		furSample = FurShells::TexShell.SampleGrad(SampColorSampler, uv, furUvDx * furMipScale, furUvDy * furMipScale);
+		float furCoverage = FurShells::GetCoverage(FurShells::GetStrandAlpha(furSample), lerp(FurShells::RootThreshold, FurShells::TipThreshold, input.FurShell), furUvDx, furUvDy) * FurShells::GetLayerWeight(input.FurShell);
+		if (FurShells::IsRootCovered(input.FurRoot, furRootUvDx, furRootUvDy, furRootDepthSlope) || furCoverage < screenNoise)
+			discard;
+	}
+#		if defined(MODELSPACENORMALS)
+	float3 furFacingNormal = cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz));
+#		else
+	float3 furFacingNormal = tbnTr[2];
+#		endif
+	float furFacing = abs(dot(furFacingNormal, viewDirection)) * rsqrt(max(dot(furFacingNormal, furFacingNormal), 1e-12));
+#	endif
 
 	// Lattice cell comes from the geometric UV, before the parallax block below rewrites uv.
 #	if !defined(LANDSCAPE) && (defined(TERRAIN_VARIATION_MESH) || defined(EMAT))
@@ -1220,6 +1514,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	float mipLevel = 0;
 #	endif  // LANDSCAPE
 	float sh0 = 0;
+#	if defined(SNOW_COVER) && defined(EMAT)
+	bool snowHeightSampled = false;
+#	endif
 	float2 parallaxSurfaceHeight = float2(0.5, 0.0);
 
 #	if defined(EMAT)
@@ -1293,6 +1590,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, TexParallaxSampler, SampParallaxSampler, 0, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
 		if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
 			MESH_TV_HEIGHT(sh0, TexParallaxSampler, SampParallaxSampler, uv, mipLevel, 0);
+#			if defined(SNOW_COVER)
+			snowHeightSampled = true;
+#			endif
 		}
 	}
 #		endif  // defined(PARALLAX) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
@@ -1328,6 +1628,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 				uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, TexEnvMaskSampler, SampTerrainParallaxSampler, 3, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
 				if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
 					MESH_TV_HEIGHT(sh0, TexEnvMaskSampler, SampEnvMaskSampler, uv, mipLevel, 3);
+#			if defined(SNOW_COVER)
+					snowHeightSampled = true;
+#			endif
 				}
 				MESH_TV_SAMPLE(complexMaterialColor, TexEnvMaskSampler, SampEnvMaskSampler, uv);
 			} else {
@@ -1381,6 +1684,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, refractedViewDirection, tbnTr, screenNoise, TexParallaxSampler, SampParallaxSampler, 0, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
 		if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
 			MESH_TV_HEIGHT(sh0, TexParallaxSampler, SampParallaxSampler, uv, mipLevel, 0);
+#				if defined(SNOW_COVER)
+			snowHeightSampled = true;
+#				endif
 		}
 	}
 #			endif  // !FACEGEN
@@ -1597,6 +1903,10 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	sampledBaseColor.rgb = GetFacegenRGBTintBaseColor(sampledBaseColor.rgb, uv);
 #		endif
 	baseColor = Permutation::BaseTextureIsWorking ? sampledBaseColor : ColorManagement::DiffuseToWorking(sampledBaseColor, PBRTextures);
+#		if defined(FUR_SHELLS)
+	[branch] if (FurShells::ShellColor > 0.0 && input.FurShell > 0.0)
+		baseColor.rgb = lerp(baseColor.rgb, ColorManagement::DiffuseToWorking(FurShells::GetShellColor(furSample), PBRTextures), FurShells::ShellColor);
+#		endif
 	baseColor.rgb = Color::Albedo(baseColor.rgb);
 	float4 normalColor;
 	MESH_TV_SAMPLE_BIAS(normalColor, TexNormalSampler, SampNormalSampler, uv);
@@ -1671,7 +1981,10 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #			endif
 	float noise = TexLandLodNoiseSampler.Sample(SampLandLodNoiseSampler, uv * 3.0.xx).x;
 	float lodLandNoiseMultiplier = GetLodLandBlendMultiplier(lodLandNoiseParameter, noise);
-	baseColor.xyz *= lodLandNoiseMultiplier;
+#			if defined(SNOW_COVER)
+	if (!SnowCover::IsActive())
+#			endif
+		baseColor.xyz *= lodLandNoiseMultiplier;
 	normal.xyz *= 2;
 	normal.w = 1;
 	glossiness = 0;
@@ -1719,6 +2032,11 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	elif defined(FACEGEN_RGB_TINT) && !defined(ENABLE_LL)
 	baseColor.xyz = GetFacegenRGBTintBaseColor(baseColor.xyz, uv);
 #	endif  // FACEGEN
+
+#	if defined(FUR_SHELLS)
+	if (input.FurShell > 0.0)
+		baseColor.xyz *= FurShells::GetDarkening(input.FurShell, furFacing);
+#	endif
 
 #	if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
@@ -1788,7 +2106,7 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		endif
 #	endif  // LOD_LAND_BLEND
 
-#	if defined(DO_ALPHA_TEST) && !defined(SPARKLE) && !(defined(LANDSCAPE) && !defined(LOD_LAND_BLEND))
+#	if !defined(BODY_FLUIDS_VOLUME) && defined(DO_ALPHA_TEST) && !defined(SPARKLE) && !(defined(LANDSCAPE) && !defined(LOD_LAND_BLEND))
 	float alpha = baseColor.w;
 #		if defined(EMAT) && !defined(LANDSCAPE)
 #			if defined(PARALLAX)
@@ -1857,7 +2175,8 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 	float4 backLightColor = 0.0;
 	float4 rimSoftLightColor = 0.0;
-#	if !defined(LANDSCAPE)
+	// Only the non-PBR material reads these
+#	if !defined(LANDSCAPE) && !defined(TRUE_PBR)
 	[branch] if (HasBackLighting())
 	{
 		backLightColor = TexBackLightSampler.Sample(SampBackLightSampler, uv);
@@ -1883,6 +2202,11 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	else
 	float3 worldNormal = normalize(mul(tbn, normal.xyz));
 #		if defined(TREE_ANIM) && !defined(TRUE_PBR)
+#			if defined(SNOW_COVER)
+	// Snow coverage uses the tree's material normal before it is turned toward the camera.
+#				define TREE_SNOW_COVERAGE_NORMAL
+	float3 treeSnowCoverageNormal = worldNormal;
+#			endif
 	float3 viewNormal = normalize(FrameBuffer::WorldToView(worldNormal, false));
 	viewNormal = float3(viewNormal.xy, -abs(viewNormal.z));
 	worldNormal = normalize(FrameBuffer::ViewToWorld(viewNormal, false));
@@ -1977,6 +2301,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		if defined(LODOBJECTSHD)
 	projWeight += (-0.5 + input.Color.w) * 2.5;
 #		endif  // LODOBJECTSHD
+#		if defined(TREE_SNOW_COVERAGE_NORMAL)
+	const float treeSnowProjWeight = projWeight + (dot(treeSnowCoverageNormal, texProj) - dot(worldNormal.xyz, texProj)) * vertexAlpha;
+#		endif
 #		if defined(SPARKLE)
 	if (projWeight < 0)
 		discard;
@@ -2025,6 +2352,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		projBaseColor.xyz = pow(abs(projBaseColor.xyz), SharedData::lodBlendingSettings.LODObjectSnowGamma) * SharedData::lodBlendingSettings.LODObjectSnowBrightness;
 #			endif  // LOD_BLENDING
 		float3 projectedWorldNormal = normalize(mul(transpose(tbnTr), finalProjNormal));
+#			if defined(TREE_SNOW_COVERAGE_NORMAL)
+		treeSnowCoverageNormal = normalize(lerp(treeSnowCoverageNormal, ReorientNormal(projectedWorldNormal, treeSnowCoverageNormal, tbnTr[2]), smoothstep(0, 1, 5 * (0.1 + treeSnowProjWeight))));
+#			endif
 		worldNormal = normalize(lerp(worldNormal, projectedWorldNormal, projectedMaterialWeight));
 		baseColor.xyz = lerp(baseColor.xyz, projBaseColor, projectedMaterialWeight);
 
@@ -2071,9 +2401,19 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			// A downward normal passes through zero halfway, so fall back to up there instead of normalizing it
 			const float3 blendedNormal = lerp(worldNormal, float3(0, 0, 1), saturate(buriedDepth / 10.0));
 			worldNormal = dot(blendedNormal, blendedNormal) > 1e-6 ? normalize(blendedNormal) : float3(0, 0, 1);
+#		if defined(TREE_SNOW_COVERAGE_NORMAL)
+			const float3 treeSnowBlendedNormal = lerp(treeSnowCoverageNormal, float3(0, 0, 1), saturate(buriedDepth / 10.0));
+			treeSnowCoverageNormal = dot(treeSnowBlendedNormal, treeSnowBlendedNormal) > 1e-6 ? normalize(treeSnowBlendedNormal) : float3(0, 0, 1);
+#		endif
 			localShadowPosition *= 1.0 - buriedDepth / viewPosition.z;
 		}
 	}
+#	endif
+
+#	if defined(FUR_SHELLS)
+	// Layers are seen from both sides: a normal facing away from the camera is flattened to lie across the view
+	if (input.FurShell > 0.0)
+		worldNormal = normalize(worldNormal - viewDirection * (min(dot(worldNormal, viewDirection), 0.0) - 1e-3));
 #	endif
 
 #	if defined(MODELSPACENORMALS)
@@ -2101,6 +2441,31 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	}
 #	endif
 
+#	if defined(SOFT_BODY) && defined(SKINNED)
+	SoftBody::ShadeContact(baseColor.xyz, glossiness, input.SoftBodyContact);
+#	endif
+
+#	if defined(BODY_FLUIDS_PS)
+#		if defined(SKINNED) || !defined(MODELSPACENORMALS)
+	float3 fluidShapeNormal = float3(input.TBN0.z, input.TBN1.z, input.TBN2.z);
+#		else
+	float3 fluidShapeNormal = worldNormal;
+#		endif
+	BodyFluids::Layer fluid = BodyFluids::GetLayer(baseColor.xyz, worldNormal, vertexNormal, uv, input.WorldPosition.xyz, fluidShapeNormal, input.Color.w, input.ModelPosition, input.Color.xyz, SampColorSampler);
+#		if defined(BODY_FLUIDS_VOLUME)
+	float fluidSkin = input.Color.y * input.Color.z;
+#			if defined(BODY_FLUIDS_OPTICS)
+	float fluidContact = input.Color.y;
+#			endif
+	input.Color = 1.0;
+	screenSpaceNormal = normalize(FrameBuffer::WorldToView(fluid.Normal, false));
+#		endif
+#	endif
+
+	// Taken in uniform flow: the glint precompute below runs only where the per-pixel glint density enables it
+	float2 uvOriginal_ddx = ddx(uvOriginal);
+	float2 uvOriginal_ddy = ddy(uvOriginal);
+
 	MaterialProperties material = (MaterialProperties)0;
 
 	material.F0 = 0;
@@ -2120,7 +2485,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	}
 	if (foliageNormals)
 		material.Roughness = PBR::FilterFoliageRoughness(material.Roughness, ddx(worldNormal), ddy(worldNormal));
+#		if !defined(BODY_FLUIDS_VOLUME)
 	material.Metallic = saturate(rawRMAOS.y);
+#		endif
 	material.AO = rawRMAOS.z;
 
 	// Apply vertex color to base color so PBR metals use it. On LANDSCAPE,
@@ -2135,18 +2502,28 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	float3 pbrVertexColor = PBR::ApplyVertexAOStrength(ColorManagement::PBRVertexColorToLinear(pbrVertexColorSrc), SharedData::truePBRSettings.VertexAOStrength);
 	pbrVertexColor = Color::LinearSRGBToWorking(pbrVertexColor);
 
-	baseColor.xyz = Color::PBRMaterialToLinear(baseColor.xyz) * pbrVertexColor;
-	material.F0 = lerp(rawRMAOS.w, baseColor.xyz, material.Metallic);
+	const float3 linearBaseColor = Color::PBRMaterialToLinear(baseColor.xyz);
+	baseColor.xyz = linearBaseColor * pbrVertexColor;
+	material.F0 = lerp(rawRMAOS.w, Color::UndoColorPow(linearBaseColor) * pbrVertexColor, material.Metallic);
 	baseColor.xyz = Color::LinearToPBRMaterial(baseColor.xyz);
 
 	material.GlintScreenSpaceScale = max(1, glintParameters.x);
+#		if defined(SNOW_COVER_GLINT)
+	material.GlintLogMicrofacetDensity = SnowCover::DisabledGlintDensity;
+#		else
 	material.GlintLogMicrofacetDensity = clamp(PBR::Constants::MaxGlintDensity - glintParameters.y, PBR::Constants::MinGlintDensity, PBR::Constants::MaxGlintDensity);
+#		endif
 	material.GlintMicrofacetRoughness = clamp(glintParameters.z, PBR::Constants::MinGlintRoughness, PBR::Constants::MaxGlintRoughness);
 	material.GlintDensityRandomization = clamp(glintParameters.w, PBR::Constants::MinGlintDensityRandomization, PBR::Constants::MaxGlintDensityRandomization);
 
-#		if defined(GLINT)
-	float glintNoise = Random::R1Modified(float(SharedData::FrameCount), (Random::pcg2d(uint2(input.Position.xy)) / 4294967296.0).x);
-	Glints::PrecomputeGlints(glintNoise, uvOriginal, ddx(uvOriginal), ddy(uvOriginal), material.GlintScreenSpaceScale, material.GlintCache);
+	// With Snow Cover the glint cache is built after snow sets the glint parameters.
+#		if defined(GLINT) && !defined(SNOW_COVER)
+	// The glint cache is read only above this density (PBR.hlsli)
+	[branch] if (material.GlintLogMicrofacetDensity > 1.1)
+	{
+		float glintNoise = Random::R1Modified(float(SharedData::FrameCount), (Random::pcg2d(uint2(input.Position.xy)) / 4294967296.0).x);
+		Glints::PrecomputeGlints(glintNoise, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, material.GlintScreenSpaceScale, material.GlintCache);
+	}
 #		endif
 
 	baseColor.xyz *= 1 - material.Metallic;
@@ -2244,9 +2621,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		endif  // VANILLA_FRESNEL
 #	endif      // TRUE_PBR
 
-#	if defined(CS_SKIN_SHADING)
+#	if defined(CS_SKIN_SHADING) && !defined(BODY_FLUIDS_VOLUME)
 	if (skinEnabled) {
-		const float extraRoughness = BRDF::F_Schlick(0.04f, saturate(dot(worldNormal.xyz, viewDirection))) * skinData.fuzzParams.w;
+		const float extraRoughness = BRDF::F_Schlick(0.04f, saturate(dot(worldNormal.xyz, viewDirection))).x * skinData.fuzzParams.w;
 		material.Roughness = saturate(skinData.skinParams.x - skinData.skinParams.z * material.Glossiness);
 		material.RoughnessSecondary = skinData.skinParams.y;
 		if (hasSkinExtra) {
@@ -2280,6 +2657,15 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			material.Roughness = ShininessToRoughness(material.Shininess * 0.75);
 		}
 	}
+#	endif
+
+#	if defined(BODY_FLUIDS_VOLUME)
+	// What is drawn is fluid, and has the fluid's surface: smooth, and reflecting as a watery gel does
+	material.F0 = BodyFluids::Reflectance;
+	material.Roughness = fluid.Roughness;
+#		if defined(TRUE_PBR)
+	material.CoatStrength = 0.0;
+#		endif
 #	endif
 
 	bool dynamicCubemap = false;
@@ -2341,18 +2727,22 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 			if (dynamicCubemap) {
 				float4 envColorBase = TexEnvSampler.SampleLevel(SampEnvSampler, float3(1.0, 0.0, 0.0), 15);
-				bool usingDynamicCubemap = envColorBase.a < 1.0;
+				// Only the 1x1 dynamic cubemap carries the marker; an authored cubemap's last mip can have alpha below 1 too
+				bool usingDynamicCubemap = envColorBase.a < 1.0 && envSize.x == 1 && envSize.y == 1;
 
 				if (usingDynamicCubemap) {
 					material.F0 = TransferFunctions::GameGammaToLinear(envColorBase.rgb);
 					material.Roughness = envColorBase.a;
 				} else {
 #			if defined(VANILLA_FRESNEL)
-					material.F0 = saturate(TransferFunctions::GameGammaToLinear(envColorBase.rgb) * Math::PI * SharedData::vanillaFresnelSettings.CubemapToF0Multiplier);
-#			else
-					material.F0 = 1.0;
-					material.Roughness = 1.0 / 8.0;
+					if (enableVanillaFresnel)
+						material.F0 = saturate(TransferFunctions::GameGammaToLinear(envColorBase.rgb) * Math::PI * SharedData::vanillaFresnelSettings.CubemapToF0Multiplier);
+					else
 #			endif
+					{
+						material.F0 = 1.0;
+						material.Roughness = 1.0 / 8.0;
+					}
 				}
 
 #			if defined(CREATOR)
@@ -2453,6 +2843,134 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	float4 waterData = SharedData::GetWaterData(input.WorldPosition.xyz);
 	float waterHeight = waterData.w;
 
+#	if defined(SNOW_COVER)
+	bool snowActive = SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive);
+	float snowFactor = 0;
+	[branch] if (snowActive
+#		if !defined(TREE_ANIM)
+				 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoSnow)
+#		endif
+	)
+	{
+#		if defined(SKYLIGHTING)
+		float snowSkyVisibility = (inWorld || inReflection) ? SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1)) : 0;
+		float snowOcclusion = smoothstep(0, SnowCover::SkyVisibilityThreshold, snowSkyVisibility);
+#		else
+		float snowSkyVisibility = inWorld || inReflection;
+		float snowOcclusion = inWorld || inReflection;
+#		endif
+
+#		if !defined(TREE_ANIM)
+		bool snowBillboard = false;
+#		endif
+		// Only object LOD trees (ultra trees) match this; they have no define of their own.
+#		if defined(DO_ALPHA_TEST) && defined(LOD_BLENDING) && !defined(TREE_ANIM)
+		float3 snowCardNormal = normalize(cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
+		if (HasSoftLighting()) {
+			float rx;
+			float ry;
+			TexColorSampler.GetDimensions(rx, ry);
+			snowBillboard = abs(dot(snowCardNormal, vertexNormal)) < 0.5;
+			float hasAlpha = 1 - TexColorSampler.SampleLevel(SampColorSampler, uv, 6).a;
+			if (snowBillboard || hasAlpha > 0.001) {
+				snowOcclusion = 1 - TexColorSampler.Sample(SampColorSampler, uv - float2(0, 2. / ry)).a;
+			}
+		}
+#		endif
+
+		float3 adjustedWorldPos = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+#		if defined(TRUE_PBR)
+#			if defined(TREE_ANIM)
+		float disp = 0;
+#			elif defined(LANDSCAPE)
+		float disp = sh0;  // GetTerrainHeight is already (raw - 0.5) * HeightScale
+#			elif defined(EMAT)
+		float disp = snowHeightSampled ? (sh0 - 0.5) * displacementParams.HeightScale : 0;
+#			else
+	float disp = 0;
+#			endif
+#		elif defined(LANDSCAPE) && defined(EMAT)
+		float disp = sh0;  // GetTerrainHeight is already (raw - 0.5) * HeightScale
+#		elif defined(EMAT) && !defined(TREE_ANIM)
+		float disp = snowHeightSampled ? (sh0 - 0.5) : 0;
+#		else
+		float disp = 0;
+#		endif
+		float3 snowNormal = worldNormal;
+#		if defined(TREE_ANIM)
+		snowNormal = normalize(snowNormal + float3(0, 0, SnowCover::FoliageNormalBias));
+		float3 treeSnowNormal = snowNormal;
+#			if defined(TREE_SNOW_COVERAGE_NORMAL)
+		snowNormal = normalize(treeSnowCoverageNormal + float3(0, 0, SnowCover::FoliageNormalBias));
+#			endif
+		if (SharedData::snowCoverSettings.AffectTreeTint && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoFoliageTint))
+			SnowCover::ApplyFoliageColor(material.BaseColor, SnowCover::GetEnvironmentalMultiplier(adjustedWorldPos));
+#		elif defined(DO_ALPHA_TEST)
+		const bool snowLODTree = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowLODTree) != 0;
+		float3 treeSnowNormal = snowNormal;
+		if (snowLODTree) {
+			treeSnowNormal = normalize(snowNormal + float3(0, 0, SnowCover::FoliageNormalBias));
+			snowNormal = treeSnowNormal;
+			if (SharedData::snowCoverSettings.AffectTreeTint)
+				SnowCover::ApplyFoliageColor(material.BaseColor, SnowCover::GetEnvironmentalMultiplier(adjustedWorldPos));
+		}
+#		endif
+#		if defined(DO_ALPHA_TEST) && defined(LOD_BLENDING) && !defined(TREE_ANIM)
+		if (snowBillboard)
+			snowNormal = normalize(float3(snowCardNormal.xy, abs(snowCardNormal.z) + SnowCover::FoliageNormalBias));
+#		endif
+#		if defined(LODLANDSCAPE) || defined(LODLANDNOISE)
+		snowNormal = normalize(lerp(snowNormal, float3(0, 0, 1), 0.5));
+#		endif
+		float rooftopLift = 0;
+#		if !defined(LANDSCAPE) && !defined(LOD) && !defined(TREE_ANIM) && !defined(LODLANDSCAPE) && !defined(LODLANDNOISE)
+		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowRooftop)
+			rooftopLift = SnowCover::GetRooftopLift(input.ModelPosition.z, snowSkyVisibility);
+#		endif
+#		if defined(TRUE_PBR)
+		snowFactor = SnowCover::ApplySnowPBR(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift);
+#		else
+		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift);
+#		endif
+#		if defined(MODELSPACENORMALS) && !defined(SKINNED)
+		const float2 snowFactorGradient = float2(ddx_fine(snowFactor), ddy_fine(snowFactor));
+#		endif
+		if (snowFactor > 0) {
+#		if defined(MODELSPACENORMALS) && !defined(SKINNED)
+			float3 sd = FrameBuffer::ViewToWorld(-float3(snowFactorGradient, 0), false);
+			worldNormal = normalize(lerp(worldNormal, snowNormal, snowFactor * SnowCover::NormalBlendStrength) + sd);
+#		elif defined(TREE_ANIM)
+			worldNormal = normalize(lerp(worldNormal, treeSnowNormal, snowFactor * SnowCover::NormalBlendStrength));
+#		else
+			if (!snowBillboard) {
+#			if defined(DO_ALPHA_TEST)
+				float3 snowShadingNormal = snowLODTree ? treeSnowNormal : normalize(mul(tbn, snowNormal));
+#			else
+				float3 snowShadingNormal = normalize(mul(tbn, snowNormal));
+#			endif
+				worldNormal = normalize(lerp(worldNormal, snowShadingNormal, snowFactor * SnowCover::NormalBlendStrength));
+			}
+#		endif
+		}
+#		if defined(LOD_LAND_BLEND) && defined(TRUE_PBR)
+		lodLandFadeFactor = snowFactor + (1 - snowFactor) * lodLandFadeFactor;
+		lodLandColor.rgb = lerp(lodLandColor.rgb, material.BaseColor * Color::PBRLightingScale, snowFactor);
+#		endif
+	}
+#		if defined(LODLANDNOISE) && defined(MODELSPACENORMALS)
+	if (snowActive)
+		material.BaseColor *= snowFactor + (1 - snowFactor) * lodLandNoiseMultiplier;
+#		endif
+#		if defined(TRUE_PBR) && defined(GLINT)
+	// Snow sets glint density per pixel; the UV derivatives were taken before this divergent branch
+	[branch] if (material.GlintLogMicrofacetDensity > SnowCover::GlintEnableThreshold)
+	{
+		float glintNoise = Random::R1Modified(float(SharedData::FrameCount), (Random::pcg2d(uint2(input.Position.xy)) / 4294967296.0).x);
+		Glints::PrecomputeGlints(glintNoise, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, material.GlintScreenSpaceScale, material.GlintCache);
+	}
+#		endif
+#	endif  // SNOW_COVER
+
 	float waterRoughnessSpecular = 1;
 
 #	if defined(WETNESS_EFFECTS)
@@ -2522,31 +3040,11 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 	float3 wetnessNormal = wetnessState.normal;
 	waterRoughnessSpecular = wetnessState.roughness;
+#		if defined(BODY_FLUIDS_VOLUME)
+	// Fluid is its own surface: no coat of water lies over it
+	waterRoughnessSpecular = 1;
+#		endif
 #	endif
-
-	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz);
-
-#	if defined(EXP_HEIGHT_FOG)
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
-	}
-#	endif
-
-#	if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled) {
-		dirLightColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
-		dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampColorSampler, true);
-	}
-#	endif
-
-#	if defined(WATER_EFFECTS)
-	if (inWorld || inReflection)
-		dirLightColor *= WaterEffects::ComputeCaustics(waterData, input.WorldPosition.xyz, input.Position.xy);
-#	endif
-
-	// Apply world shadow (terrain shadows, cloud shadows) directly to light color
-	if (inWorld || inReflection)
-		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
 
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
 
@@ -2614,7 +3112,8 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows)
+	// The parallax shadow only scales dirDetailedShadow, so there is nothing to trace once that is zero.
+	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && dirDetailedShadow != 0.0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
@@ -2667,6 +3166,43 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	}
 #	endif
 
+	// Every directional term below is scaled by one of the two shadow factors, so a pixel where both are
+	// zero needs neither the light's attenuation nor its BRDF.
+	const bool dirLightVisible = dirDetailedShadow != 0.0 || dirSoftShadow != 0.0;
+
+	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz);
+
+#	if defined(WATER_EFFECTS)
+	// Caustics share samples across the pixel quad, which needs every pixel of it to take the same path.
+	float3 dirLightCaustics = 1.0;
+	if (inWorld || inReflection)
+		dirLightCaustics = WaterEffects::ComputeCaustics(waterData, input.WorldPosition.xyz, input.Position.xy);
+#	endif
+
+	[branch] if (dirLightVisible)
+	{
+#	if defined(EXP_HEIGHT_FOG)
+		if (SharedData::exponentialHeightFogSettings.enabled) {
+			dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
+		}
+#	endif
+
+#	if defined(PHYSICAL_SKY)
+		if (SharedData::physSkyData.enabled) {
+			dirLightColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+			dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampColorSampler, true);
+		}
+#	endif
+
+#	if defined(WATER_EFFECTS)
+		dirLightColor *= dirLightCaustics;
+#	endif
+
+		// Apply world shadow (terrain shadows, cloud shadows) directly to light color
+		if (inWorld || inReflection)
+			dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, true);
+	}
+
 	float3 diffuseColor = 0.0.xxx;
 	float3 specularColor = 0.0.xxx;
 	float3 transmissionColor = 0.0.xxx;
@@ -2679,7 +3215,7 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 	// Directiontal Lighting
 	DirectContext dirLightContext;
-	DirectLightingOutput dirLightOutput;
+	DirectLightingOutput dirLightOutput = (DirectLightingOutput)0;
 #	if defined(TRUE_PBR)
 	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedDirLightDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
 	float directNdotV = dot(dirLightContext.worldNormal, dirLightContext.viewDir);
@@ -2700,24 +3236,29 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		material.DirectSpecularEnergyCompensation = BRDF::GGXEnergyCompensation(averageRoughness, NdotV, material.F0);
 	}
 #		endif
-#		if defined(CS_HAIR_SHADING)
-	if (SharedData::hairSpecularSettings.Enabled) {
-		float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, DirLightDirection, screenNoise);
-		dirLightContext.hairShadow = hairShadow;
-	}
-#		endif
 #	endif
 	dirLightContext.lightDisk = LightDisk::DirectionalSource();
 
-	float2 uvOriginal_ddx = ddx(uvOriginal);
-	float2 uvOriginal_ddy = ddy(uvOriginal);
-	EvaluateLighting(dirLightContext, material,
-		tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, dirLightOutput);
-	dirLightOutput.transmission *= dirTransmissionContactShadow;
-#	if defined(WETNESS_EFFECTS)
-	if (waterRoughnessSpecular < 1)
-		EvaluateWetnessLighting(wetnessNormal, dirLightContext, waterRoughnessSpecular, dirLightOutput);
+	[branch] if (dirLightVisible)
+	{
+#	if !defined(TRUE_PBR) && defined(CS_HAIR_SHADING)
+		if (SharedData::hairSpecularSettings.Enabled) {
+			float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, DirLightDirection, screenNoise);
+			dirLightContext.hairShadow = hairShadow;
+		}
 #	endif
+
+		EvaluateLighting(dirLightContext, material,
+			tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, dirLightOutput);
+		dirLightOutput.transmission *= dirTransmissionContactShadow;
+#	if defined(WETNESS_EFFECTS)
+		if (waterRoughnessSpecular < 1)
+			EvaluateWetnessLighting(wetnessNormal, dirLightContext, waterRoughnessSpecular, dirLightOutput);
+#	endif
+#	if defined(BODY_FLUIDS_HIGHLIGHT)
+		AddFluidHighlight(fluid, dirLightContext, dirLightOutput);
+#	endif
+	}
 
 	lightsDiffuseColor += dirLightOutput.diffuse;
 	lightsSpecularColor += dirLightOutput.specular;
@@ -2750,6 +3291,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 				lightShadow *= shadowColor[ShadowLightMaskSelect[lightIndex]];
 			}
 		}
+		// Every term of the light is scaled by its shadow.
+		if (lightShadow == 0.0)
+			continue;
 
 		float3 normalizedLightDirection = normalize(lightDirection);
 
@@ -2783,6 +3327,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #			if defined(WETNESS_EFFECTS)
 		if (waterRoughnessSpecular < 1)
 			EvaluateWetnessLighting(wetnessNormal, pointLightContext, waterRoughnessSpecular, pointLightOutput);
+#			endif
+#			if defined(BODY_FLUIDS_HIGHLIGHT)
+		AddFluidHighlight(fluid, pointLightContext, pointLightOutput);
 #			endif
 		lightsDiffuseColor += pointLightOutput.diffuse;
 		lightsSpecularColor += pointLightOutput.specular;
@@ -2891,9 +3438,13 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		}
 #			endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
+		// Both shadow factors of a point light are this value, and every term of its lighting is scaled by one of them.
+		float pointLightShadow = lightShadow * parallaxShadow;
+		if (pointLightShadow == 0.0)
+			continue;
+
 		DirectContext pointLightContext;
 		DirectLightingOutput pointLightOutput;
-		float pointLightShadow = lightShadow * parallaxShadow;
 #			if defined(TRUE_PBR)
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightShadow, pointLightShadow);
 		if (thinSurfaceNormals)
@@ -2912,6 +3463,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #			if defined(WETNESS_EFFECTS)
 		if (waterRoughnessSpecular < 1)
 			EvaluateWetnessLighting(wetnessNormal, pointLightContext, waterRoughnessSpecular, pointLightOutput);
+#			endif
+#			if defined(BODY_FLUIDS_HIGHLIGHT)
+		AddFluidHighlight(fluid, pointLightContext, pointLightOutput);
 #			endif
 
 		lightsDiffuseColor += pointLightOutput.diffuse;
@@ -2940,6 +3494,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif  // EYE
 
 	// sRGB by default, linear if LL on
+#	if defined(BODY_FLUIDS_VOLUME)
+	float3 emitColor = 0.0;
+#	else
 	float3 emitColor = EmitColor;
 #	if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	bool hasEmissive = (0x3F & (Permutation::PixelShaderDescriptor >> 24)) == Permutation::LightingTechnique::Glowmap;
@@ -2959,6 +3516,7 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		emitColor *= glowColor;
 #		endif  // TRUE_PBR
 	}
+#	endif
 #	endif
 
 #	if !defined(TRUE_PBR)
@@ -2984,6 +3542,10 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif  // MULTI_LAYER_PARALLAX
 
 	float3 ambientNormal = worldNormal.xyz;
+#	if defined(TREE_ANIM)
+	[branch] if (SharedData::foliageLightingSettings.EnableFoliageAmbientFlip != 0)
+		ambientNormal *= dot(ambientNormal, viewDirection) < 0 ? -1 : 1;
+#	endif
 #	if defined(CS_HAIR_SHADING)
 	if (SharedData::hairSpecularSettings.Enabled) {
 		if (SharedData::hairSpecularSettings.HairMode == 1)
@@ -2997,7 +3559,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	float3 directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
 
 #	if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+	// Eyes keep the game's ambient; IBL would add sky light through the occluding lids.
+	const bool iblAmbient = SharedData::iblSettings.EnableIBL && !IsEyeMaterial();
+	if (iblAmbient) {
 		if (SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection) {
 			directionalAmbientColor = ImageBasedLighting::GetStaticDiffuseIBL(ambientNormal, SampColorSampler);
 		}
@@ -3046,11 +3610,15 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif  // defined (HAIR)
 
 #	if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+	if (iblAmbient) {
 		if (!(SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection)) {
 			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -ambientNormal, input.WorldPosition.xyz);
 		}
 	}
+#	endif
+
+#	if defined(SNOW_COVER) && !defined(MODELSPACENORMALS)
+	vertexColor.rgb = snowFactor + (1 - snowFactor) * vertexColor.rgb;
 #	endif
 
 	float3 reflectionDiffuseColor = diffuseColor + directionalAmbientColor;
@@ -3118,6 +3686,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		indirectLobeWeights.specular *= MaterialData.yyy;
 		specularColor *= MaterialData.yyy;
 	}
+#	endif
+#	if defined(BODY_FLUIDS_VOLUME)
+	indirectLobeWeights.specular = fluid.Wet * FluidEnvironmentReflectance(fluid, viewDirection);
 #	endif
 
 #	if defined(TRUE_PBR)
@@ -3225,13 +3796,45 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	Skylighting::ApplySkylighting(color.xyz, directionalAmbientColor, skylightingAlbedo, skylightingDiffuse);
 #	endif
 
+#	if defined(BODY_FLUIDS_OPTICS)
+	float3 opticalNormal = dot(fluid.Normal, viewDirection) >= 0.0 ? fluid.Normal : -fluid.Normal;
+	float facing = saturate(dot(opticalNormal, viewDirection));
+	float opticalDepth = 2.0 * fluid.Thickness * lerp(facing, 0.5, fluidContact);
+	float reflectance = fluid.Wet * Color::RGBToLuminance(BRDF::F_Schlick(BodyFluids::Reflectance, facing));
+	float transmission = FluidOptics::Transmission(fluid.Milky, opticalDepth, reflectance);
+	float3 reflected = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(reflect(-viewDirection, opticalNormal)))));
+#		if defined(DYNAMIC_CUBEMAPS)
+	uint envWidth, envHeight, envMips;
+	DynamicCubemaps::EnvReflectionsTexture.GetDimensions(0, envWidth, envHeight, envMips);
+	if (envWidth > 0) {
+#			if defined(SKYLIGHTING)
+		reflected = DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(opticalNormal, viewDirection, fluid.Roughness, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut);
+#			else
+		reflected = DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(opticalNormal, viewDirection, fluid.Roughness, input.WorldPosition.xyz);
+#			endif
+	}
+#		endif
+	float3 scatter = ColorManagement::SceneToLinear(color.xyz) * fluid.Milky;
+	float3 radiance = scatter + specularColor + reflected * fluid.Wet * FluidEnvironmentReflectance(fluid, viewDirection);
+	float2 displacement = FluidOptics::RefractionUV(input.WorldPosition.xyz, -viewDirection, opticalNormal, opticalDepth, FrameBuffer::CameraViewProj);
+	psout = (PS_OUTPUT)0;
+	psout.Diffuse = float4(PreExposure::Encode(radiance), transmission);
+	psout.MotionVectors = float4(displacement, screenMotionVector);
+	return psout;
+#	else
+
 #	if !defined(DEFERRED)
 	color.xyz = ColorManagement::SceneToLinear(color.xyz);
 	color.xyz += specularColor;
 	float3 specularNormal = worldNormal;
-#		if defined(TRUE_PBR)
+#		if defined(BODY_FLUIDS_VOLUME)
+	specularNormal = fluid.Normal;
+#		elif defined(TRUE_PBR)
 	if (thinSurfaceNormals)
 		specularNormal = PBR::GetThinSurfaceNormal(specularNormal, viewDirection);
+#		endif
+#		if defined(BODY_FLUIDS_HIGHLIGHT) && !defined(BODY_FLUIDS_VOLUME)
+	ApplyFluidEnvironmentLayer(fluid, viewDirection, false, specularNormal, material.Roughness, indirectLobeWeights.specular);
 #		endif
 
 	if (any(indirectLobeWeights.specular > 0)
@@ -3334,7 +3937,10 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	color.xyz = 0;
 #	endif
 
-#	if defined(LANDSCAPE) && !defined(LOD_LAND_BLEND)
+#	if defined(BODY_FLUIDS_VOLUME)
+	// Geometry supplies pixel coverage. Vertex color carries thickness and skin contact.
+	psout.Diffuse.w = 1.0;
+#	elif defined(LANDSCAPE) && !defined(LOD_LAND_BLEND)
 	psout.Diffuse.w = 0;
 #	else
 #		if !defined(DO_ALPHA_TEST) || defined(SPARKLE)
@@ -3486,6 +4092,11 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		material.Roughness = waterRoughnessSpecular;
 	}
 #		endif
+#		if defined(BODY_FLUIDS_VOLUME)
+	screenSpaceNormal = normalize(FrameBuffer::WorldToView(fluid.Normal, false));
+#		elif defined(BODY_FLUIDS_HIGHLIGHT)
+	ApplyFluidEnvironmentLayer(fluid, viewDirection, true, screenSpaceNormal, material.Roughness, indirectLobeWeights.specular);
+#		endif
 
 	psout.Reflectance = float4(indirectLobeWeights.specular, psout.Diffuse.w);
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), saturate(1.0 - material.Roughness), psout.Diffuse.w);
@@ -3508,14 +4119,24 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 #		if defined(SSS) && defined(SKIN)
 	float skinSSSAmount = baseColor.a;
+#			if defined(BODY_FLUIDS_VOLUME)
+	skinSSSAmount *= fluidSkin;
+#			endif
 #			if defined(CS_SKIN_SHADING)
 	if (skinEnabled)
 		skinSSSAmount *= skinData.sssParams.z;
 #			endif
 	psout.Masks = float4(saturate(skinSSSAmount), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), masksZ, psout.Diffuse.w);
+#			if defined(FUR_SHELLS)
+	if (input.FurShell > 0.0)
+		psout.Masks.x = 0;
+#			endif
 #		else
 	psout.Masks = float4(0, 0, masksZ, psout.Diffuse.w);
 #		endif
+	// Profile 4 marks eyes for the composite, which then lights them without IBL; no SSS profile reads it.
+	if (IsEyeMaterial())
+		psout.Masks.xy = float2(0.0, 4.0);
 
 	// Stored as 1 - vertexAO so the cleared default (0) means no occlusion
 	// for pixels that do not write to this RT (sky, water, grass, effects).
@@ -3525,6 +4146,9 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	const bool additiveLighting = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;
 	float stochasticBlend = !additiveLighting && (screenNoise * screenNoise) < psout.Diffuse.w ? 1.0 : 0.0;
 	psout.NormalGlossiness.w = stochasticBlend;
+#		if defined(BODY_FLUIDS_PS)
+	BodyFluids::ShadeSurface(fluid, psout.Masks);
+#		endif
 #	endif
 
 #	if defined(ENABLE_LL)
@@ -3553,6 +4177,26 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		undef LANDSCAPE_PARALLAX_ENABLED
 #	endif
 
+#	if defined(BODY_FLUIDS_PS)
+	uint fluidDebug = (Permutation::ExtraFeatureDescriptor >> BodyFluids::DebugViewShift) & 0xFu;
+	[branch] if (fluidDebug != 0u && fluid.Thickness > 0.0)
+	{
+#		if defined(BODY_FLUIDS_VOLUME)
+		const bool showFluidDiagnostic = true;
+#		else
+		const bool showFluidDiagnostic = fluidDebug > 2u;
+#		endif
+		if (showFluidDiagnostic) {
+			psout.Diffuse.rgb = BodyFluids::DebugColor(fluidDebug, fluid, input.Position.z, viewPosition.z, int2(input.Position.xy), screenUV, specularColor);
+#		if defined(DEFERRED)
+			psout.Specular.rgb = 0.0;
+			psout.Reflectance.rgb = 0.0;
+			psout.Masks.x = 0.0;
+#		endif
+		}
+	}
+#	endif
+
 	psout.Diffuse.rgb = PreExposure::EncodeScene(psout.Diffuse.rgb);
 #	if defined(DEFERRED)
 	psout.Specular.rgb = PreExposure::EncodeScene(psout.Specular.rgb);
@@ -3570,6 +4214,13 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	psout.Diffuse = OIT_Capture(int2(input.Position.xy), psout.Diffuse, input.Position.z);
 #		endif
 #	endif
+
+#	if defined(FUR_SHELLS_DEPTH)
+	// The prepass writes no color; only its discards and its depth count
+	psout = (PS_OUTPUT)0;
+#	endif
+
 	return psout;
+#	endif  // BODY_FLUIDS_OPTICS
 }
 #endif  // PSHADER

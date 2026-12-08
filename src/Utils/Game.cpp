@@ -6,6 +6,7 @@
 
 #include "Globals.h"
 #include "State.h"
+#include "Utils/Format.h"
 
 namespace
 {
@@ -487,6 +488,158 @@ namespace Util
 		return true;
 	}
 
+	std::string_view GetCurrentWorldspaceOrCellEditorID()
+	{
+		auto* tes = globals::game::tes;
+		if (!tes)
+			return {};
+		const char* name = nullptr;
+		if (tes->interiorCell)
+			name = tes->interiorCell->GetFormEditorID();
+		else if (auto* worldspace = tes->GetRuntimeData2().worldSpace)
+			name = worldspace->GetFormEditorID();
+		return name ? name : "";
+	}
+
+	bool IsObjectLODTree(const char* name, const RE::BSShaderProperty* property)
+	{
+		if (!name)
+			return false;
+		std::string_view geometryName(name);
+		constexpr std::string_view treePassThrough = "treepassthru";
+		if (geometryName.size() >= treePassThrough.size() && IEquals(geometryName.substr(0, treePassThrough.size()), treePassThrough))
+			return true;
+		if (!property || !property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided))
+			return false;
+		constexpr std::string_view largeRef = "-LargeRef";
+		if (geometryName.size() > largeRef.size() && IEquals(geometryName.substr(geometryName.size() - largeRef.size()), largeRef))
+			geometryName.remove_suffix(largeRef.size());
+		for (const std::string_view category : { "obj"sv, "objHD"sv, "objpassthru"sv })
+			if (IEquals(geometryName, category))
+				return true;
+		return false;
+	}
+
+	bool IsHarvestableFlora(RE::TESObjectREFR* a_ref)
+	{
+		auto* base = a_ref ? a_ref->GetBaseObject() : nullptr;
+		if (!base)
+			return false;
+		switch (base->GetFormType()) {
+		case RE::FormType::Flora:
+			return true;
+		case RE::FormType::Tree:
+			return static_cast<RE::TESObjectTREE*>(base)->produceItem != nullptr;
+		default:
+			return false;
+		}
+	}
+
+	RE::NiBound MergeBounds(const RE::NiBound& a_lhs, const RE::NiBound& a_rhs)
+	{
+		const RE::NiPoint3 delta = a_rhs.center - a_lhs.center;
+		const float distance = delta.Length();
+		if (distance + a_rhs.radius <= a_lhs.radius)
+			return a_lhs;
+		if (distance + a_lhs.radius <= a_rhs.radius)
+			return a_rhs;
+		RE::NiBound combined;
+		combined.radius = 0.5f * (distance + a_lhs.radius + a_rhs.radius);
+		combined.center = a_lhs.center + delta * ((combined.radius - a_lhs.radius) / distance);
+		return combined;
+	}
+
+	float GetFractionalGameMonth(const RE::Calendar& calendar)
+	{
+		constexpr float hoursPerDay = 24.0f;
+		const auto month = std::min(calendar.GetMonth(), static_cast<uint32_t>(std::size(RE::Calendar::DAYS_IN_MONTH) - 1));
+		return static_cast<float>(month) + (calendar.GetDay() - 1.0f + calendar.GetHour() / hoursPerDay) / RE::Calendar::DAYS_IN_MONTH[month];
+	}
+
+	float GetPrecipitationIntensity(const RE::TESWeather* weather)
+	{
+		if (auto* precipitation = weather ? weather->precipitationData : nullptr) {
+			using DataID = RE::BGSShaderParticleGeometryData::DataID;
+			const float intensity = precipitation->GetSettingValue(DataID::kParticleDensity).f * precipitation->GetSettingValue(DataID::kGravityVelocity).f;
+			return std::isfinite(intensity) ? intensity : 0.0f;
+		}
+		return 0.0f;
+	}
+
+	bool IsArchitecturalModel(const RE::TESModel* model)
+	{
+		const char* modelPath = model ? model->GetModel() : nullptr;
+		if (!modelPath)
+			return false;
+		auto path = ToLower(modelPath);
+		std::ranges::replace(path, '/', '\\');
+		return path.find("architecture\\") != std::string::npos || path.find("dungeons\\") != std::string::npos;
+	}
+
+	bool IsPlacedFireCandidate(RE::TESBoundObject* a_base)
+	{
+		if (!a_base)
+			return false;
+		switch (a_base->GetFormType()) {
+		case RE::FormType::Static:
+		case RE::FormType::MovableStatic:
+		case RE::FormType::Light:
+		case RE::FormType::Activator:
+		case RE::FormType::TalkingActivator:
+		case RE::FormType::Furniture:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	namespace
+	{
+		/** @brief Identifies additive fire geometry from effect material and particle data. */
+		bool IsFireGeometry(RE::BSGeometry* a_geometry)
+		{
+			auto& data = a_geometry->GetGeometryRuntimeData();
+			auto* property = data.shaderProperty.get();
+			auto* alpha = data.alphaProperty.get();
+			if (!property || !alpha || property->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get())
+				return false;
+			if (alpha->GetDestBlendMode() != RE::NiAlphaProperty::AlphaFunction::kOne)
+				return false;
+			auto* material = static_cast<RE::BSEffectShaderMaterial*>(property->material);
+			if (!material)
+				return false;
+
+			using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+			if (property->flags.any(Flag::kSoftEffect))
+				return !material->greyscaleTexturePath.empty() && property->flags.all(Flag::kGrayscaleToPaletteColor, Flag::kGrayscaleToPaletteAlpha);
+
+			auto* particles = a_geometry->AsParticlesGeom();
+			if (!particles || netimmerse_cast<RE::BSStripParticleSystem*>(a_geometry) || material->sourceTexturePath.empty())
+				return false;
+			auto* particleData = particles->GetParticlesRuntimeData().particleData.get();
+			return particleData && particleData->GetParticlesRuntimeData().subTextureOffsetsCount != 0;
+		}
+	}
+
+	void CollectFireGeometry(RE::NiAVObject* a_object, bool a_hidden, bool& a_hasFire, std::vector<RE::NiBound>& a_samples)
+	{
+		if (!a_object)
+			return;
+		const bool hidden = a_hidden || a_object->GetAppCulled();
+		if (auto* geometry = a_object->AsGeometry()) {
+			if (!IsFireGeometry(geometry))
+				return;
+			a_hasFire = true;
+			if (!hidden && geometry->worldBound.radius > 0.0f)
+				a_samples.push_back(geometry->worldBound);
+			return;
+		}
+		if (auto* node = a_object->AsNode()) {
+			for (auto& child : node->GetChildren())
+				CollectFireGeometry(child.get(), hidden, a_hasFire, a_samples);
+		}
+	}
+
 	void WorldToCell(const RE::NiPoint2& worldPos, int32_t& x, int32_t& y)
 	{
 		x = static_cast<int32_t>(floor(worldPos.x / 4096.0f));
@@ -496,6 +649,24 @@ namespace Util
 	void WorldToCell(const RE::NiPoint3& worldPos, int32_t& x, int32_t& y)
 	{
 		WorldToCell(RE::NiPoint2(worldPos.x, worldPos.y), x, y);
+	}
+
+	std::optional<ExteriorGrid> GetExteriorGrid()
+	{
+		const auto* tes = globals::game::tes;
+		const auto* cells = tes ? tes->gridCells : nullptr;
+		if (!cells || !cells->length || tes->interiorCell || !tes->GetRuntimeData2().worldSpace)
+			return std::nullopt;
+		const auto half = static_cast<int32_t>(cells->length / 2);
+		return ExteriorGrid{ tes->currentGridX - half, tes->currentGridY - half, cells->length };
+	}
+
+	const RE::TESObjectLAND* GetLoadedLand(const ExteriorGrid& a_grid, uint32_t x, uint32_t y)
+	{
+		const RE::NiPoint3 center{ (a_grid.originX + static_cast<int32_t>(x) + 0.5f) * ExteriorCellSize, (a_grid.originY + static_cast<int32_t>(y) + 0.5f) * ExteriorCellSize, 0.0f };
+		const auto* cell = globals::game::tes->GetCell(center);
+		const auto* land = cell && cell->IsAttached() ? cell->GetRuntimeData().cellLand : nullptr;
+		return land && land->loadedData ? land : nullptr;
 	}
 
 	void ComputeFrustumPlanes(RE::NiFrustumPlanes& out, const RE::NiFrustum& viewFrustum, const RE::NiTransform& transform, float edgePadding)

@@ -10,6 +10,7 @@
 #include "VanillaBinding.h"
 
 #include "Features/CSEditor.h"
+#include "Features/BodyFluids.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -451,6 +452,8 @@ void Deferred::DeferredPasses()
 
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
+	if (globals::features::bodyFluids.loaded)
+		globals::features::bodyFluids.CompositeTransmission(REX::W32::AsReal(main.texture), REX::W32::AsReal(main.UAV), REX::W32::AsReal(motionVectors.UAV), REX::W32::AsReal(finalDepthCopy.depthSRV));
 
 	if (globals::features::effects11.loaded) {
 		globals::features::effects11.DrawVolumetricRays();
@@ -811,6 +814,7 @@ void Deferred::Hooks::Main_RenderWorld::thunk(bool a1)
 	auto* const state = globals::state;
 	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 	state->inWorld = true;
+	state->worldRenderedThisFrame = true;
 	func(a1);
 
 	state->inWorld = false;
@@ -837,6 +841,8 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 		if (terrainBlending.loaded && terrainBlending.settings.Enabled) {
 			terrainBlending.RenderTerrainBlendingPasses();
 		}
+
+		Feature::ForEachLoadedFeature("OnBeforeBlendedDecals", [](Feature* feature) { feature->OnBeforeBlendedDecals(); });
 	}
 
 	// Deferred blended decals

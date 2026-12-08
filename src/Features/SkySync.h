@@ -92,6 +92,8 @@ public:
 	virtual void DataLoaded() override;
 	/** @brief Requests immediate celestial synchronization after loading an existing save. */
 	virtual void GameLoaded() override;
+	/** @brief Names the conflicting mod that switched the feature off, if any. */
+	const char* GetUnavailableMessage() const override { return conflictMessage.empty() ? nullptr : conflictMessage.c_str(); }
 
 	struct Sky_Update
 	{
@@ -223,8 +225,9 @@ private:
 	RE::TESObjectCELL* currentCell = nullptr;
 	bool currentCellInterior = false;
 	RE::TESWorldSpace* currentCellWorldspace = nullptr;
-	bool worldspaceDisabled = false;  // currentCellWorldspace is in DisabledWorldspaces
-	bool active = false;              // the last Update steered the light, so the colour hooks may apply its state
+	std::atomic<bool> worldspaceDisabled{ false };  // currentCellWorldspace is in DisabledWorldspaces
+	mutable std::mutex worldspaceListMutex;         // settings.DisabledWorldspaces: edited on the render thread, read on the main thread
+	bool active = false;                            // the last Update steered the light, so the colour hooks may apply its state
 	float sunAngle = 90.0f;
 	float currentSkyRotation = D3D11_FLOAT32_MAX;
 	float cellNorthRotation = 0.0f;
@@ -243,6 +246,7 @@ private:
 	bool directionalFlashActive = false;  // Sky::Update advances the flash timer after applying this frame's colors.
 	bool sunBelowHorizon = false;
 	ShadowFader shadowFader;
+	std::string conflictMessage;  // Set by DisableOnConflict; not a load failure, so the disk cache is not held for it
 
 	void DisableOnConflict(std::string_view conflictName);
 

@@ -5,7 +5,9 @@
 
 #include <cwctype>
 #include <fstream>
+#include <functional>
 #include <mutex>
+#include <ranges>
 #include <set>
 #include <shlobj.h>
 
@@ -106,6 +108,134 @@ namespace SkinEditor
 		// in a mod manager's virtual Data folder resolve.
 		std::error_code error;
 		return std::filesystem::exists(std::filesystem::path("Data") / std::filesystem::u8path(ResourcePath(a_path)), error);
+	}
+
+	namespace
+	{
+		std::string LowerAscii(std::string_view a_text)
+		{
+			std::string lower(a_text);
+			std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return lower;
+		}
+
+		// The archives the game loads, in the order it loads them
+		std::vector<std::string> LoadedArchives()
+		{
+			std::vector<std::string> names;
+			auto add = [&](std::string_view a_name) {
+				while (!a_name.empty() && std::isspace(static_cast<unsigned char>(a_name.front())))
+					a_name.remove_prefix(1);
+				while (!a_name.empty() && std::isspace(static_cast<unsigned char>(a_name.back())))
+					a_name.remove_suffix(1);
+				if (!a_name.empty() && std::ranges::find(names, LowerAscii(a_name)) == names.end())
+					names.push_back(LowerAscii(a_name));
+			};
+			for (const auto* list : { "sResourceArchiveList:Archive", "sResourceArchiveList2:Archive" }) {
+				const auto* setting = RE::INISettingCollection::GetSingleton()->GetSetting(list);
+				const std::string_view value = setting && setting->GetType() == RE::Setting::Type::kString && setting->GetString() ? setting->GetString() : "";
+				for (const auto part : std::views::split(value, ','))
+					add(std::string_view(part.begin(), part.end()));
+			}
+			auto addPlugin = [&](const RE::TESFile* a_file) {
+				const auto name = a_file ? a_file->GetFilename() : std::string_view();
+				if (const auto dot = name.rfind('.'); dot != std::string_view::npos) {
+					const auto stem = std::string(name.substr(0, dot));
+					add(stem + ".bsa");
+					add(stem + " - Textures.bsa");
+				}
+			};
+			if (auto* data = RE::TESDataHandler::GetSingleton()) {
+				if (const auto mods = data->GetLoadedMods())
+					for (uint32_t i = 0; i < data->GetLoadedModCount(); ++i)
+						addPlugin(mods[i]);
+				if (const auto lightMods = data->GetLoadedLightMods())
+					for (uint32_t i = 0; i < data->GetLoadedLightModCount(); ++i)
+						addPlugin(lightMods[i]);
+			}
+			return names;
+		}
+
+		// Reads the folder and file names of a Skyrim (version 104) or Skyrim Special Edition (105) archive, and
+		// passes each `textures/` file to a_found as a lower-case path with '/'
+		void ReadArchive(const std::filesystem::path& a_file, const std::function<void(std::string)>& a_found)
+		{
+			constexpr uint32_t HeaderSize = 36, DirectoryNames = 0x1, FileNames = 0x2, FileRecordSize = 16;
+			std::ifstream input(a_file, std::ios::binary);
+			std::array<uint32_t, 9> header{};
+			if (!input.read(reinterpret_cast<char*>(header.data()), HeaderSize) || std::memcmp(header.data(), "BSA\0", 4) != 0)
+				return;
+			const auto [version, offset, flags, folders, files, folderNames, fileNames] = std::tuple(header[1], header[2], header[3], header[4], header[5], header[6], header[7]);
+			if ((version != 104 && version != 105) || offset != HeaderSize || (flags & (DirectoryNames | FileNames)) != (DirectoryNames | FileNames))
+				return;
+			const uint64_t folderRecord = version == 105 ? 24 : 16;
+			const uint64_t size = folders * folderRecord + folders + uint64_t(folderNames) + files * uint64_t(FileRecordSize) + fileNames;
+			if (size > MaxBytes)
+				return;
+			std::vector<char> directory(size);
+			if (!input.read(directory.data(), static_cast<std::streamsize>(size)))
+				return;
+
+			// Each folder's record gives its file count; its name and file records follow the folder records, and
+			// every file's name is in one block after those, in the same order
+			std::vector<std::pair<std::string, uint32_t>> folderList;
+			size_t at = folders * folderRecord;
+			for (uint32_t i = 0; i < folders; ++i) {
+				uint32_t count;
+				std::memcpy(&count, directory.data() + i * folderRecord + 8, sizeof(count));
+				if (at >= size)
+					return;
+				const auto length = static_cast<uint8_t>(directory[at]);
+				if (length == 0 || at + 1 + length > size)
+					return;
+				std::string name(directory.data() + at + 1, length - 1);
+				std::replace(name.begin(), name.end(), '\\', '/');
+				at += 1 + length + uint64_t(count) * FileRecordSize;
+				folderList.emplace_back(LowerAscii(name), count);
+			}
+			if (at > size)
+				return;
+			std::string_view names(directory.data() + at, size - at);
+			for (const auto& [folder, count] : folderList) {
+				for (uint32_t i = 0; i < count; ++i) {
+					const auto end = names.find('\0');
+					if (end == std::string_view::npos)
+						return;
+					if (folder == "textures" || folder.starts_with("textures/"))
+						a_found(folder + "/" + LowerAscii(names.substr(0, end)));
+					names.remove_prefix(end + 1);
+				}
+			}
+		}
+	}
+
+	std::span<const ArchivedResource> ArchivedTextures()
+	{
+		static const auto resources = [] {
+			std::unordered_map<std::string, std::string> found;
+			size_t archives = 0;
+			for (const auto& name : LoadedArchives()) {
+				// Relative to the working directory, so that a mod manager's virtual Data folder is read
+				const auto file = std::filesystem::path("Data") / std::filesystem::u8path(name);
+				std::error_code error;
+				if (!std::filesystem::is_regular_file(file, error))
+					continue;
+				try {
+					ReadArchive(file, [&](std::string a_path) { found[std::move(a_path)] = name; });
+					++archives;
+				} catch (const std::exception& e) {
+					logger::warn("[Advanced Skin] Could not list {}: {}", name, e.what());
+				}
+			}
+			std::vector<ArchivedResource> sorted;
+			sorted.reserve(found.size());
+			for (auto& [path, archive] : found)
+				sorted.push_back({ path, std::move(archive) });
+			std::ranges::sort(sorted, {}, &ArchivedResource::path);
+			logger::info("[Advanced Skin] {} textures listed from {} archive(s).", sorted.size(), archives);
+			return sorted;
+		}();
+		return resources;
 	}
 
 	SkinMaterials::Fingerprint ResourceFingerprint(const std::string& a_path)

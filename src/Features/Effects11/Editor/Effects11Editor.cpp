@@ -877,7 +877,7 @@ void Effects11Editor::DrawCategory(const std::string& a_category, const char* a_
 	if (exteriorOnly && IsInterior())
 		Util::Text::WrappedWarning("%s", T(TKEY("exterior_only_note"), "These values only apply outdoors."));
 	if (handedOff)
-		Util::Text::WrappedWarning("%s", T(TKEY("handed_off_note"), "This preset hands this feature to Community Shaders scene settings, so these values have no effect."));
+		Util::Text::WrappedWarning("%s", T(TKEY("handed_off_note"), "This preset hands this feature to Twisted Shaders scene settings, so these values have no effect."));
 	ImGui::PopTextWrapPos();
 
 	if (!active && !handedOff) {

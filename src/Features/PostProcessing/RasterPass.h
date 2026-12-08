@@ -11,6 +11,9 @@ struct ID3D11PixelShader;
 
 namespace PostProcessingRaster
 {
+	/** @brief True when a_view is mip 0 of a single-sample texture with exactly this size and format. */
+	bool IsDirectTarget(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view, UINT a_width, UINT a_height, DXGI_FORMAT a_format);
+
 	/**
 	 * @brief RAII scope for the post-processing fullscreen-triangle raster passes.
 	 *

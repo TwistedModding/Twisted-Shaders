@@ -23,6 +23,7 @@ namespace Util::CompileDedupe
 		std::string_view entryPoint;
 		std::string_view profile;
 		uint32_t flags = 0;
+		std::string_view compilerId;
 	};
 
 	/// Hashes every bytecode-affecting input into one key.
@@ -32,7 +33,8 @@ namespace Util::CompileDedupe
 		hash = ContentHash::CombineHashes(hash, ContentHash::HashString(a_inputs.entryPoint));
 		hash = ContentHash::CombineHashes(hash, ContentHash::HashString(a_inputs.profile));
 		const uint64_t flags = a_inputs.flags;
-		return ContentHash::CombineHashes(hash, ContentHash::HashBytes(&flags, sizeof(flags)));
+		hash = ContentHash::CombineHashes(hash, ContentHash::HashBytes(&flags, sizeof(flags)));
+		return ContentHash::CombineHashes(hash, ContentHash::HashString(a_inputs.compilerId));
 	}
 
 	/// Removes `#line` directives and blank lines, which only affect debug info.

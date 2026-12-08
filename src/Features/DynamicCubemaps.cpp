@@ -125,8 +125,9 @@ void DynamicCubemaps::DrawSettings()
 
 void DynamicCubemaps::LoadSettings(json& o_json)
 {
+	const auto previousSSR = settings.EnabledSSR;
 	settings = o_json;
-	recompileFlag = true;
+	recompileFlag |= bootSettingsApplied && previousSSR != settings.EnabledSSR;
 }
 
 void DynamicCubemaps::SaveSettings(json& o_json)
@@ -136,8 +137,9 @@ void DynamicCubemaps::SaveSettings(json& o_json)
 
 void DynamicCubemaps::RestoreDefaultSettings()
 {
+	const auto previousSSR = settings.EnabledSSR;
 	settings = {};
-	recompileFlag = true;
+	recompileFlag |= bootSettingsApplied && previousSSR != settings.EnabledSSR;
 }
 
 void DynamicCubemaps::DataLoaded()
@@ -147,6 +149,7 @@ void DynamicCubemaps::DataLoaded()
 
 void DynamicCubemaps::PostPostLoad()
 {
+	bootSettingsApplied = true;
 }
 
 RE::BSEventNotifyControl MenuOpenCloseEventHandler::ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*)

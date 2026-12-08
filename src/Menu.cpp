@@ -199,6 +199,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableShaderBlocking,
 	FirstTimeSetupCompleted,
 	SkipClearCacheConfirmation,
+	SmartClearShaderCacheDefault,
 	ShowPerformanceOverlay,
 	AutoHideFeatureList,
 	ReduceUIAnimations,
@@ -852,8 +853,8 @@ void Menu::DrawSettings()
 	const auto versionStr = Util::GetFormattedVersion(Plugin::VERSION);
 	auto* i18n = I18n::GetSingleton();
 	const auto displayTitle = Plugin::BUILD_DESCRIBE == std::format("v{}", versionStr) ?
-	                              i18n->Format("menu.window_title", { { "version", versionStr } }, "Community Shaders {version}") :
-	                              i18n->Format("menu.window_title_dev", { { "version", versionStr }, { "build", Util::GetBuildLabel() } }, "Community Shaders {version} {build}");
+	                              i18n->Format("menu.window_title", { { "version", versionStr } }, "Twisted Shaders {version}") :
+	                              i18n->Format("menu.window_title_dev", { { "version", versionStr }, { "build", Util::GetBuildLabel() } }, "Twisted Shaders {version} {build}");
 	// ### keeps the window ID stable across build suffixes, preserving docking state
 	const auto title = std::format("{}###CommunityShaders", displayTitle);
 

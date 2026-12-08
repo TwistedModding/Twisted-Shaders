@@ -7,6 +7,7 @@
 #include <imgui_stdlib.h>
 #include <set>
 
+#include "CSEditor/Browser/BrowserWidgets.h"
 #include "CSEditor/EditorWindow.h"
 #include "CSEditor/SceneManager/SceneSettingsContextRules.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
@@ -715,11 +716,21 @@ void PhysicalSky::SettingsGeneral()
 		static std::string newWorldspaceEditorID;
 		static float newWorldspaceZBottom = -14500.f;
 
-		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
-		ImGui::InputTextWithHint(T(TKEY("editor_id"), "Editor ID"), "Tamriel", &newWorldspaceEditorID);
-		ImGui::SameLine();
-		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-		ImGui::InputFloat(T(TKEY("z_bottom"), "Z Bottom"), &newWorldspaceZBottom, 10.f, 100.f, "%.1f");
+		const auto& style = ImGui::GetStyle();
+		const char* editorLabel = T(TKEY("editor_id"), "Editor ID");
+		const char* bottomLabel = T(TKEY("z_bottom"), "Z Bottom");
+		const char* removeLabel = T(TKEY("remove"), "Remove");
+		const float numberWidth = ImGui::CalcTextSize("-14500.0").x + 2.0f * (style.FramePadding.x + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x);
+		const float bottomFieldWidth = numberWidth + style.ItemInnerSpacing.x + ImGui::CalcTextSize(bottomLabel).x;
+		const float editorLabelWidth = ImGui::CalcTextSize(editorLabel).x + style.ItemInnerSpacing.x;
+		const float available = ImGui::GetContentRegionAvail().x;
+		const bool sameLine = available >= editorLabelWidth + numberWidth + style.ItemSpacing.x + bottomFieldWidth;
+		ImGui::SetNextItemWidth(std::max(ImGui::GetFrameHeight(), available - editorLabelWidth - (sameLine ? style.ItemSpacing.x + bottomFieldWidth : 0.0f)));
+		ImGui::InputTextWithHint(editorLabel, "Tamriel", &newWorldspaceEditorID);
+		if (sameLine)
+			ImGui::SameLine();
+		ImGui::SetNextItemWidth(numberWidth);
+		ImGui::InputFloat(bottomLabel, &newWorldspaceZBottom, 10.f, 100.f, "%.1f");
 		Util::HoverTip(T(TKEY("z_bottom_tooltip"), "Height of the worldspace's ground level in game units. Atmosphere and cloud altitudes are measured from it."));
 
 		const auto addOrUpdateWorldspace = [&](std::string editorID, float zBottom) {
@@ -747,10 +758,17 @@ void PhysicalSky::SettingsGeneral()
 				ImGui::Text("%s", currentWorldspaceName.c_str());
 		}
 
-		if (ImGui::BeginTable("WorldspaceWhitelist", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp, { -1, 0 })) {
-			ImGui::TableSetupColumn(T(TKEY("editor_id"), "Editor ID"));
-			ImGui::TableSetupColumn(T(TKEY("z_bottom"), "Z Bottom"), ImGuiTableColumnFlags_WidthFixed, 160.f);
-			ImGui::TableSetupColumn(T(TKEY("action"), "Action"), ImGuiTableColumnFlags_WidthFixed, 90.f);
+		const char* actionLabel = T(TKEY("action"), "Action");
+		const float actionWidth = std::max(ImGui::CalcTextSize(removeLabel).x + 2.0f * style.FramePadding.x, ImGui::CalcTextSize(actionLabel).x);
+		const float bottomWidth = std::max(numberWidth, ImGui::CalcTextSize(bottomLabel).x);
+		const float tableWidth = bottomWidth + actionWidth + ImGui::CalcTextSize(editorLabel).x + 6.0f * style.CellPadding.x;
+		const bool scroll = available < tableWidth;
+		const float tableHeight = scroll ? (ImGui::GetFrameHeight() + 2.0f * style.CellPadding.y) * (settings.worldspaceWhitelist.size() + 1) + style.ScrollbarSize : 0.0f;
+		if (ImGui::BeginTable("WorldspaceWhitelist", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | (scroll ? ImGuiTableFlags_ScrollX : 0),
+				{ -1, tableHeight }, scroll ? tableWidth : 0.0f)) {
+			ImGui::TableSetupColumn(editorLabel, ImGuiTableColumnFlags_WidthStretch);
+			ImGui::TableSetupColumn(bottomLabel, ImGuiTableColumnFlags_WidthFixed, bottomWidth);
+			ImGui::TableSetupColumn(actionLabel, ImGuiTableColumnFlags_WidthFixed, actionWidth);
 			ImGui::TableHeadersRow();
 
 			std::string removeEditorID;
@@ -766,7 +784,7 @@ void PhysicalSky::SettingsGeneral()
 				ImGui::InputFloat("##ZBottom", &info.zBottom, 10.f, 100.f, "%.1f");
 
 				ImGui::TableSetColumnIndex(2);
-				if (ImGui::Button(T(TKEY("remove"), "Remove"), { -1, 0 }))
+				if (ImGui::Button(removeLabel, { -1, 0 }))
 					removeEditorID = editorID;
 
 				ImGui::PopID();
@@ -1055,18 +1073,18 @@ void PhysicalSky::DrawCloudStatus()
 		redesignWarning.confirmLabel = T(TKEY("volumetric_clouds_warning_confirm"), "Enable Anyway");
 		redesignWarning.Request();
 	}
+	const float rowHeight = ImGui::GetItemRectSize().y;
+	const float rowTop = ImGui::GetItemRectMin().y;
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("enable_volumetric_clouds_tooltip"), "Enable ray-marched volumetric clouds with NDF-based cloud shapes."));
-	ImGui::SameLine();
-	Util::Badge(T("feature.post_processing.experimental_badge", "Experimental"), Util::Colors::GetWarning());
+	BrowserUI::InlineBadge(T("feature.post_processing.experimental_badge", "Experimental"), Util::Colors::GetWarning(), rowHeight, rowTop);
 	if (redesignWarning.Draw())
 		settings.enableVolumetricClouds = true;
 
 	if (settings.enableVolumetricClouds) {
 		const bool ready = VolumetricCloudsEnabled() && ShadersOK();
-		ImGui::SameLine();
-		Util::Badge(ready ? T(TKEY("cloud_status_ready"), "Ready") : T(TKEY("cloud_status_unavailable"), "Not Ready"),
-			ready ? Util::Colors::GetSuccess() : Util::Colors::GetWarning());
+		BrowserUI::InlineBadge(ready ? T(TKEY("cloud_status_ready"), "Ready") : T(TKEY("cloud_status_unavailable"), "Not Ready"),
+			ready ? Util::Colors::GetSuccess() : Util::Colors::GetWarning(), rowHeight, rowTop);
 		if (ImGui::IsItemHovered())
 			Util::AddTooltip(T(TKEY("cloud_status_tooltip"),
 				"Ready means the cloud shaders and the generated shape noise are available. Not Ready usually means shaders are still compiling or a required cloud texture is missing."));
@@ -1119,8 +1137,9 @@ void PhysicalSky::DrawCloudLayerProfile()
 
 	const float left = min.x + 14.0f * scale;
 	const float right = max.x - 14.0f * scale;
-	const float top = min.y + 14.0f * scale;
-	const float bottom = max.y - 14.0f * scale;
+	const float labelPadding = ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemInnerSpacing.y;
+	const float top = min.y + 14.0f * scale + labelPadding;
+	const float bottom = max.y - 14.0f * scale - labelPadding;
 	const float maxKm = std::max({ altitudeKm.y, cirrus.enabled ? cirrusKm : 0.0f,
 							settings.cloudLayer.middle.enabled ? middleAltitude.y * .001f : 0.f, 4.0f }) *
 	                    1.12f;
@@ -1130,7 +1149,7 @@ void PhysicalSky::DrawCloudLayerProfile()
 	};
 	const auto labelAt = [&](const char* a_label, float centerY, ImU32 a_color, bool a_chip = false) {
 		const ImVec2 size = ImGui::CalcTextSize(a_label);
-		const float y = std::clamp(centerY - size.y * 0.5f, top, bottom - size.y);
+		const float y = std::clamp(centerY - size.y * 0.5f, min.y + ImGui::GetStyle().ItemInnerSpacing.y, max.y - size.y - ImGui::GetStyle().ItemInnerSpacing.y);
 		const ImVec2 pos{ left + 8.0f * scale, y };
 		if (a_chip) {
 			const ImVec2 pad{ 6.0f * scale, 2.0f * scale };
@@ -1152,7 +1171,7 @@ void PhysicalSky::DrawCloudLayerProfile()
 		const float alpha = slab ? std::lerp(0.22f, 0.08f, (t0 + t1) * 0.5f) :
 		                           std::lerp(0.36f, 0.15f, (t0 + t1) * 0.5f);
 		const ImU32 color = ImGui::ColorConvertFloat4ToU32({ accent.x, accent.y, accent.z, alpha });
-		drawList->AddRectFilled({ left, topY + (baseY - topY) * t0 }, { right, topY + (baseY - topY) * t1 + 1.0f }, color);
+		drawList->AddRectFilled({ left, topY + (baseY - topY) * t0 }, { right, topY + (baseY - topY) * t1 + scale }, color);
 	}
 	if (slab) {
 		drawList->AddImage(reinterpret_cast<ImTextureID>(slab), { left, topY }, { right, baseY },
@@ -1186,7 +1205,7 @@ void PhysicalSky::DrawCloudLayerProfile()
 		labelAt(cirrusLabel.c_str(), cirrusY - ImGui::GetTextLineHeight() * 0.75f, textColor);
 	}
 
-	labelAt(T(TKEY("cloud_profile_ground"), "Ground  0 m"), bottom - ImGui::GetTextLineHeight() * 0.5f, mutedColor);
+	labelAt(T(TKEY("cloud_profile_ground"), "Ground  0 m"), bottom + labelPadding * 0.5f, mutedColor);
 	ImGui::Dummy({ width, height });
 }
 
@@ -2218,7 +2237,7 @@ void PhysicalSky::Reset()
 	const auto discRadiance = [&](const float3& lightColor, float diskRadius, const MoonPhotometry& photometry, bool matchLight) {
 		if (GetWorkingLuminance(photometry.fullMean) <= 0.f)
 			return float4(0.f, 0.f, 0.f, kDiscModeVanilla);
-		const float3 phasedLight = lightColor * photometry.phase;
+		const float3 phasedLight = lightColor * std::max(photometry.phase, newMoonFloor);
 		const float currentLuminance = GetWorkingLuminance(photometry.currentMean);
 		const float lightLuminance = GetWorkingLuminance(phasedLight);
 		// A blank phase texture draws nothing to scale, and a dark light leaves nothing to draw

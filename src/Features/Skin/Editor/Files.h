@@ -15,6 +15,16 @@ namespace SkinEditor
 	std::optional<Bytes> FindResource(const std::string& a_path);
 	/// True when the game resource exists as a loose file under Data (including a mod manager's virtual Data).
 	bool IsLooseResource(const std::string& a_path);
+
+	/// A file packed in an archive the game loads.
+	struct ArchivedResource
+	{
+		std::string path;     ///< Resource path, lower case with '/', such as `textures/actors/character/female/femalebody_1.dds`.
+		std::string archive;  ///< File name of the archive the game takes it from.
+	};
+	/// Every file under `textures/` in the BSAs the game loads (its INI archive lists, then each loaded plugin's
+	/// own), sorted by path. Where archives hold the same file, the one loaded last wins. Read once, then kept.
+	std::span<const ArchivedResource> ArchivedTextures();
 	uint64_t Fingerprint(std::span<const uint8_t> a_bytes);
 	/// Size and content hash of a game resource; used to record which diffuse a material was authored for.
 	SkinMaterials::Fingerprint ResourceFingerprint(const std::string& a_path);

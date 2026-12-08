@@ -3,6 +3,8 @@
 
 namespace LodLandscape
 {
+	static const float DepthBiasStart = 70000.0;
+
 	float4 AdjustLodLandscapeVertexPositionMS(float4 positionMS, row_major float4x4 world, float4 cellParams)
 	{
 		float4 positionWS = mul(world, positionMS);
@@ -16,7 +18,7 @@ namespace LodLandscape
 
 	float4 AdjustLodLandscapeVertexPositionCS(float4 positionCS)
 	{
-		positionCS.z += min(1, 1e-4 * max(0, positionCS.z - 70000)) * 0.5;
+		positionCS.z += min(1, 1e-4 * max(0, positionCS.z - DepthBiasStart)) * 0.5;
 		return positionCS;
 	}
 }

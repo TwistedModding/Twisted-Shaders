@@ -29,6 +29,13 @@ namespace
 	constexpr int kMaxRimQuality = 6;
 }
 
+const char* HorizonFix::GetUnavailableMessage() const
+{
+	return companionMissing ?
+	           T(TKEY("companion_missing"), "HorizonFix.dll was not detected. Install and enable the Horizon Fix SKSE plugin, then restart the game.") :
+	           nullptr;
+}
+
 void HorizonFix::DrawSettings()
 {
 	if (!setHorizonBandEnabledFn && !setHorizonBlendDegreesFn && !setWaterSkirtRadiusFn && !setWaterSkirtRimQualityFn)
@@ -107,10 +114,12 @@ void HorizonFix::PostPostLoad()
 	// because every SKSE plugin has loaded by now and the shader disk cache has not been
 	// validated yet, so installing or removing the plugin invalidates the cache through
 	// regular feature validation.
+	// A missing plugin is an expected disable, not a load failure, so failedLoadedMessage stays empty
+	// and the disk cache is not held for it; GetUnavailableMessage tells the menu why.
 	const auto companionModule = GetModuleHandleW(L"HorizonFix.dll");
 	if (loaded && companionModule == nullptr) {
 		loaded = false;
-		failedLoadedMessage = "HorizonFix is not installed, compatibility is disabled.";
+		companionMissing = true;
 		logger::info("[Horizon Fix] HorizonFix plugin not detected, compatibility disabled");
 	} else {
 		logger::info("[Horizon Fix] HorizonFix plugin detected, compatibility enabled");

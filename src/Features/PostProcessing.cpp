@@ -111,8 +111,8 @@ void PostProcessing::DrawSettings()
 		presets.onClick = [] { PresetsPageRenderer::Open(); };
 
 		auto& openEditor = pageActions[1];
-		openEditor.label = T("menu.presets.open_cs_editor", "CS Editor");
-		openEditor.tooltip = T("menu.presets.open_cs_editor_tooltip", "Open the CS Editor for weather, lighting, and scene editing.");
+		openEditor.label = T("menu.presets.open_cs_editor", "TS Editor");
+		openEditor.tooltip = T("menu.presets.open_cs_editor_tooltip", "Open the TS Editor for weather, lighting, and scene editing.");
 		openEditor.icon = MenuIcons::kCSEditor;
 		openEditor.onClick = [] { CSEditor::OpenEditorWindow(); };
 	}
@@ -787,7 +787,9 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 		return !bypass && pipe && pipe->IsActive() && !(inMainLoadingMenu && pipe->DisableInMainLoadingMenu()) &&
 		       (!pipe->DrawBeforeUpscaling() || !upscaling.loaded);
 	};
-	const auto& grading = pipeline[static_cast<size_t>(FeaturePipelineIndex::ColorGrading)];
+	const auto drawsAfterGrading = [&](const auto& pipe) { return canDraw(pipe) && pipe->DrawAfterColorGrading(); };
+	const auto gradingIndex = static_cast<size_t>(FeaturePipelineIndex::ColorGrading);
+	const auto& grading = pipeline[gradingIndex];
 	const auto& composite = pipeline[static_cast<size_t>(FeaturePipelineIndex::Composite)];
 	const auto& border = pipeline[static_cast<size_t>(FeaturePipelineIndex::Border)];
 
@@ -805,9 +807,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 	if (linear && canDraw(composite)) {
 		if (canDraw(grading)) {
 			fusedGrading = static_cast<ColorGrading*>(grading.get());
-		} else if (gameTexMain.texture && std::ranges::none_of(pipeline, [&](const auto& pipe) {
-					   return canDraw(pipe) && pipe->DrawAfterColorGrading();
-				   })) {
+		} else if (gameTexMain.texture && std::ranges::none_of(pipeline, drawsAfterGrading)) {
 			// Composite takes a scratch target after the preceding effects have selected
 			// its input. Matching the game target lets writeback use a direct copy.
 			D3D11_TEXTURE2D_DESC targetDesc;
@@ -820,15 +820,34 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 		}
 	}
 
+	// Grading, or a composite with grading or conversion fused in, draws straight into the game targets when
+	// nothing draws after it and post-processing owns the tonemap, so the writeback needs no conversion.
+	// Matching targets keep the remaining writebacks plain copies, which cannot fail once a game target holds
+	// the final image.
+	Composite::DirectTargets directTargets;
+	if (!sceneOutput && !inMainLoadingMenu && !upscaling.ShouldUseFrameGenerationThisFrame() &&
+		std::none_of(pipeline.begin() + static_cast<std::ptrdiff_t>(gradingIndex) + 1, pipeline.end(), canDraw) &&
+		std::ranges::none_of(pipeline, drawsAfterGrading) && gameTexMain.texture && gameTexMainAlt.texture) {
+		D3D11_TEXTURE2D_DESC mainDesc, altDesc;
+		REX::W32::AsReal(gameTexMain.texture)->GetDesc(&mainDesc);
+		REX::W32::AsReal(gameTexMainAlt.texture)->GetDesc(&altDesc);
+		if (mainDesc.Width == altDesc.Width && mainDesc.Height == altDesc.Height && mainDesc.Format == altDesc.Format &&
+			mainDesc.SampleDesc.Count == 1 && altDesc.SampleDesc.Count == 1)
+			directTargets = { { { REX::W32::AsReal(gameTexMain.texture), REX::W32::AsReal(gameTexMain.SRV), REX::W32::AsReal(gameTexMain.RTV) },
+				{ REX::W32::AsReal(gameTexMainAlt.texture), REX::W32::AsReal(gameTexMainAlt.SRV), REX::W32::AsReal(gameTexMainAlt.RTV) } } };
+	}
+
 	bool colorGraded = false;
 	bool borderDrawn = false;
 	bool outputConverted = false;
+	bool wroteAlternate = false;
 	bool exposureResolved = !linear || globals::state->preExposure == 1.0f;
 	for (auto& pipe : pipeline) {
 		if (canDraw(pipe) && !pipe->DrawAfterColorGrading()) {
 			auto* input = lastTexColor.tex;
 			if (pipe == composite) {
-				const auto output = static_cast<Composite*>(pipe.get())->Draw(lastTexColor, fusedGrading, fusedConversion);
+				const auto output = static_cast<Composite*>(pipe.get())->Draw(lastTexColor, fusedGrading, fusedConversion, directTargets);
+				wroteAlternate = directTargets[1].texture && lastTexColor.tex == directTargets[1].texture;
 				exposureResolved |= lastTexColor.tex != input;
 				colorGraded = output == Composite::Output::Graded;
 				outputConverted = output == Composite::Output::Converted;
@@ -838,7 +857,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 				// ISHDR can decode the original scene when an enabled tone mapper cannot run.
 				if (!exposureResolved)
 					return sceneTarget;
-				DrawFeature(*pipe, lastTexColor);
+				wroteAlternate = static_cast<ColorGrading*>(pipe.get())->DrawToTarget(lastTexColor, directTargets);
 				colorGraded = lastTexColor.tex != input;
 				if (!colorGraded)
 					return sceneTarget;
@@ -864,16 +883,21 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 		conversion.scale = exposureResolved ? 1.f : 1.f / globals::state->preExposure;
 	}
 	// Both copies must be ready before either game target is modified. The
-	// alternate is derived from the committed main target, including its format.
+	// alternate is derived from the committed main target, including its format,
+	// unless the final pass already wrote it and the main writeback is a plain copy.
 	const auto mainCopy = PrepareRenderTargetCopy(REX::W32::AsReal(gameTexMain.texture), lastTexColor, conversion);
 	if (!mainCopy)
 		return sceneTarget;
-	const auto alternateCopy = PrepareRenderTargetCopy(REX::W32::AsReal(gameTexMainAlt.texture), { REX::W32::AsReal(gameTexMain.texture), REX::W32::AsReal(gameTexMain.SRV) }, CopyCB{});
-	if (!alternateCopy)
-		return sceneTarget;
+	std::optional<RenderTargetCopy> alternateCopy;
+	if (!wroteAlternate || mainCopy->scratch) {
+		alternateCopy = PrepareRenderTargetCopy(REX::W32::AsReal(gameTexMainAlt.texture), { REX::W32::AsReal(gameTexMain.texture), REX::W32::AsReal(gameTexMain.SRV) }, CopyCB{});
+		if (!alternateCopy)
+			return sceneTarget;
+	}
 
 	CopyToRenderTarget(*mainCopy);
-	CopyToRenderTarget(*alternateCopy);
+	if (alternateCopy)
+		CopyToRenderTarget(*alternateCopy);
 
 	if (borderDrawn && upscaling.ShouldUseFrameGenerationThisFrame() && !globals::state->permutationData.RenderToUI)
 		static_cast<Border*>(border.get())->ClearMotionVectorsForFrameGen();

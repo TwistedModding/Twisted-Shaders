@@ -1,6 +1,8 @@
 #ifndef VOLUMETRIC_FOG_LIGHTING_HLSLI
 #define VOLUMETRIC_FOG_LIGHTING_HLSLI
 
+#include "Common/ShadowSampling.hlsli"
+
 float SampleDirectionalShadowPCF(float3 positionLS, uint cascadeIndex)
 {
 	uint shadowWidth;
@@ -73,13 +75,7 @@ float SampleDirectionalWorldShadow(float3 positionWS)
 	if (SharedData::InInterior || SharedData::HideSky || SharedData::InMapMenu)
 		return 1.0f;
 
-	float worldShadow = 1.0f;
-#if defined(TERRAIN_SHADOWS)
-	worldShadow *= TerrainShadows::GetTerrainShadow(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler);
-#endif
-#if defined(CLOUD_SHADOWS)
-	worldShadow *= CloudShadows::GetCloudShadowMult(positionWS, LinearSampler);
-#endif
+	float worldShadow = ShadowSampling::GetWorldShadow(positionWS, FrameBuffer::CameraPosAdjust.xyz);
 #if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled)
 		worldShadow *= dot(PhysSky::GetDirlightTransmittance(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler, true), 1.0f.xxx / 3.0f);

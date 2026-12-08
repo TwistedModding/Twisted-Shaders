@@ -930,7 +930,7 @@ static auto BindVertexConstants(ID3D11DeviceContext* context, ID3D11Buffer* cons
 void ColorGrading::ReleaseActiveShaders()
 {
 	BumpShaderGeneration();
-	const auto shaderPtrs = std::array{ &colorgradingPS };
+	const auto shaderPtrs = std::array{ &colorgradingPS, &colorgradingMirrorPS };
 	const auto computeShaderPtrs = std::array{ &lutgenCS };
 
 	std::lock_guard lock(shaderMutex);
@@ -982,6 +982,7 @@ void ColorGrading::CompileShaders()
 	};
 	const std::vector<PixelShaderCompileInfo> rasterInfos = {
 		{ &colorgradingPS, "colorgrading.hlsl", { { "TONEMAP_FUNC", tonemapFuncName } }, "PSColorGrading" },
+		{ &colorgradingMirrorPS, "colorgrading.hlsl", { { "TONEMAP_FUNC", tonemapFuncName } }, "PSColorGradingMirror" },
 	};
 
 	CompileRasterShadersAsync(L"Data\\Shaders\\PostProcessing\\ColorGrading", vertexInfos, rasterInfos);
@@ -1101,58 +1102,80 @@ void ColorGrading::UpdateConstantsAndLUT()
 
 void ColorGrading::Draw(TextureInfo& inout_tex)
 {
-	if (!PrepareDraw())
-		return;
+	DrawToTarget(inout_tex, {});
+}
 
-	auto* texColor = owner->GetColorTarget(inout_tex.tex, DXGI_FORMAT_R16G16B16A16_FLOAT);
-	if (!texColor)
-		return;
-
+void ColorGrading::DrawGradingPass(ID3D11RenderTargetView* target, ID3D11RenderTargetView* mirror, ID3D11ShaderResourceView* source, float width, float height)
+{
 	auto context = globals::d3d::context;
+	PostProcessingRaster::RasterPass pass(context);
+
+	std::array<ID3D11ShaderResourceView*, 2> srvs = { source, texLUT ? texLUT->srv.get() : nullptr };
+	ID3D11Buffer* cb = colorCB->CB();
+	ID3D11SamplerState* sampler = linearSampler.get();
+	const auto restoreVertexCB = BindVertexConstants(context, cb);
+	context->PSSetConstantBuffers(1, 1, &cb);
+	context->PSSetSamplers(0, 1, &sampler);
+	context->PSSetShaderResources(0, (UINT)(settings.skipLUT ? 1 : 2), srvs.data());
+	if (mirror)
+		pass.SetTargets({ target, mirror }, width, height);
+	else
+		pass.SetTargets({ target }, width, height);
+	pass.SetShaders(colorgradingVS.get(), mirror ? colorgradingMirrorPS.get() : colorgradingPS.get());
+	pass.Draw();
+}
+
+bool ColorGrading::DrawToTarget(TextureInfo& inout_tex, const Composite::DirectTargets& direct)
+{
+	if (!PrepareDraw())
+		return false;
+
+	constexpr auto kOutputFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	D3D11_TEXTURE2D_DESC sourceDesc{};
+	if (inout_tex.tex)
+		inout_tex.tex->GetDesc(&sourceDesc);
+	const auto fits = [&](const Composite::DirectTarget& target) {
+		return target.texture != inout_tex.tex && target.srv &&
+		       PostProcessingRaster::IsDirectTarget(target.texture, target.view, sourceDesc.Width, sourceDesc.Height, kOutputFormat);
+	};
+
+	// The image save captures the scratch output, so it keeps the scratch target.
+	const auto& [primary, alternate] = direct;
+	Texture2D* scratch = nullptr;
+	bool wroteAlternate = false;
+	if (!saveImagesFlag && fits(primary)) {
+		wroteAlternate = alternate.texture != primary.texture && fits(alternate) && AllShadersReady({ &colorgradingMirrorPS });
+	} else {
+		scratch = owner->GetColorTarget(inout_tex.tex, kOutputFormat);
+		if (!scratch)
+			return false;
+	}
+
 	auto state = globals::state;
 	globals::profiler->BeginPass("PostProcessing::ColorGrading");
 	state->BeginPerfEvent("Color Grading and Tonemapping");
 
 	UpdateConstantsAndLUT();
-
-	// Apply Color Grading (via LUT or direct)
-	{
-		PostProcessingRaster::RasterPass pass(context);
-
-		std::array<ID3D11ShaderResourceView*, 2> srvs = { inout_tex.srv, texLUT->srv.get() };
-
-		ID3D11Buffer* psCB = colorCB->CB();
-		std::array<ID3D11SamplerState*, 1> psSamplers = { linearSampler.get() };
-		const auto restoreVertexCB = BindVertexConstants(context, psCB);
-		context->PSSetConstantBuffers(1, 1, &psCB);
-		context->PSSetSamplers(0, 1, psSamplers.data());
-		context->PSSetShaderResources(0, (UINT)(settings.skipLUT ? 1 : 2), srvs.data());
-		pass.SetTargets({ texColor->rtv.get() }, (float)texColor->desc.Width, (float)texColor->desc.Height);
-		pass.SetShaders(colorgradingVS.get(), colorgradingPS.get());
-		pass.Draw();
-
-		// clean up
-		srvs.fill(nullptr);
-		psCB = nullptr;
-		psSamplers.fill(nullptr);
-		context->PSSetShaderResources(0, 2, srvs.data());
-		context->PSSetConstantBuffers(1, 1, &psCB);
-		context->PSSetSamplers(0, 1, psSamplers.data());
+	if (scratch) {
+		DrawGradingPass(scratch->rtv.get(), nullptr, inout_tex.srv, (float)scratch->desc.Width, (float)scratch->desc.Height);
+		inout_tex = { scratch->resource.get(), scratch->srv.get() };
+	} else {
+		DrawGradingPass(primary.view, wroteAlternate ? alternate.view : nullptr, inout_tex.srv, (float)sourceDesc.Width, (float)sourceDesc.Height);
+		inout_tex = { primary.texture, primary.srv };
 	}
-
-	inout_tex = { texColor->resource.get(), texColor->srv.get() };
 	globals::profiler->EndPass();
 
-	FinishDraw(*texColor);
+	FinishDraw(scratch);
 	state->EndPerfEvent();
+	return wroteAlternate;
 }
 
-void ColorGrading::FinishDraw(const Texture2D& colorOutput)
+void ColorGrading::FinishDraw(const Texture2D* colorOutput)
 {
 	auto context = globals::d3d::context;
-	if (saveImagesFlag) {
+	if (saveImagesFlag && colorOutput) {
 		saveImagesFlag = false;
-		OutputTextures(colorOutput);
+		OutputTextures(*colorOutput);
 	}
 
 	const bool curveReadbackActive =
@@ -1166,27 +1189,7 @@ void ColorGrading::FinishDraw(const Texture2D& colorOutput)
 	if (curveReadbackActive && curveNeedsUpdate && texCurveInput && texCurveOutput && colorgradingVS && colorgradingPS) {
 		curveNeedsUpdate = false;
 		// Render the curve with the same PS on the 256x1 ramp input (same CB, same LUT)
-		PostProcessingRaster::RasterPass pass(context);
-
-		ID3D11Buffer* curveCB = colorCB->CB();
-		std::array<ID3D11SamplerState*, 1> curveSamplers = { linearSampler.get() };
-		std::array<ID3D11ShaderResourceView*, 2> curveSRVs = { texCurveInput->srv.get(), texLUT ? texLUT->srv.get() : nullptr };
-
-		const auto restoreVertexCB = BindVertexConstants(context, curveCB);
-		context->PSSetConstantBuffers(1, 1, &curveCB);
-		context->PSSetSamplers(0, 1, curveSamplers.data());
-		context->PSSetShaderResources(0, (UINT)(settings.skipLUT ? 1 : 2), curveSRVs.data());
-		pass.SetTargets({ texCurveOutput->rtv.get() }, (float)CurveSamples, 1.f);
-		pass.SetShaders(colorgradingVS.get(), colorgradingPS.get());
-		pass.Draw();
-
-		// Clean up
-		curveSRVs.fill(nullptr);
-		curveCB = nullptr;
-		curveSamplers.fill(nullptr);
-		context->PSSetShaderResources(0, 2, curveSRVs.data());
-		context->PSSetConstantBuffers(1, 1, &curveCB);
-		context->PSSetSamplers(0, 1, curveSamplers.data());
+		DrawGradingPass(texCurveOutput->rtv.get(), nullptr, texCurveInput->srv.get(), (float)CurveSamples, 1.f);
 
 		// Readback
 		if (curveStaging) {

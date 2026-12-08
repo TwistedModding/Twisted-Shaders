@@ -54,6 +54,10 @@ public:
 		float2 DynamicRes;
 
 		BendSettings settings;
+
+		// Depth buffer value past which no contact shadow is cast; 0 casts at any depth.
+		float ContactMaxDepth = 0.0f;
+		float pad1[3];
 	};
 	STATIC_ASSERT_ALIGNAS_16(RaymarchCB);
 

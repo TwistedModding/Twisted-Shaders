@@ -194,7 +194,7 @@ namespace
 	{
 		std::vector<std::string> names;
 		for (auto* feature : Feature::GetFeatureList()) {
-			if (!feature->IsInMenu() || feature->IsHiddenUnreleased() || !feature->failedLoadedMessage.empty())
+			if (!feature->IsInMenu() || feature->IsHiddenUnreleased() || !feature->failedLoadedMessage.empty() || feature->GetUnavailableMessage())
 				continue;
 			const bool disabledAtBoot = globals::state->IsFeatureDisabled(feature->GetShortName());
 			const bool pendingLoad = !feature->loaded && feature->installed && !disabledAtBoot &&
@@ -282,24 +282,24 @@ namespace
 	void RenderSceneCard()
 	{
 		const ImVec4 accent = Util::Colors::GetAccent();
-		Card card("##HomeScene", Icons::TI(MenuIcons::kCSEditor), T("menu.home.scene_title", "CS Editor"), &accent);
+		Card card("##HomeScene", Icons::TI(MenuIcons::kCSEditor), T("menu.home.scene_title", "TS Editor"), &accent);
 
 		const bool inGame = EditorWindow::CanBeOpen();
 		if (inGame)
 			SceneLayerHeader::DrawSummary();
 		else
 			Util::Text::WrappedDisabled("%s",
-				T("feature.scene_manager.not_in_game", "Load a save to see what applies here and to open the CS Editor."));
+				T("feature.scene_manager.not_in_game", "Load a save to see what applies here and to open the TS Editor."));
 
 		BeginActions();
 		Util::DisableGuard disable(!inGame);
-		if (Action("##HomeOpenEditor", Icons::TI(MenuIcons::kCSEditor), T("menu.home.open_cs_editor", "Open CS Editor"), true))
+		if (Action("##HomeOpenEditor", Icons::TI(MenuIcons::kCSEditor), T("menu.home.open_cs_editor", "Open TS Editor"), true))
 			CSEditor::OpenEditorWindow();
-		Util::AddTooltip(T("menu.presets.open_cs_editor_tooltip", "Open the CS Editor for weather, lighting, and scene editing."),
+		Util::AddTooltip(T("menu.presets.open_cs_editor_tooltip", "Open the TS Editor for weather, lighting, and scene editing."),
 			Util::kTooltipWhenDisabled);
 		if (Action("##HomeOpenLocations", Icons::TI(MenuIcons::kLocations), T("feature.scene_manager.open_locations", "Locations"), false))
 			SceneSettingsUI::OpenLocationsPage();
-		Util::AddTooltip(T("feature.scene_manager.open_locations_tooltip", "Open the CS Editor's Locations page, to add places to override."),
+		Util::AddTooltip(T("feature.scene_manager.open_locations_tooltip", "Open the TS Editor's Locations page, to add places to override."),
 			Util::kTooltipWhenDisabled);
 	}
 
@@ -340,7 +340,7 @@ namespace
 			clicked = MenuHeaderRenderer::GlyphIconButton("##HomeClearCache", Icons::TI(MenuIcons::kClearCache), box, tooltip);
 		}
 		if (clicked)
-			Util::RequestClearShaderCacheConfirmation();
+			Util::RequestClearShaderCacheConfirmation(Util::ResolveShaderCacheClearScope());
 	}
 
 	/** @brief The last shader build: compile breakdown, duration and failures. */
@@ -383,7 +383,7 @@ namespace
 				"Hide or show the shader failure message. "
 				"Your installation is broken and will likely see errors in game. "
 				"Please double check you have updated all features and that your load order is correct. "
-				"See CommunityShaders.log for details and check the Nexus Mods page or Discord server."));
+				"See TwistedShaders.log for details and check the Nexus Mods page or Discord server."));
 		}
 	}
 
@@ -460,6 +460,164 @@ namespace
 				ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x, ImGui::GetWindowPos().y + ImGui::GetWindowSize().y),
 				ImGui::GetColorU32(outline), ImGui::GetStyle().ChildRounding, 0, Constants::ATTENTION_FOCUS_THICKNESS * Util::GetUIScale());
 		}
+	}
+
+	/** @brief True when the shader cache has a decision or a rollback copy to show on Home. */
+	bool HasShaderCacheNotice()
+	{
+		const auto* cache = globals::shaderCache;
+		return cache && (cache->IsDiskCacheHeld() || cache->HasFeatureSetChanges() || cache->HasFeatureSetRevertPending() || cache->HasPreviousDiskCache());
+	}
+
+	/**
+	 * @brief The disk cache's state after a feature-set change: held for a decision, rebuilding with a rollback copy
+	 * saved, or a rollback copy left over. Offers restore, keep, match and rebuild.
+	 */
+	void RenderShaderCacheCard()
+	{
+		auto* shaderCache = globals::shaderCache;
+		const bool featureSetChanged = shaderCache->HasFeatureSetChanges();
+		const bool revertPending = shaderCache->HasFeatureSetRevertPending();
+		const bool backedUp = shaderCache->HasFeatureSetCacheBackup();
+		const bool previousAvailable = shaderCache->HasPreviousDiskCache();
+		const bool held = shaderCache->IsDiskCacheHeld();
+		const bool cacheHeld = held && !featureSetChanged && !revertPending;
+		const bool featureChangeHeld = held && featureSetChanged && !backedUp;
+		const bool rollbackOnly = !held && !featureSetChanged && !revertPending;
+
+		const ImVec4 warning = Util::Colors::GetWarning();
+		Card card("##HomeShaderCache", Icons::TI(MenuIcons::kShaders),
+			rollbackOnly ? T("menu.home.cache_previous_available", "Previous Shader Cache Available") : T("menu.home.cache_mismatch", "Shader Cache Changed"),
+			rollbackOnly ? nullptr : &warning);
+
+		const ImVec4 restartColor = globals::menu->GetTheme().StatusPalette.RestartNeeded;
+		if (revertPending) {
+			ImGui::TextColored(restartColor, "%s", T("menu.home.cache_mismatch_prev_restored", "Previous shader cache restored; restart to use it."));
+			return;
+		}
+
+		const char* desc = cacheHeld ?
+		                       T("menu.home.cache_mismatch_desc", "A feature used by the saved shader cache is missing or failed to load. The saved disk cache is kept unchanged until you choose what to do.") :
+		                   featureChangeHeld ?
+		                       T("menu.home.cache_mismatch_no_rollback", "Your feature setup changed, but a rollback copy could not be saved. The saved disk cache is kept unchanged until it can rebuild safely.") :
+		                   featureSetChanged ?
+		                       T("menu.home.cache_mismatch_changed_desc", "Your feature setup changed. The previous shader cache was saved and a new cache is building for the current setup. If you do nothing, future launches use the new cache once compilation finishes.") :
+		                       T("menu.home.cache_mismatch_prev_available", "A previous shader cache is available. Restore it to go back to the earlier feature setup.");
+		ImGui::TextWrapped("%s", desc);
+		ImGui::Spacing();
+
+		using MismatchKind = Util::CacheInvalidation::CacheMismatch::Kind;
+		const bool heldView = cacheHeld || featureChangeHeld;
+		const auto& mismatches = heldView ? shaderCache->GetCacheMismatches() : shaderCache->GetPreviousCacheMismatches();
+		for (const auto& mismatch : mismatches) {
+			const char* detail = mismatch.detail.c_str();
+			if (mismatch.kind == MismatchKind::EnabledFlip) {
+				if (heldView)
+					detail = mismatch.nowPresent ? T("menu.home.cache_mismatch_added", "in your setup now, but missing from the saved cache") :
+					                               T("menu.home.cache_mismatch_removed", "in the saved cache, but missing from your setup now");
+				else
+					detail = mismatch.nowPresent ? T("menu.home.cache_mismatch_added_prev", "enabled now; previous cache had it disabled") :
+					                               T("menu.home.cache_mismatch_removed_prev", "disabled now; previous cache had it enabled");
+			}
+			ImGui::BulletText("%s: %s", mismatch.feature.c_str(), detail);
+		}
+		ImGui::Spacing();
+
+		static bool matchApplied = false;
+		static bool restoreFailed = false;
+		static bool showCancelConfirm = false;
+		static size_t lastMismatchCount = 0;
+		if (const size_t count = shaderCache->GetCacheMismatches().size(); count != lastMismatchCount) {
+			matchApplied = false;
+			restoreFailed = false;
+			lastMismatchCount = count;
+		}
+
+		if (!heldView) {
+			const bool compiling = shaderCache->IsCompiling();
+			{
+				Util::DisableGuard restoreDisabled(!previousAvailable || (featureSetChanged && !backedUp));
+				if (Util::Button(compiling ? T("menu.home.cache_mismatch_cancel_restore", "Cancel Compile & Restore Previous Cache") :
+											 T("menu.home.cache_mismatch_restore", "Restore Previous Cache"))) {
+					if (compiling)
+						showCancelConfirm = true;
+					else
+						restoreFailed = !shaderCache->RestorePreviousDiskCache();
+				}
+				Util::AddTooltip(T("menu.home.cache_mismatch_restore_tooltip",
+									 "Swaps the previous shader cache back into use and resets boot toggles to match it. Restart required."),
+					Util::kTooltipWhenDisabled);
+			}
+			ImGui::SameLine();
+			{
+				Util::DisableGuard keepDisabled(!previousAvailable || featureSetChanged);
+				if (Util::Button(T("menu.home.cache_mismatch_keep", "Keep Current Cache")))
+					shaderCache->DiscardPreviousDiskCache();
+				Util::AddTooltip(featureSetChanged ?
+									 T("menu.home.cache_mismatch_keep_pending", "Available once the new cache has been committed (after the startup compile).") :
+									 T("menu.home.cache_mismatch_keep_tooltip", "Deletes the previous cache and hides this notice. Going back to the earlier feature setup then needs a full recompile."),
+					Util::kTooltipWhenDisabled);
+			}
+
+			if (compiling)
+				Util::Text::Disabled("%s", shaderCache->GetShaderStatsString().c_str());
+			else if (restoreFailed)
+				Util::Text::Error("%s", T("menu.home.cache_mismatch_restore_failed", "Restore failed. Check the log for details."));
+
+			if (showCancelConfirm) {
+				ImGui::OpenPopup("###CancelCompileRestore");
+				const std::string title = std::format("{}###CancelCompileRestore", T("menu.home.cache_mismatch_cancel_restore_title", "Cancel Compile?"));
+				if (auto popup = Util::CenteredPopupModal(title.c_str(), &showCancelConfirm)) {
+					ImGui::TextWrapped("%s", T("menu.home.cache_mismatch_cancel_restore_body", "The shader compile in progress stops and its progress is discarded."));
+					ImGui::Spacing();
+					if (Util::Button(T("menu.home.cache_mismatch_cancel_restore_confirm", "Cancel Compile & Restore"))) {
+						restoreFailed = !shaderCache->RestorePreviousDiskCache();
+						showCancelConfirm = false;
+						ImGui::CloseCurrentPopup();
+					}
+					ImGui::SameLine();
+					if (Util::Button(T("menu.home.cache_mismatch_keep_compiling", "Keep Compiling"))) {
+						showCancelConfirm = false;
+						ImGui::CloseCurrentPopup();
+					}
+				}
+			}
+			return;
+		}
+
+		if (!cacheHeld) {
+			ImGui::TextWrapped("%s", T("menu.home.cache_mismatch_no_rollback_desc", "Restore is unavailable without a rollback copy. Let compilation finish to rebuild the cache for the current setup."));
+			return;
+		}
+
+		if (matchApplied) {
+			ImGui::TextColored(restartColor, "%s", T("menu.home.cache_mismatch_matched", "Boot settings updated; restart to reuse the saved cache."));
+			return;
+		}
+
+		const auto* blocking = Util::CacheInvalidation::FindMatchBlockingFeature(shaderCache->GetCacheMismatches());
+		{
+			Util::DisableGuard matchDisabled(blocking != nullptr);
+			if (Util::Button(T("menu.home.cache_mismatch_match", "Match Cache"))) {
+				for (const auto& m : shaderCache->GetCacheMismatches()) {
+					if (m.kind == MismatchKind::EnabledFlip)
+						globals::state->SetFeatureDisabled(m.shortName, m.nowPresent);
+				}
+				globals::state->Save();
+				matchApplied = true;
+			}
+			if (blocking)
+				Util::AddTooltip(I18n::GetSingleton()->Format("menu.home.cache_mismatch_match_blocked", { { "feature", blocking->feature } },
+														 "Unavailable: '{feature}' could not load, so settings can't match the cache. Fix the install, or rebuild.")
+									 .c_str(),
+					Util::kTooltipWhenDisabled);
+			else
+				Util::AddTooltip(T("menu.home.cache_mismatch_match_tooltip", "Sets your Load at boot toggles to match the saved cache, so a restart reuses it with no recompile."));
+		}
+		ImGui::SameLine();
+		if (Util::Button(T("menu.home.cache_mismatch_rebuild", "Rebuild Cache for Current Features")))
+			shaderCache->AcceptCacheRebuild();
+		Util::AddTooltip(T("menu.home.cache_mismatch_rebuild_tooltip", "Discards the saved cache and recompiles every shader for your current features."));
 	}
 
 	/** @brief Feature chips that open the feature's page. */
@@ -682,12 +840,16 @@ void HomePageRenderer::RenderHomePage()
 
 	// What CS is, straight at the top of the page
 	CenteredWrappedText(T("menu.home.intro",
-		"Community Shaders is the open-source, next-generation graphics framework for Skyrim: modern lighting, materials, "
+		"Twisted Shaders is an open-source graphics framework for Skyrim, forked from Community Shaders: modern lighting, materials, "
 		"shader effects and post processing, built in the open and shaped by the community."));
 
 	// Needs Attention always heads the page, across its full width
 	RenderAttentionCard();
 	ImGui::Dummy(ImVec2(0.0f, Constants::HOME_CARD_SPACING * Util::GetUIScale()));
+	if (HasShaderCacheNotice()) {
+		RenderShaderCacheCard();
+		ImGui::Dummy(ImVec2(0.0f, Constants::HOME_CARD_SPACING * Util::GetUIScale()));
+	}
 
 	// Two columns once each card gets about 30 characters of room, else one
 	const float charWidth = ImGui::CalcTextSize("0").x;
@@ -772,7 +934,7 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 
 	// Two centred lines with the gap between them tightened
 	const char* versionLine1 = T("menu.setup.new_install_line1", "This appears to be a new install, update, or");
-	const char* versionLine2 = T("menu.setup.new_install_line2", "reinstallation of Community Shaders.");
+	const char* versionLine2 = T("menu.setup.new_install_line2", "reinstallation of Twisted Shaders.");
 
 	centerText(versionLine1);
 	ImGui::Text("%s", versionLine1);
@@ -834,12 +996,12 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 	// CS Editor hotkey status — updates live as user picks keys
 	const auto& csEditorKey = menu->GetSettings().CSEditorToggleKey;
 	if (csEditorKey.empty()) {
-		const char* warnText = T("menu.setup.cs_editor_unbound", "CS Editor hotkey unbound - chosen key uses Shift");
+		const char* warnText = T("menu.setup.cs_editor_unbound", "TS Editor hotkey unbound - chosen key uses Shift");
 		centerText(warnText);
 		Util::Text::Warning("%s", warnText);
 	} else {
 		const std::string infoStr = I18n::GetSingleton()->Format("menu.setup.cs_editor_will_be",
-			{ { "key", Util::Input::KeyIdToString(csEditorKey) } }, "CS Editor hotkey will be: {key}");
+			{ { "key", Util::Input::KeyIdToString(csEditorKey) } }, "TS Editor hotkey will be: {key}");
 		centerText(infoStr.c_str());
 		ImGui::TextDisabled("%s", infoStr.c_str());
 	}

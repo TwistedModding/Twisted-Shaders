@@ -1,5 +1,7 @@
 #include "ScreenSpaceShadows.h"
 
+#include "EngineFixes/ShadowCascadeExtension.h"
+#include "Features/LODShadows.h"
 #include "Features/TerrainBlending.h"
 #include "I18n/I18n.h"
 #include "State.h"
@@ -104,8 +106,20 @@ void ScreenSpaceShadows::DrawShadows()
 
 	auto context = globals::d3d::context;
 
+	auto smState = globals::game::smState;
 	auto accumulator = *globals::game::currentAccumulator.get();
-	auto dirLight = skyrim_cast<RE::NiDirectionalLight*>(accumulator->GetRuntimeData().activeShadowSceneNode->GetRuntimeData().sunLight->light.get());
+	if (!smState || !accumulator)
+		return;
+
+	// Other accumulators carry a non-ShadowSceneNode value here, as LightLimitFix's inWorld check assumes.
+	const auto* scene = accumulator->GetRuntimeData().activeShadowSceneNode;
+	if (!scene || scene != smState->shadowSceneNode[0])
+		return;
+
+	const auto* sunLight = scene->GetRuntimeData().sunLight;
+	auto dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr;
+	if (!dirLight)
+		return;
 
 	auto& directionNi = dirLight->GetWorldDirection();
 	float3 light = { directionNi.x, directionNi.y, directionNi.z };
@@ -126,6 +140,13 @@ void ScreenSpaceShadows::DrawShadows()
 
 	int minRenderBounds[2] = { 0, 0 };
 	int maxRenderBounds[2] = { viewportSize[0], viewportSize[1] };
+
+	// LOD shadows take over past the engine's cascades, so contact shadows stop where those end.
+	float contactMaxDepth = 0.0f;
+	if (globals::features::lodShadows.ReplacesTerrainShadows()) {
+		if (const float nativeDistance = LODShadows::GetNativeShadowDistance(); nativeDistance > 0.0f)
+			contactMaxDepth = ShadowCascadeExtension::WorldDistanceToShadowMapDepth(nativeDistance, *globals::game::cameraNear, *globals::game::cameraFar);
+	}
 
 	// Setup common render state.
 	// SSS always uses 24/32-bit depth, never the R16_UNORM half-precision path.
@@ -185,6 +206,7 @@ void ScreenSpaceShadows::DrawShadows()
 				data.InvDepthTextureSize[1] = invTexSizeY;
 
 				data.settings = bendSettings;
+				data.ContactMaxDepth = contactMaxDepth;
 
 				raymarchCB->Update(data);
 			}

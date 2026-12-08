@@ -283,7 +283,7 @@ namespace Util::IconLoader
 			const bool useMonochrome = menu->GetSettings().Theme.UseMonochromeIcons;
 			const bool useMonochromeLogo = menu->GetSettings().Theme.UseMonochromeLogo;
 			const std::string iconFolder = useMonochrome ? "Action Icons\\Monochrome\\" : "Action Icons\\";
-			const char* logoPath = useMonochromeLogo ? "Community Shaders Logo\\Monochrome\\cs-logo.png" : "Community Shaders Logo\\cs-logo.png";
+			const char* logoPath = useMonochromeLogo ? "Twisted Shaders Logo\\Monochrome\\ts-logo.png" : "Twisted Shaders Logo\\ts-logo.png";
 
 			return {
 				{ iconFolder + "save-settings.png", &icons.saveSettings.texture, &icons.saveSettings.size },
@@ -291,7 +291,7 @@ namespace Util::IconLoader
 				{ iconFolder + "clear-cache.png", &icons.clearCache.texture, &icons.clearCache.size },
 				{ iconFolder + "delete.png", &icons.deleteSettings.texture, &icons.deleteSettings.size },
 				{ logoPath, &icons.logo.texture, &icons.logo.size },
-				{ "Community Shaders Logo\\Monochrome\\cs-logo.png", &icons.logoMonochrome.texture, &icons.logoMonochrome.size },
+				{ "Twisted Shaders Logo\\Monochrome\\ts-logo.png", &icons.logoMonochrome.texture, &icons.logoMonochrome.size },
 				{ iconFolder + "restore-settings.png", &icons.featureSettingRevert.texture, &icons.featureSettingRevert.size },
 				{ iconFolder + "discord.png", &icons.discord.texture, &icons.discord.size },
 				{ iconFolder + "apply-to-game.png", &icons.applyToGame.texture, &icons.applyToGame.size },
@@ -336,7 +336,7 @@ namespace Util::IconLoader
 			int iconsOverridden = 0;
 
 			for (const auto& iconDef : iconDefs) {
-				// The monochrome logo is the white base the theme list tints per theme; a theme's coloured cs-logo.png must not replace it
+				// The monochrome logo is the white base the theme list tints per theme; a theme's coloured ts-logo.png must not replace it
 				if (iconDef.texture == &GetIcons().logoMonochrome.texture)
 					continue;
 

@@ -4,7 +4,10 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -41,5 +44,27 @@ namespace Util::ContentHash
 	{
 		const std::array<uint64_t, 4> buffer{ a_first.high, a_first.low, a_second.high, a_second.low };
 		return HashBytes(buffer.data(), buffer.size() * sizeof(uint64_t));
+	}
+
+	/// Content hash of a file's bytes, normalizing CRLF -> LF first so a line-
+	/// ending difference alone (CI checkout vs. a user's Windows install) never
+	/// changes the digest for meaning-identical content. nullopt on any IO
+	/// failure -- callers must treat that as "hash unknown", never "unchanged".
+	inline std::optional<Hash128> HashFile(const std::filesystem::path& path)
+	{
+		std::ifstream ifs(path, std::ios::binary);
+		if (!ifs.is_open())
+			return std::nullopt;
+		std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+		if (ifs.bad())
+			return std::nullopt;
+		std::string normalized;
+		normalized.reserve(raw.size());
+		for (size_t i = 0; i < raw.size(); ++i) {
+			if (raw[i] == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n')
+				continue;
+			normalized.push_back(raw[i]);
+		}
+		return HashString(normalized);
 	}
 }

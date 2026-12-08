@@ -203,14 +203,16 @@ VS_OUTPUT main(VS_INPUT input)
 
 #	if defined(SKINNED)
 	precise int4 actualIndices = 765.01.xxxx * input.BoneIndices.xyzw;
+	// Normalised as in Lighting.hlsl
+	precise float4 boneWeights = input.BoneWeights / dot(input.BoneWeights, 1.0);
 #		if defined(MOTIONVECTORS_NORMALS)
 	float3x4 previousBoneTransformMatrix =
-		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot, input.BoneWeights);
+		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot, boneWeights);
 	precise float4 previousWorldPosition =
 		float4(mul(inputPosition, transpose(previousBoneTransformMatrix)), 1);
 #		endif
 	float3x4 boneTransformMatrix =
-		Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
+		Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, boneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(boneTransformMatrix)), 1);
 #		if defined(SOFT_BODY_VS)
 	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
@@ -230,7 +232,7 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.Position = viewPos;
 
 #	if defined(SKINNED)
-	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, input.BoneWeights);
+	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, boneWeights);
 #		if defined(SOFT_BODY_VS)
 	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
 #		endif
@@ -636,10 +638,23 @@ float GetViewRayShadow(float3 worldPosition, float2 screenPosition, float depth)
 
 	if (inWorld && !SharedData::InInterior) {
 		shadow = 0.0;
-		for (uint i = 0; i < sampleCount; i++) {
+#		if defined(LOD_SHADOWS)
+		LODShadows::RayProjection lodRay = LODShadows::PrepareRay(startPosition + FrameBuffer::CameraPosAdjust.xyz,
+			endPosition + FrameBuffer::CameraPosAdjust.xyz, ShadowSampling::HasDistantShadows());
+		[branch] if (lodRay.mode != LODShadows::RayOccluded)
+#		endif
+			for (uint i = 0; i < sampleCount; i++)
+		{
 			float t = (float(i) + noise) * rcpSampleCount;
 			float3 samplePositionWS = lerp(startPosition, endPosition, t);
+#		if defined(LOD_SHADOWS)
+			float sampleShadow = 0.0;
+			float visibility = LODShadows::SampleRay(lodRay, t, samplePositionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler);
+			[branch] if (visibility > 0.0)
+				sampleShadow = ShadowSampling::GetTerrainCloudShadow(samplePositionWS, FrameBuffer::CameraPosAdjust.xyz) * visibility;
+#		else
 			float sampleShadow = ShadowSampling::GetWorldShadow(samplePositionWS, FrameBuffer::CameraPosAdjust.xyz);
+#		endif
 #		if defined(PHYSICAL_SKY)
 			if (SharedData::physSkyData.enabled)
 				sampleShadow *= dot(PhysSky::GetDirlightTransmittance(samplePositionWS + FrameBuffer::CameraPosAdjust.xyz, SampDepthSampler, true), 1.0f.xxx / 3.0f);
@@ -652,10 +667,22 @@ float GetViewRayShadow(float3 worldPosition, float2 screenPosition, float depth)
 	return shadow;
 }
 
-/** @brief Scene light with the view-ray shadowed share of the directional light removed; unshadowed, it equals sceneLight. */
+/** @brief Scene light with the view-ray and shadow-map shadowed share of the directional light removed and the sky share occluded by Skylighting; unshadowed and unoccluded, it equals sceneLight. */
 float3 GetShadowedSceneLight(float3 sceneLight, float3 worldPosition, float2 screenPosition, float depth, inout float shadowVariance)
 {
 	float shadow = GetViewRayShadow(worldPosition, screenPosition, depth);
+	const bool inWorld = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld;
+
+#		if defined(VOLUMETRIC_SHADOWS)
+	// A short segment around the particle, so roofs and trees over it shadow it
+	if (inWorld && ShadowSampling::HasDirectionalShadows()) {
+		const float3 viewDirection = normalize(worldPosition);
+		const float mapRayLength = min(Permutation::EffectRadius * 0.2, 256.0);
+		float unusedSurfaceShadow;
+		shadow *= VolumetricShadows::GetVSMShadow3D(worldPosition - viewDirection * mapRayLength, worldPosition + viewDirection * mapRayLength,
+			Random::InterleavedGradientNoise(screenPosition, SharedData::FrameCount), 4, unusedSurfaceShadow);
+	}
+#		endif
 
 	shadowVariance = 1.0 - sqrt(saturate(fwidth(shadow)));
 
@@ -671,7 +698,17 @@ float3 GetShadowedSceneLight(float3 sceneLight, float3 worldPosition, float2 scr
 		sunlightTransmission *= PhysSky::SampleDirLightTr(SampDepthSampler);
 #		endif
 
-	return max(sceneLight - ShadowSampling::GetDirectionalLighting() * (1.0 - sunlightTransmission), 0.0);
+	const float3 dirLight = ShadowSampling::GetDirectionalLighting();
+	float3 skyLight = max(sceneLight - dirLight, 0.0);
+
+#		if defined(SKYLIGHTING)
+	if (inWorld && !SharedData::InInterior) {
+		sh2 skylightingSH = Skylighting::SampleNoBias(worldPosition);
+		skyLight = ColorManagement::SceneColor::ScaleByLinear(skyLight, Skylighting::EvaluateDiffuse(skylightingSH, float3(0, 0, 1), Skylighting::GetFadeOutFactor(worldPosition)));
+	}
+#		endif
+
+	return max(skyLight + dirLight * sunlightTransmission, 0.0);
 }
 #	endif
 
@@ -962,7 +999,7 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input)
 		const float3 shadowedLight = GetShadowedSceneLight(sceneLight, input.WorldPosition.xyz, input.Position.xy, depth, shadowVariance);
 #		if defined(PHYSICAL_SKY)
 		if (SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics)
-			lightColor = baseColor.xyz * shadowedLight * SharedData::physSkyData.skyStaticsBrightness / Math::PI;
+			lightColor = baseColor.xyz * Color::RGBToLuminance(shadowedLight) * SharedData::physSkyData.skyStaticsBrightness / Math::PI;
 		else
 #		endif
 			// Authored colours keep their hue: a per-channel ratio would tint them opposite a coloured light

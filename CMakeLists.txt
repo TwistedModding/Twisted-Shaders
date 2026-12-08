@@ -30,6 +30,10 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     )
 endif()
 
+# Brand shown to users. PROJECT_NAME stays the SKSE plugin identity, DLL and data folder name.
+set(PLUGIN_DISPLAY_NAME "Twisted Shaders")
+set(PLUGIN_LOG_NAME "TwistedShaders")
+
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 # ########################################################################################################################
@@ -1516,7 +1520,7 @@ endif()
 add_custom_target("Package-AIO-Manual" DEPENDS ${AIO_PACKAGE})
 
 message("*************************************************************")
-message("Community Shaders configuration complete")
+message("Twisted Shaders configuration complete")
 message(
     "To prepare a package of AIO (.7z when 7-Zip is found), Core, or Features"
 )

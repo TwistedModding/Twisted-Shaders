@@ -479,7 +479,7 @@ void EditorWindow::ShowObjectsWindow()
 {
 	if (std::exchange(m_focusBrowser, false))
 		ImGui::SetNextWindowFocus();
-	Util::BeginWithCustomHeader(T(TKEY("weather_lighting_browser"), "CS Editor Browser"), nullptr);
+	Util::BeginWithCustomHeader(T(TKEY("weather_lighting_browser"), "TS Editor Browser"), nullptr);
 
 	// Reset filter state when the user switches categories so stale column
 	// selections (e.g. Status) don't hide all items in the new category.
@@ -1361,7 +1361,7 @@ void EditorWindow::RenderUI()
 			ImGui::SetCursorScreenPos(ImVec2(xButtonX, iconY));
 			if (DrawBarIconButton("##ActionBarClose", Icons::TI(ICON_TI_X), true, textColor, textColor, iconButtonSize))
 				open = false;
-			Util::AddTooltip(T(TKEY("close_cs_editor"), "Close CS Editor (Esc)"));
+			Util::AddTooltip(T(TKEY("close_cs_editor"), "Close TS Editor (Esc)"));
 
 			barWindow->DC.LayoutType = barLayoutBackup;
 			barWindow->DC.MenuBarAppending = menuBarAppendingBackup;

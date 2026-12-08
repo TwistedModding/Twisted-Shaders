@@ -254,7 +254,7 @@ public:
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
 		float ShadowNormalOffset;
-		float pad0;
+		uint ClusteredLightCount;  ///< lightCount once this frame's grid is built, UINT32_MAX (never skips) before
 		uint ClusterSize[4];
 		uint EnableLocalShadows;
 		uint LocalShadowSamples;
@@ -297,6 +297,7 @@ public:
 	eastl::unique_ptr<Buffer> lightGrid = nullptr;
 
 	std::uint32_t lightCount = 0;
+	std::uint32_t lightsUpdatedFrame = UINT32_MAX;  ///< State::frameCount of the last UpdateLights
 	std::uint32_t particleLightCount = 0;
 	float lightsNear = 1;
 	float lightsFar = 16384;

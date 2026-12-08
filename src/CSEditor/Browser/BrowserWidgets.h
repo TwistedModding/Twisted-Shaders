@@ -140,8 +140,9 @@ namespace BrowserUI
 	/**
 	 * @brief Tinted badge on the current line, frame-high so it sits level with AlignTextToFramePadding'd text.
 	 * @param height Badge height; 0 uses the frame height. Pass the text line height for a row of plain text.
+	 * @param rowTop Originating row's screen Y when other inline items precede the badge.
 	 */
-	void InlineBadge(const char* label, const ImVec4& tint, float height = 0.0f);
+	void InlineBadge(const char* label, const ImVec4& tint, float height = 0.0f, std::optional<float> rowTop = std::nullopt);
 
 	/** @brief Util::IconButton variant for painted (non-font) icons such as the star and flag. */
 	bool PaintedIconButton(const char* id, const IconPainter& icon, ImU32 color, const char* tooltip);

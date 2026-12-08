@@ -351,6 +351,17 @@ namespace PBR
 			lightingOutput.diffuse += detailedLightColor * max(LightDisk::DiffuseCosine(NdotL, context.lightDisk), EPSILON_DOT_CLAMP) * BRDF::Diffuse_Lambert() * kD;
 			lightingOutput.specular += Fr * material.DirectSpecularEnergyCompensation * detailedLightColor * specularNdotL;
 
+#if defined(TREE_ANIM)
+			[branch] if (SharedData::foliageLightingSettings.EnableFoliageScattering != 0)
+			{
+				// Not the material's thickness: foliage is commonly flagged subsurface with a baked thickness of 1,
+				// and wind deformation invalidates any thickness. Only the angles and base colour are used.
+				float foliageTransmission = LightDisk::DiffuseCosine(-NdotL, context.lightDisk) * BRDF::Diffuse_Lambert();
+				foliageTransmission += GetFoliageTransmission(NdotL, VdotL, context.lightDisk);
+				lightingOutput.transmission += material.BaseColor * foliageTransmission * detailedLightColor * kD;
+			}
+#endif
+
 #if defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 #	if !defined(TREE_ANIM)
 			[branch] if ((PBRFlags & Flags::Subsurface) != 0)
@@ -504,6 +515,11 @@ namespace PBR
 
 		// Apply ambient occlusion with multi-bounce approximation
 		lobeWeights.diffuse *= MultiBounceAO(material.BaseColor, material.AO);
+#if defined(TREE_ANIM)
+		// Additive and independent of AO: gives back a little indirect response to foliage after the AO
+		[branch] if (SharedData::foliageLightingSettings.EnableFoliageAmbientBoost != 0)
+			lobeWeights.diffuse += material.BaseColor * SharedData::foliageLightingSettings.FoliageAmbientAmount;
+#endif
 		float alpha = material.Roughness * material.Roughness;
 		lobeWeights.specular *= SpecularOcclusion(NdotV, alpha, material.AO);
 

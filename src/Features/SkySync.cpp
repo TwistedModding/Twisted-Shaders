@@ -126,7 +126,7 @@ void SkySync::DrawSettings()
 	if (ImGui::TreeNodeEx(T(TKEY("disabled_worldspaces"), "Disabled Worldspaces"), ImGuiTreeNodeFlags_None)) {
 		Util::TextUnformattedDisabled(T(TKEY("disabled_worldspaces_hint"), "Sky Sync leaves lighting to vanilla in these worldspaces."));
 
-		if (Util::WorldspaceListEditor(settings.DisabledWorldspaces))
+		if (Util::WorldspaceListEditor(settings.DisabledWorldspaces, worldspaceListMutex))
 			UpdateWorldspaceDisabled();
 
 		ImGui::TreePop();
@@ -135,7 +135,10 @@ void SkySync::DrawSettings()
 
 void SkySync::LoadSettings(json& o_json)
 {
-	settings = o_json;
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = o_json;
+	}
 	settings.SkyNorthAngle = std::clamp(settings.SkyNorthAngle, 0.0f, 360.0f);
 	settings.MoonLightSource = std::clamp(settings.MoonLightSource, static_cast<int32_t>(MoonLightSource::Brightest), static_cast<int32_t>(MoonLightSource::Secunda));
 	settings.SunPath = std::clamp(settings.SunPath, static_cast<int32_t>(SunPath::Southern), static_cast<int32_t>(SunPath::Custom));
@@ -155,7 +158,10 @@ void SkySync::SaveSettings(json& o_json)
 
 void SkySync::RestoreDefaultSettings()
 {
-	settings = {};
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = {};
+	}
 	SetSunAngle();
 	UpdateWorldspaceDisabled();
 }
@@ -200,11 +206,12 @@ void SkySync::GameLoaded()
 
 void SkySync::DisableOnConflict(std::string_view conflictName)
 {
-	failedLoadedMessage = fmt::format("Disabled as {} has been detected, both cannot be used together", conflictName);
+	conflictMessage = I18n::GetSingleton()->Format(TKEY("disabled_by_conflict"), { { "mod", std::string(conflictName) } },
+		"Disabled because {mod} was detected. They cannot be used together.");
 	loaded = false;
 	settings.Enabled = false;
 	Util::SetCelestialTransitionHandlerAvailable(false);
-	logger::warn("[Sky Sync] {}", failedLoadedMessage);
+	logger::warn("[Sky Sync] Disabled as {} has been detected, both cannot be used together", conflictName);
 }
 
 void SkySync::OnSkyUpdateColors(RE::Sky* sky)
@@ -639,6 +646,7 @@ void SkySync::ResetSkyRotation(const RE::Sky* sky)
 
 bool SkySync::IsWorldspaceDisabled(const RE::TESWorldSpace* worldspace) const
 {
+	const std::scoped_lock lock(worldspaceListMutex);
 	return Util::IsWorldspaceListed(settings.DisabledWorldspaces, worldspace);
 }
 

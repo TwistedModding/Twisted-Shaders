@@ -439,7 +439,18 @@ namespace
 	{
 		if (!pass || !pass->sceneLights || !pass->numLights || !pass->sceneLights[0])
 			return;
-		const auto* light = skyrim_cast<RE::NiDirectionalLight*>(pass->sceneLights[0]->light.get());
+		// The cast walks RTTI, and every draw of a frame passes the same sun.
+		struct Memo
+		{
+			const RE::NiLight* source = nullptr;
+			const RE::NiDirectionalLight* directional = nullptr;
+			uint32_t frame = 0;
+		};
+		static thread_local Memo memo;
+		auto* const source = pass->sceneLights[0]->light.get();
+		if (const uint32_t frame = globals::state->frameCount; memo.source != source || memo.frame != frame)
+			memo = { source, skyrim_cast<RE::NiDirectionalLight*>(source), frame };
+		const auto* light = memo.directional;
 		auto& ll = globals::features::linearLighting;
 		if (light && (ll.IsLinearLightingActive() || ll.IsSunlightOverridden(light)))
 			WriteRGB(Group::PerGeometry, index, ll.LightColorToWorking(light, effect) * (light->GetLightRuntimeData().fade * ll.GetSunlightScale(light)));

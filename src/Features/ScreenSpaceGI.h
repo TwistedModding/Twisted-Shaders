@@ -44,6 +44,8 @@ public:
 	virtual void ClearShaderCache() override;
 	/** @brief Compiles all SSGI compute shaders with current resolution and feature defines. */
 	void CompileComputeShaders();
+	/** @brief Creates or frees the specular GI history pair, which only "HQ Specular IL" uses. */
+	void UpdateSpecularTextures();
 	/** @brief Checks whether all required compute shaders and the noise texture loaded successfully. */
 	bool ShadersOK();
 
@@ -161,6 +163,9 @@ public:
 	eastl::unique_ptr<Texture2D> texIlCoCg[2] = { nullptr };
 	eastl::unique_ptr<Texture2D> texGiSpecular[2] = { nullptr };
 
+	ID3D11ShaderResourceView* SpecularSRV(uint a_index) const { return texGiSpecular[a_index] ? texGiSpecular[a_index]->srv.get() : nullptr; }
+	ID3D11UnorderedAccessView* SpecularUAV(uint a_index) const { return texGiSpecular[a_index] ? texGiSpecular[a_index]->uav.get() : nullptr; }
+
 	/** @brief Returns the current output SRVs for AO, indirect lighting Y/CoCg, and specular GI (or nullptrs if disabled). */
 	inline auto GetOutputTextures()
 	{
@@ -169,7 +174,7 @@ public:
 					   texAoOutput->srv.get(),
 					   texIlY[outputIlIdx]->srv.get(),
 					   texIlCoCg[outputIlIdx]->srv.get(),
-					   texGiSpecular[outputAoIdx]->srv.get()) :
+					   SpecularSRV(outputAoIdx)) :
 		           std::make_tuple(nullptr, nullptr, nullptr, nullptr);
 	}
 

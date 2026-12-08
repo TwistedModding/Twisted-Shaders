@@ -47,7 +47,7 @@ bool ShadowResolution::RecreateTarget(RE::RENDER_TARGET_DEPTHSTENCIL a_target, s
 	auto& current = globals::game::renderer->GetDepthStencilData().depthStencils[a_target];
 
 	D3D11_TEXTURE2D_DESC desc{};
-	current.texture->GetDesc(&desc);
+	REX::W32::AsReal(current.texture)->GetDesc(&desc);
 	if (desc.Width == a_width && desc.Height == a_height)
 		return true;
 
@@ -57,25 +57,25 @@ bool ShadowResolution::RecreateTarget(RE::RENDER_TARGET_DEPTHSTENCIL a_target, s
 
 	// Everything is built before the engine's copy is touched, so a failure leaves the old target in place.
 	DepthStencilData replacement{};
-	bool ok = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &replacement.texture));
+	bool ok = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, REX::W32::AsReal(&replacement.texture)));
 
-	const auto recreateDSV = [&](ID3D11DepthStencilView* a_old, ID3D11DepthStencilView*& a_new) {
+	const auto recreateDSV = [&](REX::W32::ID3D11DepthStencilView* a_old, REX::W32::ID3D11DepthStencilView*& a_new) {
 		if (!ok || !a_old)
 			return;
 		D3D11_DEPTH_STENCIL_VIEW_DESC viewDesc{};
-		a_old->GetDesc(&viewDesc);
-		ok = SUCCEEDED(device->CreateDepthStencilView(replacement.texture, &viewDesc, &a_new));
+		REX::W32::AsReal(a_old)->GetDesc(&viewDesc);
+		ok = SUCCEEDED(device->CreateDepthStencilView(REX::W32::AsReal(replacement.texture), &viewDesc, REX::W32::CastTo<::ID3D11DepthStencilView*>(&a_new)));
 		if (ok)
-			Util::SetResourceName(a_new, "ShadowResolution::DepthTarget[%d] DSV", a_target);
+			Util::SetResourceName(REX::W32::AsReal(a_new), "ShadowResolution::DepthTarget[%d] DSV", a_target);
 	};
-	const auto recreateSRV = [&](ID3D11ShaderResourceView* a_old, ID3D11ShaderResourceView*& a_new) {
+	const auto recreateSRV = [&](REX::W32::ID3D11ShaderResourceView* a_old, REX::W32::ID3D11ShaderResourceView*& a_new) {
 		if (!ok || !a_old)
 			return;
 		D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
-		a_old->GetDesc(&viewDesc);
-		ok = SUCCEEDED(device->CreateShaderResourceView(replacement.texture, &viewDesc, &a_new));
+		REX::W32::AsReal(a_old)->GetDesc(&viewDesc);
+		ok = SUCCEEDED(device->CreateShaderResourceView(REX::W32::AsReal(replacement.texture), &viewDesc, REX::W32::AsReal(&a_new)));
 		if (ok)
-			Util::SetResourceName(a_new, "ShadowResolution::DepthTarget[%d] SRV", a_target);
+			Util::SetResourceName(REX::W32::AsReal(a_new), "ShadowResolution::DepthTarget[%d] SRV", a_target);
 	};
 
 	for (size_t slice = 0; slice < std::size(current.views); slice++) {
@@ -91,7 +91,7 @@ bool ShadowResolution::RecreateTarget(RE::RENDER_TARGET_DEPTHSTENCIL a_target, s
 		return false;
 	}
 
-	Util::SetResourceName(replacement.texture, "ShadowResolution::DepthTarget[%d]", a_target);
+	Util::SetResourceName(REX::W32::AsReal(replacement.texture), "ShadowResolution::DepthTarget[%d]", a_target);
 	Release(current);
 	current = replacement;
 	return true;
@@ -109,7 +109,7 @@ void ShadowResolution::Apply()
 
 	D3D11_TEXTURE2D_DESC desc{};
 	if (bootResolution == 0) {
-		cascades->GetDesc(&desc);
+		REX::W32::AsReal(cascades)->GetDesc(&desc);
 		bootResolution = appliedResolution = desc.Width;
 
 		const auto* stored = StoredTargetSize(RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM);
@@ -133,10 +133,10 @@ void ShadowResolution::Apply()
 		auto& depthStencil = depthStencils[target];
 		if (!depthStencil.texture)
 			continue;
-		depthStencil.texture->GetDesc(&desc);
+		REX::W32::AsReal(depthStencil.texture)->GetDesc(&desc);
 		resized = RecreateTarget(target, scaled(desc.Width), scaled(desc.Height)) && resized;
 
-		depthStencil.texture->GetDesc(&desc);
+		REX::W32::AsReal(depthStencil.texture)->GetDesc(&desc);
 		auto* stored = StoredTargetSize(target);
 		stored[0] = desc.Width;
 		stored[1] = desc.Height;
@@ -145,7 +145,7 @@ void ShadowResolution::Apply()
 	if (!resized)
 		pending = 0;
 
-	depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].texture->GetDesc(&desc);
+	REX::W32::AsReal(depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].texture)->GetDesc(&desc);
 	if (desc.Width == appliedResolution)
 		return;
 

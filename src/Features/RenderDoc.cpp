@@ -51,6 +51,13 @@ bool RenderDoc::IsLoaded()
 	return loaded;
 }
 
+bool RenderDoc::IsDebugShaders()
+{
+	// First asked by the first shader compile, after settings have loaded
+	static const bool debug = IsLoaded() && GetSingleton()->debugShaders;
+	return debug;
+}
+
 void RenderDoc::Load()
 {
 	// Only load RenderDoc if the user has enabled capture
@@ -175,7 +182,7 @@ void RenderDoc::DrawSettings()
 	}
 
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("enable_capture_tooltip"), "Enable RenderDoc frame capture for providing debug captures to the Community Shaders team."));
+		ImGui::Text("%s", T(TKEY("enable_capture_tooltip"), "Enable RenderDoc frame capture for providing debug captures to the Twisted Shaders team."));
 		ImGui::Text("%s", T(TKEY("enable_capture_tooltip2"), "Enabling capture will force-enable frame annotations for easier debugging and will restore the previous setting when disabled."));
 	}
 
@@ -188,6 +195,15 @@ void RenderDoc::DrawSettings()
 		ImGui::TextColored(themeSettings.StatusPalette.RestartNeeded, "%s", T(TKEY("restart_to_enable"), "Requires restart to enable RenderDoc capture."));
 	} else if (!renderDocCaptureEnabled && renderDocActive) {
 		ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", T(TKEY("restart_to_disable"), "Requires restart to disable RenderDoc capture, performance will be severely impacted."));
+	}
+
+	ImGui::Checkbox(T(TKEY("debug_shaders"), "Debug Shaders"), &debugShaders);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("debug_shaders_tooltip"), "Compiles shaders with debug info and without optimization while RenderDoc is loaded, so a capture can step through HLSL source."));
+		ImGui::Text("%s", T(TKEY("debug_shaders_tooltip2"), "Every shader recompiles when this takes effect and again when it is turned off. Until that finishes, shaders built on demand, such as Soft Body's, are missing and those meshes draw without them."));
+	}
+	if (renderDocActive && debugShaders != IsDebugShaders()) {
+		ImGui::TextColored(themeSettings.StatusPalette.RestartNeeded, "%s", T(TKEY("debug_shaders_restart"), "Requires restart to change shader debug info."));
 	}
 
 	if (renderDocActive) {
@@ -562,12 +578,16 @@ void RenderDoc::SaveSettings(json& o_json)
 {
 	o_json["Enable RenderDoc Capture"] = enableRenderDocCapture;
 	o_json["Capture Frame Count"] = GetCaptureFrameCount();
+	o_json["Debug Shaders"] = debugShaders;
 }
 
 void RenderDoc::LoadSettings(json& o_json)
 {
 	if (o_json.contains("Enable RenderDoc Capture") && o_json["Enable RenderDoc Capture"].is_boolean()) {
 		enableRenderDocCapture = o_json["Enable RenderDoc Capture"];
+	}
+	if (o_json.contains("Debug Shaders") && o_json["Debug Shaders"].is_boolean()) {
+		debugShaders = o_json["Debug Shaders"];
 	}
 	if (!o_json.contains("Capture Frame Count")) {
 		return;
@@ -590,6 +610,7 @@ void RenderDoc::RestoreDefaultSettings()
 {
 	enableRenderDocCapture = false;
 	hideOverlay = false;
+	debugShaders = false;
 	SetCaptureFrameCount(1);
 }
 
@@ -896,7 +917,7 @@ std::string RenderDoc::BuildAutomaticCaptureComments(const std::string& userComm
 	auto pluginVersion = Util::GetFormattedVersion(Plugin::VERSION);
 	if (Plugin::BUILD_DESCRIBE != std::format("v{}", pluginVersion))
 		pluginVersion += " " + Util::GetBuildLabel();
-	comments += std::format("Community Shaders {}\n", pluginVersion);
+	comments += std::format("{} {}\n", Plugin::DISPLAY_NAME, pluginVersion);
 
 	// Enabled features
 	const auto& features = Feature::GetFeatureList();

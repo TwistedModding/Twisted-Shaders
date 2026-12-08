@@ -47,7 +47,7 @@ namespace
 		{ Ids::kShadersCache, "menu.settings.skip_clear_cache_dialogue", "Skip Clear Cache Dialogue" },
 		// Keybindings
 		{ Ids::kKeybindings, "menu.settings.toggle_key", "Toggle Key:" },
-		{ Ids::kKeybindings, "menu.settings.cs_editor_toggle_key", "CS Editor Toggle Key:" },
+		{ Ids::kKeybindings, "menu.settings.cs_editor_toggle_key", "TS Editor Toggle Key:" },
 		{ Ids::kKeybindings, "menu.settings.effects11_editor_key", "Effects 11 Editor Key:" },
 		{ Ids::kKeybindings, "menu.settings.overlay_toggle_key", "Overlay Toggle Key:" },
 		{ Ids::kKeybindings, "menu.settings.screenshot_key", "Screenshot Key:" },
@@ -111,7 +111,7 @@ namespace
 		{ Ids::kStyling, "menu.settings.surface_shadow_enabled", "Shadow" },
 		// Header & Effects
 		{ Ids::kHeaderEffects, "menu.settings.use_monochrome_icons", "Use Monochrome Icons" },
-		{ Ids::kHeaderEffects, "menu.settings.use_monochrome_cs_logo", "Use Monochrome CS Logo" },
+		{ Ids::kHeaderEffects, "menu.settings.use_monochrome_cs_logo", "Use Monochrome Logo" },
 		{ Ids::kHeaderEffects, "menu.settings.center_header_title", "Center Header Title" },
 		{ Ids::kHeaderEffects, "menu.settings.background_blur", "Background Blur" },
 		{ Ids::kHeaderEffects, "menu.settings.menu_fade", "Menu Fade" },
@@ -722,16 +722,25 @@ void SettingsTabRenderer::RenderShadersSection()
 			shaderCache->Clear();
 		Util::HoverTip(T("menu.advanced.clear_shader_cache_tooltip", "Clear all compiled shaders from memory. Forces recompilation of all shaders on next use."));
 		ImGui::SameLine();
-		if (Util::Button(T("menu.settings.full_recache", "Full Recache...")))
-			Util::RequestClearShaderCacheConfirmation();
-		Util::HoverTip(T("menu.settings.full_recache_tooltip", "Clears the memory and disk caches, so every shader compiles again at the next start."));
-		ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 4.0f);
+		{
+			Util::DisableGuard capturing(shaderCache->IsCapturingActiveShaders() || shaderCache->IsAwaitingMenuCloseCapture());
+			if (Util::Button(T("menu.settings.full_recache", "Full Recache...")))
+				Util::RequestClearShaderCacheConfirmation(Util::ShaderCacheClearScope::Full);
+			Util::HoverTip(T("menu.settings.full_recache_tooltip", "Clears the memory and disk caches, so every shader compiles again at the next start."));
+			ImGui::SameLine();
+			if (Util::Button(T("menu.settings.smart_clear", "Clear Active Shaders...")))
+				Util::RequestClearShaderCacheConfirmation(Util::ShaderCacheClearScope::ActiveOnly);
+			Util::HoverTip(T("menu.settings.smart_clear_tooltip", "Clears only the shaders drawing the current scene; they recompile in the background while everything else stays cached."));
+		}
 
 		auto& menuSettings = globals::menu->GetSettings();
 		bool skipConfirmation = menuSettings.SkipClearCacheConfirmation;
 		if (Util::CheckboxTip(T("menu.settings.skip_clear_cache_dialogue", "Skip Clear Cache Dialogue"), &skipConfirmation, T("menu.settings.skip_clear_cache_dialogue_tooltip", "When checked, the shader cache will be cleared immediately without asking for confirmation."))) {
 			menuSettings.SkipClearCacheConfirmation = skipConfirmation;
 		}
+		ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 4.0f);
+		Util::CheckboxTip(T("menu.settings.smart_clear_default", "Smart Clear by Default"), &menuSettings.SmartClearShaderCacheDefault,
+			T("menu.settings.smart_clear_default_tooltip", "When checked, the header and Home clear-cache buttons clear only the shaders drawing the current scene, and Shift-click performs a full clear. When unchecked, the roles are reversed."));
 	}
 
 	// Shaders and the disk cache side by side: whether CS replaces the game's shaders, and how they are kept
@@ -782,7 +791,7 @@ void SettingsTabRenderer::RenderKeybindingsSection(SettingsState& state)
 	{
 		Util::SectionCard card("##KeysMenusEditors", ICON_TI_LAYOUT_COLUMNS, T("menu.settings.keys_menus_editors", "Menus & Editors"));
 		KeybindingRow(T("menu.settings.toggle_key", "Toggle Key:"), settings.ToggleKey, defaults.ToggleKey, state.settingToggleKey, "Change##toggle");
-		KeybindingRow(T("menu.settings.cs_editor_toggle_key", "CS Editor Toggle Key:"), settings.CSEditorToggleKey, defaults.CSEditorToggleKey, state.settingCSEditorToggleKey, "Change##CSEditorToggle");
+		KeybindingRow(T("menu.settings.cs_editor_toggle_key", "TS Editor Toggle Key:"), settings.CSEditorToggleKey, defaults.CSEditorToggleKey, state.settingCSEditorToggleKey, "Change##CSEditorToggle");
 		KeybindingRow(T("menu.settings.effects11_editor_key", "Effects 11 Editor Key:"), settings.Effects11EditorKey, defaults.Effects11EditorKey, state.settingEffects11EditorKey, "Change##Effects11Editor");
 	}
 
@@ -842,7 +851,7 @@ void SettingsTabRenderer::RenderLanguageSection()
 										  "Only {percent}% of the interface is translated in this language; the rest stays in English.")
 									  .c_str());
 	}
-	Util::HoverTip(T("menu.settings.language_tooltip", "Select the display language for the Community Shaders interface."));
+	Util::HoverTip(T("menu.settings.language_tooltip", "Select the display language for the Twisted Shaders interface."));
 }
 
 void SettingsTabRenderer::RenderInterfaceOptions()
@@ -906,11 +915,11 @@ void SettingsTabRenderer::RenderHeaderEffectsSection()
 		Util::IconLoader::PendingReload() = true;
 	}
 	ImGui::SameLine();
-	if (Util::CheckboxTip(T("menu.settings.use_monochrome_cs_logo", "Use Monochrome CS Logo"), &themeSettings.UseMonochromeLogo, T("menu.settings.use_monochrome_cs_logo_tooltip", "Uses monochrome version of the Community Shaders logo"))) {
+	if (Util::CheckboxTip(T("menu.settings.use_monochrome_cs_logo", "Use Monochrome Logo"), &themeSettings.UseMonochromeLogo, T("menu.settings.use_monochrome_cs_logo_tooltip", "Uses monochrome version of the Twisted Shaders logo"))) {
 		Util::IconLoader::PendingReload() = true;
 	}
 
-	Util::CheckboxTip(T("menu.settings.center_header_title", "Center Header Title"), &themeSettings.CenterHeader, T("menu.settings.center_header_title_tooltip", "Centers the Community Shaders title and logo in the header title bar"));
+	Util::CheckboxTip(T("menu.settings.center_header_title", "Center Header Title"), &themeSettings.CenterHeader, T("menu.settings.center_header_title_tooltip", "Centers the Twisted Shaders title and logo in the header title bar"));
 
 	Util::CheckboxTip(T("menu.settings.show_status_bar", "Show Status Bar"), &themeSettings.ShowFooter, T("menu.settings.show_status_bar_tooltip",
 																											"Shows a bar at the bottom of the window with unsaved changes, shader compilation, "

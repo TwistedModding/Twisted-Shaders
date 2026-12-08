@@ -21,6 +21,7 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
+#include "Features/LODShadows.h"
 #include "Features/LinearLighting.h"
 #include "Features/OrderIndependentTransparency.h"
 #include "Features/PerformanceOverlay.h"
@@ -31,6 +32,8 @@
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
+#include "Features/SnowCover.h"
+#include "Features/SoftBody.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
 #include "Features/TreeWind.h"
@@ -58,6 +61,10 @@ void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 {
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
 	permutationData.ExtraShaderDescriptor &= ~additiveLighting;
+
+	auto& snowCover = globals::features::snowCover;
+	if (snowCover.loaded)
+		permutationData.ExtraShaderDescriptor = (permutationData.ExtraShaderDescriptor & ~SnowCover::PassFlagMask) | snowCover.GetPassFlags(a_pass);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
@@ -179,6 +186,9 @@ void State::Draw()
 		if (oit.loaded)
 			oit.PreDrawHack();
 
+		if (globals::features::softBody.loaded)
+			globals::features::softBody.PreDraw();
+
 		if (permutationData != permutationDataPrevious) {
 			permutationCB->Update(permutationData);
 			permutationDataPrevious = permutationData;
@@ -195,6 +205,9 @@ void State::Draw()
 				}
 			}
 		}
+
+		if (currentShader && globals::features::lodShadows.loaded)
+			globals::features::lodShadows.OnDraw();
 
 		if (globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
 			Debug();
@@ -362,6 +375,8 @@ void State::Reset()
 	LODBlendRingFix::GetInstance().Update();
 	SunShadowMaskFix::Update();
 
+	worldRenderedThisFrame = false;
+
 	lastModifiedPixelDescriptor = 0;
 	lastModifiedVertexDescriptor = 0;
 	lastPixelDescriptor = 0;
@@ -372,6 +387,9 @@ void State::Reset()
 	postProcessingFallback = false;
 	// Publish for off-thread readers (e.g. the MCP listener thread).
 	frameCountAtomic.store(frameCount, std::memory_order_relaxed);
+
+	globals::shaderCache->TickActiveShaderCapture(globals::menu->ShouldSwallowInput());
+	globals::shaderCache->ProcessPendingClear();
 
 	if (auto* imageSpaceManager = globals::game::imageSpaceManager) {
 		auto& BSImagespaceShaderApplyReflections = imageSpaceManager->GetRuntimeData().BSImagespaceShaderApplyReflections;
@@ -642,8 +660,8 @@ void State::Load(bool a_allowReload)
 				}
 			} catch (const std::exception& e) {
 				feature->failedLoadedMessage = feature->failedLoadedMessage.empty() ?
-				                                   (feature->GetName() + " failed to load. Check CommunityShaders.log") :
-				                                   (feature->failedLoadedMessage + "\n" + feature->GetName() + " failed to load. Check CommunityShaders.log");
+				                                   (feature->GetName() + " failed to load. Check TwistedShaders.log") :
+				                                   (feature->failedLoadedMessage + "\n" + feature->GetName() + " failed to load. Check TwistedShaders.log");
 				logger::warn("Error loading setting for feature '{}': {}", feature->GetShortName(), e.what());
 			}
 		}
@@ -950,6 +968,8 @@ void State::Save()
 		logger::info("Saving settings to {}", configPath);
 		userFeatureEdits = std::move(savedEdits);
 		MarkSettingsSaved();
+		if (auto* shaderCache = globals::shaderCache)
+			shaderCache->MarkExpectedFeatureFlip();
 	}
 }
 
@@ -1224,6 +1244,7 @@ void State::SetDefines(std::string a_defines)
 		std::scoped_lock lock(shaderDefinesMutex);
 		shaderDefinesString = std::move(definesString);
 		shaderDefines = std::make_shared<const std::vector<std::pair<std::string, std::string>>>(std::move(parsedDefines));
+		shaderDefinesVersion.fetch_add(1, std::memory_order_release);
 	}
 }
 

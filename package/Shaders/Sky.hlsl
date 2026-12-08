@@ -296,6 +296,11 @@ cbuffer AlphaTestRefCB : register(b11)
 #		include "Effects11/SkyScattering.hlsli"
 #	endif
 
+#	if defined(CLOUD_RELIGHT) && defined(CLOUD_SHADOWS) && defined(TEX) && defined(CLOUDS)
+#		define CR_CLOUDS
+#		include "CloudRelight/CloudRelight.hlsli"
+#	endif
+
 #	ifdef HDR_OUTPUT
 #		include "HDRDisplay/HDRSun.hlsli"
 #		include "Common/Random.hlsli"
@@ -457,6 +462,22 @@ PS_OUTPUT main(PS_INPUT input)
 	baseColor.xyz *= enableProceduralSun ? 0.f : 1.f;
 #		else
 	bool enableProceduralSun = false;
+#		endif
+
+#		if defined(CLOUDS) && defined(EFFECTS11)
+	float3 unrelitCloudTexture = baseColor.xyz;
+#		endif
+
+#		if defined(CR_CLOUDS)
+	bool cloudRelight = SharedData::cloudRelightSettings.enabled;
+#			if defined(PHYSICAL_SKY)
+	// Physical Sky relights vanilla clouds itself while it is on
+	cloudRelight = cloudRelight && !SharedData::physSkyData.enabled;
+#			endif
+	if (cloudRelight) {
+		float3 viewDir = normalize(input.WorldPosition.xyz);
+		baseColor.rgb = CloudRelight::RelightCloud(baseColor, viewDir, SampBaseSampler);
+	}
 #		endif
 
 	float2 hdrSunTexCoord = input.TexCoord0.xy;
@@ -671,7 +692,7 @@ PS_OUTPUT main(PS_INPUT input)
 		{
 			float3 viewDirection = normalize(input.WorldPosition.xyz);
 			float cloudTextureAlpha = saturate(baseColor.w);
-			float cloudTextureBrightness = max(dot(baseColor.xyz, 1.0 / 3.0), 0.0);
+			float cloudTextureBrightness = max(dot(unrelitCloudTexture, 1.0 / 3.0), 0.0);
 			float cloudTextureGray = pow(cloudTextureBrightness, SharedData::enbSettings.CloudsCurve);
 
 			float3 cloudColor = pow(max(input.Color.xyz * baseColor.xyz, 0.0), SharedData::enbSettings.CloudsCurve);

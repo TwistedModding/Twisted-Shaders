@@ -45,6 +45,16 @@ namespace Color
 		return color;
 	}
 
+	/** @brief Inverse of LambertAlbedo's ColorPow, for a base color that a metal reflects: ColorPow grades diffuse color only. */
+	float3 UndoColorPow(float3 color)
+	{
+#	if defined(EFFECTS11)
+		if (SharedData::enbSettings.Enable)
+			color = pow(abs(color), rcp(max(SharedData::enbSettings.ColorPow, 1e-3)));
+#	endif
+		return color;
+	}
+
 	float3 Albedo(float3 color)
 	{
 		color = LambertAlbedo(color);

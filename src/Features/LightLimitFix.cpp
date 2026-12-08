@@ -102,8 +102,8 @@ void LightLimitFix::DrawShadowQualitySettings()
 	ImGui::SliderFloat(T(TKEY("shadow_normal_offset"), "Shadow Normal Offset"), &settings.ShadowNormalOffset, 0.0f, SHADOW_NORMAL_OFFSET_MAX, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("shadow_normal_offset_tooltip"),
-							  "Removes the striping (shadow acne) on curved surfaces such as bodies under the game's shadow-casting point and spot lights.\n"
-							  "The shadow lookup is moved along the surface normal instead of adding depth bias, so shadows stay attached where objects meet surfaces. With this on, fShadowDirectionalBiasScale in the game INI can be set to 0.\n"
+							  "Removes the striping and blocky triangles (shadow acne) on curved surfaces such as bodies, under sun and moon shadows and the game's shadow-casting point and spot lights.\n"
+							  "The shadow lookup is moved toward the light by as much as the surface's own slope needs, so the edges of shadows other objects cast stay in place. With this on, fShadowDirectionalBiasScale in the game INI can be set to 0.\n"
 							  "0 turns it off. High values detach shadows and can leak light at edges."));
 	}
 
@@ -207,6 +207,9 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	perFrame.EnableLightsVisualisation = settings.EnableLightsVisualisation;
 	perFrame.LightsVisualisationMode = settings.LightsVisualisationMode;
 	perFrame.ShadowNormalOffset = std::isfinite(settings.ShadowNormalOffset) ? std::clamp(settings.ShadowNormalOffset, 0.0f, SHADOW_NORMAL_OFFSET_MAX) : 0.0f;
+	// Shaders skip the grid when this is 0. Uploads before Prepass rebuilds the grid would carry last frame's count
+	// into passes that read the new grid, so they publish a count that never skips.
+	perFrame.ClusteredLightCount = lightsUpdatedFrame == globals::state->frameCount ? lightCount : UINT32_MAX;
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);
 	if (!IsLocalShadowsEnabled())
 		return perFrame;
@@ -785,6 +788,7 @@ void LightLimitFix::UpdateLights()
 	auto context = globals::d3d::context;
 
 	lightCount = std::min((uint)lightsData.size(), MAX_LIGHTS);
+	lightsUpdatedFrame = globals::state->frameCount;
 
 	D3D11_MAPPED_SUBRESOURCE mapped;
 	DX::ThrowIfFailed(context->Map(lights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));

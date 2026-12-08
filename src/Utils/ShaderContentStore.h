@@ -141,7 +141,8 @@ namespace Util::ShaderContentStore
 
 		/**
 		 * @brief Evicts least-recently-used entries until the store is at most a_maxBytes, in one directory walk.
-		 * @param a_removeTemps Also delete temp files of unfinished writes; only safe while no Put is running.
+		 * @param a_removeTemps Also delete temp files an earlier session left unfinished. Ones written
+		 *  since this store was opened belong to a Put that may still be running and are kept.
 		 * @param a_remaining Receives what the store holds afterwards.
 		 * @return The number of entries removed.
 		 */
@@ -168,8 +169,9 @@ namespace Util::ShaderContentStore
 				if (!it->is_regular_file(ec))
 					continue;
 				const auto extension = it->path().extension();
-				if (a_removeTemps && extension == ".tmp") {
-					temps.push_back(it->path());
+				if (extension == ".tmp") {
+					if (a_removeTemps && it->last_write_time(ec) < openedAt && !ec)
+						temps.push_back(it->path());
 					continue;
 				}
 				if (extension != ".bin")
@@ -206,6 +208,7 @@ namespace Util::ShaderContentStore
 		}
 
 		std::filesystem::path root;
+		std::filesystem::file_time_type openedAt = std::filesystem::file_time_type::clock::now();
 		std::atomic<uint64_t> maxBytes;
 		mutable std::atomic<uint64_t> bytesSinceTrim{ 0 };
 		mutable std::mutex trimMutex;

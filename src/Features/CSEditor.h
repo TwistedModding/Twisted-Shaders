@@ -16,7 +16,7 @@ public:
 	}
 
 	virtual inline std::string GetName() override { return "CS Editor"; }
-	virtual std::string GetDisplayName() override { return T("feature.cs_editor.name", "CS Editor"); }
+	virtual std::string GetDisplayName() override { return T("feature.cs_editor.name", "TS Editor"); }
 	virtual inline std::string GetShortName() override { return "CSEditor"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "CS_EDITOR"; }
 	virtual inline std::string_view GetCategory() const override { return FeatureCategories::kUtility; }

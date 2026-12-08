@@ -830,7 +830,7 @@ ColorGradingVSOutput VSColorGrading(uint vertexID : SV_VertexID)
 	return output;
 }
 
-float4 PSColorGrading(ColorGradingVSOutput input) : SV_Target
+float4 GradePixel(ColorGradingVSOutput input)
 {
 	uint2 DTid = uint2(input.Position.xy);
 	float3 color = TexColor[DTid].xyz;
@@ -850,6 +850,26 @@ float4 PSColorGrading(ColorGradingVSOutput input) : SV_Target
 	[branch] if (!(input.NeutralControls & NeutralGrading::TintFade))
 		color = ApplyGameTintFade(color);
 	return float4(color, 1);
+}
+
+float4 PSColorGrading(ColorGradingVSOutput input) : SV_Target
+{
+	return GradePixel(input);
+}
+
+struct ColorGradingMirrorOutput
+{
+	float4 Primary: SV_Target0;
+	float4 Alternate: SV_Target1;
+};
+
+// Writes the graded pixel to both game targets in one pass.
+ColorGradingMirrorOutput PSColorGradingMirror(ColorGradingVSOutput input)
+{
+	ColorGradingMirrorOutput output;
+	output.Primary = GradePixel(input);
+	output.Alternate = output.Primary;
+	return output;
 }
 
 RWTexture3D<float4> RWLUT : register(u0);

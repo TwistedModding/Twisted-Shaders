@@ -15,6 +15,10 @@
 #	include "CloudShadows/CloudShadows.hlsli"
 #endif
 
+#if defined(LOD_SHADOWS)
+#	include "LODShadows/LODShadows.hlsli"
+#endif
+
 #if defined(IBL)
 #	include "IBL/IBL.hlsli"
 #elif defined(SKYLIGHTING)
@@ -35,14 +39,17 @@ namespace ShadowSampling
 		return SharedData::HasDirectionalShadows;
 	}
 
-	float GetWorldShadow(float3 positionWS, float3 offset)
+	float GetTerrainCloudShadow(float3 positionWS, float3 offset)
 	{
 		if (SharedData::InInterior || SharedData::HideSky || SharedData::InMapMenu)
 			return 1.0;
 
 		float worldShadow = 1.0;
 #if defined(TERRAIN_SHADOWS)
-		worldShadow = TerrainShadows::GetTerrainShadow(positionWS + offset, LinearSampler);
+#	if defined(LOD_SHADOWS)
+		[branch] if (!LODShadows::ReplacesTerrainShadows())
+#	endif
+			worldShadow = TerrainShadows::GetTerrainShadow(positionWS + offset, LinearSampler);
 #endif
 
 #if defined(CLOUD_SHADOWS)
@@ -50,6 +57,34 @@ namespace ShadowSampling
 #endif
 
 		return worldShadow;
+	}
+
+	bool HasDistantShadows()
+	{
+#if defined(LOD_SHADOWS)
+		return !SharedData::InInterior && !SharedData::HideSky && !SharedData::InMapMenu && LODShadows::ReplacesTerrainShadows();
+#else
+		return false;
+#endif
+	}
+
+	float GetDistantShadow(float3 positionWS, bool surface)
+	{
+		float shadow = 1.0;
+#if defined(LOD_SHADOWS)
+		[branch] if (HasDistantShadows())
+		{
+			float coverage = 0.0;
+			shadow = LODShadows::GetShadow(positionWS, LinearSampler, surface, coverage);
+		}
+#endif
+		return shadow;
+	}
+
+	/** Terrain, cloud and LOD shadows; surface receivers filter LOD shadows against their own plane. */
+	float GetWorldShadow(float3 positionWS, float3 offset, bool surface = false)
+	{
+		return GetTerrainCloudShadow(positionWS, offset) * GetDistantShadow(positionWS + offset, surface);
 	}
 
 	float Get3DFilteredShadow(float3 positionWS, float3 viewDirection, float2 screenPosition, out float surfaceShadow)

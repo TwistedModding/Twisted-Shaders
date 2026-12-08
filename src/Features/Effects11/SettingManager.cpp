@@ -3,6 +3,8 @@
 #include "IniSerialization.h"
 #include "Overlays/PresetOverlays.h"
 #include "PresetManager.h"
+#include "Utils/IniSnapshot.h"
+#include "Utils/ShaderInclude.h"
 #include "WeatherManager.h"
 #include <Windows.h>
 #include <algorithm>
@@ -11,6 +13,45 @@
 #include <filesystem>
 #include <string>
 #include <tuple>
+
+namespace
+{
+	/// Parses an ini file once and answers this thread's ReadIniValue calls for it from memory until
+	/// it goes out of scope. Loading a preset reads every setting of every weather file, and the
+	/// profile API rescans the file for each one.
+	class IniReadScope
+	{
+	public:
+		explicit IniReadScope(const std::string& a_path) :
+			path(a_path)
+		{
+			Util::ShaderInclude::File contents;
+			Util::ShaderInclude::ReadError error;
+			if (Util::ShaderInclude::Read(path, contents, error))
+				snapshot = Util::IniSnapshot::Parse({ contents.data.get(), contents.size });
+			if (snapshot)
+				active = this;
+		}
+		~IniReadScope()
+		{
+			if (active == this)
+				active = nullptr;
+		}
+		IniReadScope(const IniReadScope&) = delete;
+		IniReadScope& operator=(const IniReadScope&) = delete;
+
+		/// The parsed file when a scope for exactly this path is open on this thread.
+		static const Util::IniSnapshot* For(const std::string& a_path)
+		{
+			return active && active->path == a_path ? &*active->snapshot : nullptr;
+		}
+
+	private:
+		static inline thread_local const IniReadScope* active = nullptr;
+		std::string path;
+		std::optional<Util::IniSnapshot> snapshot;
+	};
+}
 
 static bool TryParseBool(const std::string& a_value, bool& a_out)
 {
@@ -652,6 +693,7 @@ void SettingManager::LoadWeatherSettings(const std::vector<uint32_t>& weatherIDs
 	for (size_t i = 0; i < settingsCopy.size(); ++i) {
 		loadedValues[i] = settingsCopy[i].currentValue;
 	}
+	const IniReadScope ini(filePath);
 	for (auto& setting : settingsCopy) {
 		if (setting.hasWeatherSupport) {
 			setting.defaultValue = setting.currentValue;
@@ -811,9 +853,12 @@ void SettingManager::LoadFromFile(const std::string& filePath)
 
 	// Do all file I/O without holding any lock
 	std::string absPathStr = absPath.string();
-	for (auto& setting : settingsCopy) {
-		LoadSettingFromFile(absPathStr, setting.category, setting.key, setting);
-		setting.lastSavedValue = setting.currentValue;
+	{
+		const IniReadScope ini(absPathStr);
+		for (auto& setting : settingsCopy) {
+			LoadSettingFromFile(absPathStr, setting.category, setting.key, setting);
+			setting.lastSavedValue = setting.currentValue;
+		}
 	}
 
 	// Load weather ignore settings (I/O without lock)
@@ -1005,6 +1050,14 @@ float3 SettingManager::ComputeColorTimeOfDayInterpolation(const ColorTimeOfDayVa
 static bool ReadIniValue(const std::string& filePath, const std::string& section, const std::string& key, std::string& a_out)
 {
 	char buffer[256];
+	if (const auto* ini = IniReadScope::For(filePath)) {
+		const auto* value = ini->Find(section, key);
+		if (!value || value->empty())
+			return false;
+		// The profile API truncates to its buffer.
+		a_out.assign(*value, 0, sizeof(buffer) - 1);
+		return true;
+	}
 	DWORD length = GetPrivateProfileStringA(section.c_str(), key.c_str(), "", buffer, sizeof(buffer), filePath.c_str());
 	if (length == 0)
 		return false;

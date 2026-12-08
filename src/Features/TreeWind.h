@@ -115,7 +115,9 @@ private:
 	TreeShapes::BendWeights bendWeights;
 	// Bend data of the tree LOD shape being drawn, nullptr for every other draw
 	ID3D11ShaderResourceView* drawBendWeights = nullptr;
-	bool swayActive = false;  // set once per frame in Reset: sway on and no map menu open
+	bool swayActive = false;                        // set once per frame in Reset: sway on and no map menu open
+	bool canStreamWeights = false;                  // the device is free-threaded, so bend data may be built off the render thread
+	std::atomic_bool prepareModdedCrowns{ false };  // read by the object LOD block constructor hook: build tree-mod crowns as blocks stream in
 
 	double phase = 0.0;
 	double prevPhase = 0.0;

@@ -972,9 +972,9 @@ void ThemeManager::CreateDefaultThemeFiles()
 	auto defaultThemeFile = themesDir / "Default.json";
 	constexpr std::string_view defaultTheme = R"({
 	"DisplayName": "Default Theme",
-	"Description": "Default community shaders theme",
+	"Description": "Default Twisted Shaders theme",
 	"Version": "1.0",
-	"Author": "Community Shaders",
+	"Author": "Twisted Shaders",
 	"Theme": {
 		"UseSimplePalette": true,
 		"Palette": {

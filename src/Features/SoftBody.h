@@ -2,67 +2,182 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Utils/AsyncShaderSet.h"
 
-#include "softbody_interface.h"
+namespace SoftBodyProviders
+{
+	struct Publication;
+	struct Shape;
+}
 
-/**
- * @brief Draws the shapes a soft body plugin publishes with their per-vertex deformation.
- *
- * Consumer side of the soft body interface (include/softbody_interface.h). Reads the shared block once
- * per frame and binds a published shape's vertex records to the vertex shader (t121) between
- * SetupGeometry and RestoreGeometry of the Lighting, Utility and Effect shaders. The SOFT_BODY define
- * adds the offset and the normal rotation after skinning in those three vertex shaders, so colour,
- * motion vectors, depth and shadows agree. Idle while no plugin publishes anything.
- */
+/** @brief Draws skinned meshes using the frame's published per-vertex deformation records. */
 struct SoftBody : Feature
 {
 	virtual inline std::string GetName() override { return "Soft Body"; }
 	virtual inline std::string GetDisplayName() override { return T("feature.soft_body.name", "Soft Body"); }
 	virtual inline std::string GetShortName() override { return "SoftBody"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "SOFT_BODY"; }
-	virtual inline bool HasShaderDefine(RE::BSShader::Type t) override
-	{
-		return t == RE::BSShader::Type::Lighting || t == RE::BSShader::Type::Utility || t == RE::BSShader::Type::Effect;
-	}
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kCharacters; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return { T("feature.soft_body.description", "Draws the deformation a soft body plugin simulates for skinned meshes."),
-			{ T("feature.soft_body.key_feature_1", "Lighting, motion vectors, depth and shadows all follow the deformed shape."),
-				T("feature.soft_body.key_feature_2", "Does nothing until a soft body plugin is installed.") } };
+			{ T("feature.soft_body.key_feature_1", "Lighting, motion vectors, depth and shadows all follow the deformed shape.") } };
 	}
 
 	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+	virtual void DrawDebugSection() override;
+	virtual void LoadSettings(json& o_json) override;
+	virtual void SaveSettings(json& o_json) override;
+	virtual void RestoreDefaultSettings() override;
+	virtual void ClearShaderCache() override;
 
-	/** @brief Opens the shared block and installs the geometry hooks. */
-	virtual void PostPostLoad() override;
+	/** @brief Installs the geometry hooks for deformation providers. */
+	virtual void DataLoaded() override;
 
-	/** @brief Binds the vertex records of a published shape for the draw that follows. */
-	void BeginDraw(const RE::BSRenderPass* a_pass);
+	/** @brief Binds the vertex records of a published shape and its SOFT_BODY shader variants for the draw that follows. */
+	void BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a_pass);
+	/** @brief Once the engine has set its state for the draw: switches a shape with surface records to curved triangles. */
+	void PreDraw();
 	void EndDraw();
+
+	struct Settings
+	{
+		float PressureBlanch = 0.35f;
+		float StretchSheen = 0.25f;
+		bool Curved = true;
+		float CurvePixelsPerSegment = 10.0f;
+		float CurveStrength = 0.75f;
+	} settings;
+
+	/// Mirrored by SharedData::SoftBodySettings.
+	struct alignas(16) CommonBufferData
+	{
+		float PressureBlanch;
+		float StretchSheen;
+		uint DebugView;
+		float pad;
+	};
+	STATIC_ASSERT_ALIGNAS_16(CommonBufferData);
+
+	/** @brief The settings in the form the lighting shader reads. */
+	CommonBufferData GetCommonBufferData() const;
 
 	struct Hooks;
 
 private:
-	struct Slot
+	// The kinds of record, in the order of their slots from t121
+	enum Kind : size_t
 	{
-		std::unique_ptr<StructuredBuffer> buffer;
-		uint32_t vertexCount = 0;
-		uint64_t published = UINT64_MAX;  // directory frame the buffer holds
-		bool settled = false;             // uploaded with the previous offsets replaced by the offsets
+		kVertices,
+		kContacts,
+		kSurfaces,
+		kKinds
 	};
 
-	/** @brief Takes this frame's directory from the shared block, or none when the plugin is absent. */
-	void BeginFrame();
+	/// Mirrored by SoftBody::Shape in SoftBody.hlsli.
+	struct ShapeBufferData
+	{
+		uint32_t VertexCount = 0;
+		uint32_t Flags = 0;
+		uint32_t FirstVertex = 0;
+		uint32_t FirstContact = 0;
+		uint32_t FirstSurface = 0;
+		uint32_t pad[3] = {};
+	};
+	STATIC_ASSERT_ALIGNAS_16(ShapeBufferData);
 
-	SoftbodyShared* shared = nullptr;
-	// Read once per frame at its first draw and used for all of that frame's draws
-	const SoftbodyDirectory* directory = nullptr;
-	std::vector<Slot> slots;  // GPU copy of each directory entry's vertices, by entry index
+	struct Slot
+	{
+		uint64_t provider = 0;
+		uint32_t vertexCount = 0;
+		uint32_t generation = 0;
+
+		uint32_t first = UINT32_MAX;
+		uint32_t epoch = 0;
+		uint64_t published = 0;
+		uint64_t uploaded = 0;
+		bool hasSurface = false;
+		bool settling = false;
+		std::unique_ptr<ConstantBuffer> shape;
+		ShapeBufferData shapeData{};
+		const void* skeleton = nullptr;
+		uint missed = 0;
+		std::optional<uint> lastDrawn;
+		bool resetMotion = false;
+		uint seen = 0;
+	};
+
+	struct FrameShape
+	{
+		const SoftBodyProviders::Shape* shape;
+		uint64_t provider;
+		uint64_t serial;
+		uint64_t previousSerial;
+		Slot* slot = nullptr;
+		uint32_t first = UINT32_MAX;
+	};
+
+	// Hull and domain shader for one vertex shader variant; each null until its compile lands, or for good when it failed
+	struct CurveStages
+	{
+		winrt::com_ptr<ID3D11HullShader> hull;
+		winrt::com_ptr<ID3D11DomainShader> domain;
+	};
+
+	/// Mirrored by SoftBody::Tessellation in SoftBody.hlsli.
+	struct CurveBufferData
+	{
+		float HalfScreenSize[2];
+		float PixelsPerSegment;
+		float MaxSegments;
+		float CurveStrength;
+		float pad[3] = {};
+	};
+	STATIC_ASSERT_ALIGNAS_16(CurveBufferData);
+
+	/** @brief Samples each provider once and resolves the frame's geometry owners. */
+	void BeginFrame();
+	/** @brief Creates the pools for CPU records. */
+	void MakePools(uint32_t a_records);
+	/** @brief Updates a range of a pool. */
+	void Upload(Kind a_kind, uint32_t a_first, uint32_t a_count, const void* a_records);
+	/** @brief Finds a published shape with the same vertex buffer and skeleton. */
+	const FrameShape* FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton);
+	const CurveStages& GetCurveStages(const RE::BSShader& a_shader, uint32_t a_descriptor);
+
+	std::vector<std::shared_ptr<const SoftBodyProviders::Publication>> publications;
+	std::vector<FrameShape> shapes;
+	std::unordered_map<const void*, Slot> slots;
+	std::vector<const FrameShape*> byVertexBuffer;
+	std::vector<uint32_t> contactScratch;
+	std::array<std::unique_ptr<Buffer>, kKinds> pools;
+	ID3D11Device* resourceDevice = nullptr;
+	uint32_t poolCapacity = 0;
+	uint32_t poolEpoch = 0;
+	uint32_t cardShapes = 0;
+	uint32_t sharedDraws = 0;
+	uint32_t sharedDrawsLastFrame = 0;
 	uint frame = UINT_MAX;
-	bool repeated = false;  // the directory was already drawn in an earlier frame
 	bool bound = false;
+	uint32_t variant = 0;       // descriptor bit of the SOFT_BODY variants bound for this draw, 0 when none are
+	bool pixelVariant = false;  // the pixel shader was switched too
+	bool curvePending = false;  // the shape bound for this draw has surface records
+	bool curveBound = false;
+	std::map<std::pair<RE::BSShader::Type, uint32_t>, CurveStages> curveStages;  // nodes stay put while their compiles run
+	Util::AsyncShaderSet curveShaders;
+	std::unique_ptr<ConstantBuffer> curveBuffer;
+	CurveBufferData curveBufferData{};  // what curveBuffer holds
+
+	enum class DebugView : uint
+	{
+		Off,
+		Pressure,
+		Stretch,
+		Curve
+	};
+	DebugView debugView = DebugView::Off;
 
 	// Shown on the settings page
 	bool publishing = false;

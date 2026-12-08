@@ -33,6 +33,10 @@ cbuffer PerFrame : register(b1)
 	float SurfaceThickness;
 	float BilinearThreshold;
 	float ShadowContrast;
+	uint Enable;
+	uint SampleCount;
+	uint3 SettingsPadding;
+	float ContactMaxDepth;
 };
 
 [numthreads(WAVE_SIZE, 1, 1)] void main(
@@ -53,6 +57,7 @@ cbuffer PerFrame : register(b1)
 	parameters.SurfaceThickness = SurfaceThickness;
 	parameters.BilinearThreshold = BilinearThreshold;
 	parameters.ShadowContrast = ShadowContrast;
+	parameters.ContactMaxDepth = ContactMaxDepth;
 
 	parameters.DynamicRes = DynamicRes;
 

@@ -135,6 +135,11 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	sh2 skylightingSH = Skylighting::Sample(positionMS, normalWS);
 #endif
 
+#if defined(IBL)
+	// Eyes (mask profile 4) take the game's ambient and reflections, as in Lighting.hlsl.
+	const bool iblLit = SharedData::iblSettings.EnableIBL && MasksTexture[dispatchID.xy].y < 3.5;
+#endif
+
 #if defined(SSGI)
 
 	float ssgiAo;
@@ -152,7 +157,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 directionalAmbientColor = 0;
 
 #	if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+	if (iblLit) {
 		float3 vanillaDALC = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
 
 #		if defined(SKYLIGHTING)
@@ -226,7 +231,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #	endif
 
 #	if defined(IBL)
-		if (SharedData::iblSettings.EnableIBL) {
+		if (iblLit) {
 			float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
 			float3 fullSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
 			float3 envSpecular, skySpecular;

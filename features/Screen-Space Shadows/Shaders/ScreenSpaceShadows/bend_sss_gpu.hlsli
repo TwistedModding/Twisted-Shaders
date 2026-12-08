@@ -46,6 +46,8 @@ struct DispatchParameters
 	// These values will require manual tuning.
 	// All shadow computation is performed in non-linear depth space (not in world space), so tuned value choices will depend on scene depth distribution (as determined by the Projection Matrix setup).
 
+	float ContactMaxDepth;  // Depth past which no shadow is cast; 0 disables the limit.
+
 	half SurfaceThickness;  // This is the assumed thickness of each pixel for shadow-casting, measured as a percentage of the difference in non-linear depth between the sample and FarDepthValue.
 							// Recommended starting value: 0.005 (0.5%)
 
@@ -89,6 +91,7 @@ struct DispatchParameters
 	// Set sensible starting tuning values
 	void SetDefaults()
 	{
+		ContactMaxDepth = 0.0;
 		SurfaceThickness = 0.005;
 		BilinearThreshold = 0.02;
 		ShadowContrast = 4;
@@ -332,6 +335,9 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 	half start_depth = SampleDepth(inParameters, owned_texel);
 
 	if (start_depth == 0.0 || start_depth == 1.0)
+		return;
+
+	if (inParameters.ContactMaxDepth > 0.0 && start_depth >= inParameters.ContactMaxDepth)
 		return;
 
 	half depth_thickness_scale = max(abs(inParameters.FarDepthValue - start_depth), kDepthThicknessFloor);

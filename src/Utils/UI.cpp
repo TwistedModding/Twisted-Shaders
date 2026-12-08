@@ -214,19 +214,30 @@ namespace Util
 		return editorID && std::ranges::any_of(a_list, [editorID](const std::string& listed) { return !_stricmp(listed.c_str(), editorID); });
 	}
 
-	bool WorldspaceListEditor(std::vector<std::string>& a_list)
+	bool WorldspaceListEditor(std::vector<std::string>& a_list, std::mutex& a_mutex)
 	{
+		std::vector<std::string> list;
+		{
+			const std::scoped_lock lock(a_mutex);
+			list = a_list;
+		}
+		const auto commit = [&] {
+			const std::scoped_lock lock(a_mutex);
+			a_list = std::move(list);
+			return true;
+		};
+
 		std::optional<size_t> removed;
 		if (ImGui::BeginTable("##WorldspaceList", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
 			ImGui::TableSetupColumn(T("ui.worldspace_list.editor_id", "Worldspace Editor ID"), ImGuiTableColumnFlags_WidthStretch);
 			ImGui::TableSetupColumn("##Remove", ImGuiTableColumnFlags_WidthFixed);
 			ImGui::TableHeadersRow();
-			for (size_t i = 0; i < a_list.size(); ++i) {
+			for (size_t i = 0; i < list.size(); ++i) {
 				// By index, since a hand-edited list may hold duplicates
 				ImGui::PushID(static_cast<int>(i));
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(a_list[i].c_str());
+				ImGui::TextUnformatted(list[i].c_str());
 				ImGui::TableNextColumn();
 				if (ImGui::SmallButton("X"))
 					removed = i;
@@ -236,18 +247,18 @@ namespace Util
 			ImGui::EndTable();
 		}
 		if (removed) {
-			a_list.erase(a_list.begin() + *removed);
-			return true;
+			list.erase(list.begin() + *removed);
+			return commit();
 		}
 
 		const auto player = RE::PlayerCharacter::GetSingleton();
 		const auto worldspace = player ? player->GetWorldspace() : nullptr;
 		const std::string editorID = worldspace && worldspace->GetFormEditorID() ? worldspace->GetFormEditorID() : "";
-		auto addGuard = DisableGuard(editorID.empty() || IsWorldspaceListed(a_list, worldspace));
+		auto addGuard = DisableGuard(editorID.empty() || IsWorldspaceListed(list, worldspace));
 		const auto addLabel = I18n::GetSingleton()->Format("ui.worldspace_list.add_current", { { "name", editorID.empty() ? std::string("-") : editorID } }, "Add Current Worldspace ({name})");
 		if (Button(addLabel.c_str())) {
-			a_list.push_back(editorID);
-			return true;
+			list.push_back(editorID);
+			return commit();
 		}
 		return false;
 	}
@@ -818,17 +829,44 @@ namespace Util
 	static bool dontAskAgainCheckbox = false;
 
 	// Helper function to perform the actual cache clearing
-	static void PerformClearShaderCache()
+	static ShaderCacheClearScope pendingClearScope = ShaderCacheClearScope::Full;
+
+	ShaderCacheClearScope ResolveShaderCacheClearScope()
+	{
+		auto* menu = globals::menu;
+		const bool smartDefault = menu && menu->GetSettings().SmartClearShaderCacheDefault;
+		return ResolveShaderCacheClearScope(smartDefault, ImGui::GetIO().KeyShift);
+	}
+
+	const char* GetClearShaderCacheTooltip()
+	{
+		if (ResolveShaderCacheClearScope() == ShaderCacheClearScope::ActiveOnly) {
+			return T("ui.clear_shader_cache_tooltip_smart",
+				"Clears only the shaders drawing the current scene. They recompile in the "
+				"background as the scene redraws; everything else stays cached. Shift-click for a full clear.");
+		}
+		return T("ui.clear_shader_cache_tooltip_full",
+			"Clears every compiled shader from memory and disk, so all of them recompile. "
+			"Shift-click to clear only the shaders drawing the current scene.");
+	}
+
+	static void PerformClearShaderCache(ShaderCacheClearScope a_scope)
 	{
 		auto* shaderCache = globals::shaderCache;
-		if (shaderCache) {
-			shaderCache->Clear();
-			if (shaderCache->IsDiskCache()) {
-				shaderCache->DeleteDiskCache();
-			}
-			shaderCache->ClearContentStore();
-			shaderCache->SetRecachePending(true);
+		if (!shaderCache)
+			return;
+
+		if (a_scope == ShaderCacheClearScope::ActiveOnly) {
+			shaderCache->BeginActiveShaderCapture();
+			return;
 		}
+
+		shaderCache->Clear();
+		if (shaderCache->IsDiskCache()) {
+			shaderCache->DeleteDiskCache();
+		}
+		shaderCache->ClearContentStore();
+		shaderCache->SetRecachePending(true);
 	}
 
 	void DrawRecacheBanner()
@@ -844,19 +882,24 @@ namespace Util
 		ImGui::Spacing();
 	}
 
-	void RequestClearShaderCacheConfirmation()
+	void RequestClearShaderCacheConfirmation(ShaderCacheClearScope a_scope)
 	{
 		auto* menu = globals::menu;
 		if (!menu)
 			return;
 
+		if (globals::shaderCache &&
+			(globals::shaderCache->IsCapturingActiveShaders() || globals::shaderCache->IsAwaitingMenuCloseCapture()))
+			return;  // a capture is already running
+
 		// If user has opted to skip confirmation, clear immediately
 		if (menu->GetSettings().SkipClearCacheConfirmation) {
-			PerformClearShaderCache();
+			PerformClearShaderCache(a_scope);
 			return;
 		}
 
 		// Show confirmation popup
+		pendingClearScope = a_scope;
 		showClearCacheConfirmation = true;
 		dontAskAgainCheckbox = false;
 	}
@@ -866,22 +909,35 @@ namespace Util
 		if (!showClearCacheConfirmation)
 			return;
 
-		ImGui::OpenPopup(T("ui.clear_shader_cache", "Clear Shader Cache?"));
+		const bool isSmart = pendingClearScope == ShaderCacheClearScope::ActiveOnly;
+		const char* title = isSmart ? T("ui.smart_clear_shader_cache", "Clear Active Shaders?") : T("ui.clear_shader_cache", "Clear Shader Cache?");
+		ImGui::OpenPopup(title);
 
-		if (auto popup = CenteredPopupModal(T("ui.clear_shader_cache", "Clear Shader Cache?"), &showClearCacheConfirmation)) {
+		if (auto popup = CenteredPopupModal(title, &showClearCacheConfirmation)) {
 			ImGui::Text("%s", T("ui.clear_cache_confirm", "Are you sure you want to clear the shader cache?"));
 			ImGui::Spacing();
 			ImGui::Spacing();
-			ImGui::TextWrapped(
-				"%s", T("ui.clear_cache_desc",
-						  "This will clear all compiled shaders from memory and disk cache (if enabled). "
-						  "Shaders will be recompiled when the game next encounters them."));
-			ImGui::Spacing();
-			ImGui::TextWrapped(
-				"%s", T("ui.clear_cache_explainer",
-						  "The shader cache is the collection of compiled shaders that replace the vanilla shaders at runtime. "
-						  "The disk cache is a copy of those compiled shaders kept on disk."));
-			if (globals::shaderCache) {
+			if (isSmart) {
+				ImGui::TextWrapped(
+					"%s", T("ui.smart_clear_cache_desc",
+							  "Watches the next second of rendering and clears only the shaders drawing this scene, "
+							  "twice: once now, and once after this menu closes to catch what it was covering. "
+							  "Everything else stays cached.\n\n"
+							  "The cleared shaders recompile in the background as the scene redraws, so expect a "
+							  "brief stutter and some surfaces reverting to their vanilla appearance until it finishes.\n\n"
+							  "Keep the broken area visible while it captures. If the problem persists, use a full clear."));
+			} else {
+				ImGui::TextWrapped(
+					"%s", T("ui.clear_cache_desc",
+							  "This will clear all compiled shaders from memory and disk cache (if enabled). "
+							  "Shaders will be recompiled when the game next encounters them."));
+				ImGui::Spacing();
+				ImGui::TextWrapped(
+					"%s", T("ui.clear_cache_explainer",
+							  "The shader cache is the collection of compiled shaders that replace the vanilla shaders at runtime. "
+							  "The disk cache is a copy of those compiled shaders kept on disk."));
+			}
+			if (!isSmart && globals::shaderCache) {
 				// Measured once when the popup opens, since it walks the store directory.
 				static std::optional<SIE::ShaderCache::ContentStoreUsage> storeUsage;
 				if (ImGui::IsWindowAppearing() || !storeUsage)
@@ -921,7 +977,7 @@ namespace Util
 					}
 				}
 
-				PerformClearShaderCache();
+				PerformClearShaderCache(pendingClearScope);
 				showClearCacheConfirmation = false;
 				ImGui::CloseCurrentPopup();
 			}
@@ -3259,7 +3315,8 @@ namespace Util
 	bool LoadDDSTextureFromFile(ID3D11Device* device,
 		const char* filename,
 		ID3D11ShaderResourceView** out_srv,
-		ImVec2& out_size)
+		ImVec2& out_size,
+		const char* resourceName)
 	{
 		if (!device || !out_srv) {
 			logger::warn("LoadDDSTextureFromFile: Invalid parameters");
@@ -3268,33 +3325,9 @@ namespace Util
 
 		*out_srv = nullptr;
 
-		// Try to load from BSA using Skyrim's resource system
-		RE::BSResourceNiBinaryStream bsaStream(filename);
-		if (!bsaStream.good()) {
-			logger::warn("LoadDDSTextureFromFile: Failed to open resource: {}", filename);
-			return false;
-		}
-
-		// Read entire DDS file into memory
-		std::vector<uint8_t> ddsData;
-		auto size = bsaStream.stream->totalSize;
-		if (size == 0) {
-			logger::warn("LoadDDSTextureFromFile: Resource has zero size: {}", filename);
-			return false;
-		}
-
-		ddsData.resize(size);
-		bsaStream.read(reinterpret_cast<char*>(ddsData.data()), size);
-
-		// Load DDS from memory
 		DirectX::ScratchImage image;
 		try {
-			DX::ThrowIfFailed(DirectX::LoadFromDDSMemory(
-				ddsData.data(),
-				ddsData.size(),
-				DirectX::DDS_FLAGS_NONE,
-				nullptr,
-				image));
+			DX::ThrowIfFailed(LoadDDSImageFromResource(filename, image));
 		} catch (const DX::com_exception& e) {
 			logger::warn("LoadDDSTextureFromFile: Failed to load DDS data from {}: {}", filename, e.what());
 			return false;
@@ -3310,10 +3343,11 @@ namespace Util
 			logger::warn("LoadDDSTextureFromFile: Failed to create SRV, HRESULT: 0x{:08X}", static_cast<uint32_t>(hr));
 			return false;
 		}
-		Util::SetResourceName(*out_srv, "UI::DDS:%s SRV", filename);
+		const std::string debugName = resourceName ? std::string(resourceName) : std::format("UI::DDS:{}", filename);
+		Util::SetResourceName(*out_srv, "%s SRV", debugName.c_str());
 		winrt::com_ptr<ID3D11Resource> resource;
 		(*out_srv)->GetResource(resource.put());
-		Util::SetResourceName(resource.get(), "UI::DDS:%s", filename);
+		Util::SetResourceName(resource.get(), "%s", debugName.c_str());
 
 		out_size = ImVec2(static_cast<float>(metadata.width), static_cast<float>(metadata.height));
 		logger::debug("LoadDDSTextureFromFile: Successfully loaded {} ({}x{})", filename, metadata.width, metadata.height);

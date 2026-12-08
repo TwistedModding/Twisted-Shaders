@@ -62,7 +62,7 @@ namespace SaveManager
 	const char* GetEditorSaveTooltip(bool unsaved)
 	{
 		return unsaved ?
-		           T("cs_editor.save_unsaved_tooltip", "Unsaved changes. Click to save every CS editor change (Ctrl+S).") :
-		           T("cs_editor.save_tooltip_short", "Save every CS editor change (Ctrl+S)");
+		           T("cs_editor.save_unsaved_tooltip", "Unsaved changes. Click to save every TS Editor change (Ctrl+S).") :
+		           T("cs_editor.save_tooltip_short", "Save every TS Editor change (Ctrl+S)");
 	}
 }

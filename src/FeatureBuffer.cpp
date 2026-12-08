@@ -2,7 +2,10 @@
 
 #include <array>
 
+#include "Features/BodyFluids.h"
+#include "Features/CloudRelight.h"
 #include "Features/CloudShadows.h"
+#include "Features/FoliageLighting.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -22,6 +25,8 @@
 #include "Features/RainRefraction.h"
 #include "Features/Skin.h"
 #include "Features/Skylighting.h"
+#include "Features/SnowCover.h"
+#include "Features/SoftBody.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
@@ -78,5 +83,10 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::viewAtmosphere.settings,
 		globals::features::proceduralSun.GetCommonBufferData(),
 		globals::features::proceduralAurora.GetCommonBufferData(),
-		globals::features::vanillaFresnel.settings);
+		globals::features::vanillaFresnel.settings,
+		globals::features::softBody.GetCommonBufferData(),
+		globals::features::bodyFluids.GetCommonBufferData(),
+		globals::features::foliageLighting.GetCommonBufferData(),
+		globals::features::cloudRelight.GetCommonBufferData(),
+		globals::features::snowCover.GetCommonBufferData(a_inWorld));
 }

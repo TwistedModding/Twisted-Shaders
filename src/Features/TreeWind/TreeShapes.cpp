@@ -19,6 +19,9 @@ namespace TreeShapes
 		constexpr float kCellSize = 128.0f;
 		// Neighbouring trunk-card quads pair up when their centres are closer than this, in model units
 		constexpr float kPairDistance = 8.0f;
+		// Private data keys: a crown's cached view on its vertex buffer, and the layout it was built from on that view
+		constexpr GUID kCrownLayout{ 0x2ea78f2c, 0x4745, 0x46e5, { 0x95, 0x35, 0x20, 0x11, 0x31, 0xd0, 0xf8, 0x29 } };
+		constexpr GUID kModdedCrownWeights{ 0xb9751a74, 0xcee3, 0x4706, { 0xb8, 0xd5, 0x38, 0xef, 0xea, 0x61, 0x46, 0xe5 } };
 		// Bend data of a shape not drawn for this many game seconds is freed
 		constexpr float kEvictSeconds = 60.0f;
 		// A build whose buffer could not be created is retried after this many game seconds
@@ -57,10 +60,10 @@ namespace TreeShapes
 			return static_cast<float>(h & 0xFFFFFF) / static_cast<float>(0xFFFFFF);
 		}
 
-		uint64_t BlockKey(const RE::BSGeometry* a_geometry)
+		uint64_t BlockKey(const RE::NiTransform& a_transform)
 		{
-			const auto x = static_cast<int32_t>(a_geometry->world.translate.x);
-			const auto y = static_cast<int32_t>(a_geometry->world.translate.y);
+			const auto x = static_cast<int32_t>(a_transform.translate.x);
+			const auto y = static_cast<int32_t>(a_transform.translate.y);
 			return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) | static_cast<uint32_t>(y);
 		}
 
@@ -191,13 +194,17 @@ namespace TreeShapes
 			return best;
 		}
 
-		// Nearest card within a_maxDistance model units, or nullptr: a piece far from any trunk card stays still
-		const BendWeights::TrunkCard* NearestCardWithin(const BendWeights::Block& a_block, float a_x, float a_y, float a_maxDistance)
+		// Nearest card within a_maxDistance model units, or nullptr: a piece far from any trunk card stays still.
+		// Sets a_orderSensitive when the winner tied with a different card registered by another trunk shape, so
+		// the result depends on the order the trunk shapes registered.
+		const BendWeights::TrunkCard* NearestCardWithin(const BendWeights::Block& a_block, float a_x, float a_y, float a_maxDistance, bool& a_orderSensitive)
 		{
 			const int cx = CellOf(a_x), cy = CellOf(a_y);
 			const int reach = static_cast<int>(std::ceil(a_maxDistance / kCellSize));
 			const BendWeights::TrunkCard* best = nullptr;
 			float bestDistance = a_maxDistance * a_maxDistance;
+			bool nearestTied = false;
+			const std::vector<int>* nearestCell = nullptr;
 			for (int dy = -reach; dy <= reach; ++dy) {
 				for (int dx = -reach; dx <= reach; ++dx) {
 					const auto it = a_block.grid.find(CellKey(cx + dx, cy + dy));
@@ -209,10 +216,19 @@ namespace TreeShapes
 						if (distance < bestDistance) {
 							bestDistance = distance;
 							best = &card;
+							nearestTied = false;
+							nearestCell = &it->second;
+						} else if (!nearestTied && nearestCell == &it->second && distance == bestDistance && std::memcmp(best, &card, sizeof(card)) != 0) {
+							const auto bestIndex = static_cast<size_t>(best - a_block.cards.data());
+							const auto index = static_cast<size_t>(i);
+							nearestTied = std::ranges::any_of(a_block.firstCardByShape, [&](const auto& a_shape) {
+								return (bestIndex < a_shape.second) != (index < a_shape.second);
+							});
 						}
 					}
 				}
 			}
+			a_orderSensitive |= nearestTied;
 			return best;
 		}
 
@@ -257,42 +273,121 @@ namespace TreeShapes
 		}
 	}
 
-	Kind Classify(const RE::BSRenderPass* a_pass, bool a_treeModSupport)
+	Kind Classify(RE::BSGeometry* a_geometry, const RE::BSShaderProperty* a_property, bool a_treeModSupport, float a_scale)
 	{
-		const auto property = a_pass ? a_pass->shaderProperty : nullptr;
-		const auto geometry = a_pass ? a_pass->geometry : nullptr;
-		if (!property || !geometry)
+		if (!a_property || !a_geometry)
 			return Kind::None;
 
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-		if (!property->flags.all(Flag::kVertexColors) || !property->flags.none(Flag::kLODObjects, Flag::kHDLODObjects, Flag::kTreeAnim, Flag::kLODLandscape))
+		if (!a_property->flags.all(Flag::kVertexColors) || !a_property->flags.none(Flag::kLODObjects, Flag::kHDLODObjects, Flag::kTreeAnim, Flag::kLODLandscape))
 			return Kind::None;
 
 		// DynDOLOD's merged object LOD geometry; loaded plants with the same flags are plain BSTriShapes
 		static REL::Relocation<const RE::NiRTTI*> subIndexTriShapeRTTI{ RE::BSSubIndexTriShape::Ni_RTTI };
-		if (geometry->GetRTTI() != subIndexTriShapeRTTI.get())
+		if (a_geometry->GetRTTI() != subIndexTriShapeRTTI.get())
 			return Kind::None;
 
-		if (IsTreeShapeName(geometry))
+		if (IsTreeShapeName(a_geometry))
 			return Kind::Crown;
 
 		// 3D LOD crowns
-		if (property->flags.all(Flag::kTwoSided) && property->flags.any(Flag::kRimLighting, Flag::kSoftLighting))
+		if (a_property->flags.all(Flag::kTwoSided) && a_property->flags.any(Flag::kRimLighting, Flag::kSoftLighting))
 			return Kind::Crown;
 
-		const bool allQuads = IsAllQuads(geometry);
-		if (property->flags.none(Flag::kTwoSided, Flag::kRimLighting, Flag::kSoftLighting)) {
+		const bool allQuads = IsAllQuads(a_geometry);
+		if (a_property->flags.none(Flag::kTwoSided, Flag::kRimLighting, Flag::kSoftLighting)) {
 			// 3D LOD trunks are flat crossed cards: quads only, which rocks and buildings with the same flags are not.
 			// Tree mods merge the cards with 3D trunks and stumps; the bend data then looks for the cards.
-			return allQuads || (a_treeModSupport && geometry->AsTriShape()) ? Kind::Trunk : Kind::None;
+			return allQuads || (a_treeModSupport && a_geometry->AsTriShape()) ? Kind::Trunk : Kind::None;
 		}
 
 		// Tree-mod crowns: two-sided without rim or soft lighting, never all quads, and only in the LOD4 ring;
 		// at LOD8 and LOD16 the tree-mod trees are billboards and these shapes are not trees
-		if (a_treeModSupport && geometry->AsTriShape() && !allQuads && property->flags.all(Flag::kTwoSided) && geometry->world.scale < 6.0f)
+		if (a_treeModSupport && a_geometry->AsTriShape() && !allQuads && a_property->flags.all(Flag::kTwoSided) && a_scale < 6.0f)
 			return Kind::Crown;
 
 		return Kind::None;
+	}
+
+	void BendWeights::PrepareCrowns(RE::NiNode* a_root)
+	{
+		// The block is not attached yet and its shapes' world transforms are not set, so they are classified and keyed
+		// by their local one. A crown whose local scale differs from its drawn scale gets a layout the draw never matches.
+		std::vector<RE::BSGeometry*> trunks;
+		std::vector<RE::BSGeometry*> crowns;
+		RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_object) {
+			if (auto* geometry = a_object->AsGeometry()) {
+				const auto kind = Classify(geometry, geometry->GetGeometryRuntimeData().shaderProperty.get(), true, geometry->local.scale);
+				if (kind == Kind::Trunk)
+					trunks.push_back(geometry);
+				else if (kind == Kind::Crown)
+					crowns.push_back(geometry);
+			}
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+
+		// A local instance owns its blocks on this thread and builds inline, without a worker
+		BendWeights weights;
+		const auto build = [&](RE::BSGeometry* a_geometry, Kind a_kind) {
+			if (auto job = weights.Capture(a_geometry, a_kind, true, BuildSource::Stream); job.kind != Kind::None)
+				weights.Build(job);
+		};
+		// The LOD draws usually submit trunks in reverse scene-graph order; registering them in that order lets an
+		// order-sensitive crown match on the draw
+		for (auto* geometry : trunks | std::views::reverse)
+			build(geometry, Kind::Trunk);
+		for (auto* geometry : crowns)
+			build(geometry, Kind::Crown);
+	}
+
+	BendWeights::Job BendWeights::Capture(RE::BSGeometry* a_geometry, Kind a_kind, bool a_treeModSupport, BuildSource a_source)
+	{
+		Job job;
+		VertexView vertices;
+		if (!GetVertices(a_geometry, vertices))
+			return job;
+
+		const bool streaming = a_source == BuildSource::Stream;
+		const auto& transform = streaming ? a_geometry->local : a_geometry->world;
+		const auto* rendererData = a_geometry->GetGeometryRuntimeData().rendererData;
+		job.vertexBuffer = vertices.vertexBuffer;
+		job.vertexBufferObject.copy_from(reinterpret_cast<ID3D11Buffer*>(rendererData->vertexBuffer));
+		job.blockKey = BlockKey(transform);
+		job.kind = a_kind;
+		job.registerOnly = streaming && a_kind == Kind::Trunk;
+		job.treeModSupport = a_treeModSupport;
+		job.allQuads = IsAllQuads(a_geometry);
+		job.treeShapeName = IsTreeShapeName(a_geometry);
+		job.independent = a_kind == Kind::Crown && a_treeModSupport && (job.allQuads || job.treeShapeName);
+		job.worldScale = transform.scale;
+		job.triangleCount = a_geometry->AsTriShape()->GetTrishapeRuntimeData().triangleCount;
+		job.cpuVertices = vertices.raw;
+		job.cpuIndices = rendererData->rawIndexData;
+		job.positions = CopyPositions(vertices);
+		if (const auto indices = rendererData->rawIndexData)
+			job.indices.assign(indices, indices + static_cast<size_t>(job.triangleCount) * 3);
+		return job;
+	}
+
+	uint64_t BendWeights::Queue(Job a_job)
+	{
+		a_job.id = nextJob++;
+		a_job.epoch = epoch;
+		const uint64_t id = a_job.id;
+		auto build = [this, job = std::move(a_job)] {
+			auto result = Build(job);
+			std::scoped_lock lock(resultsMutex);
+			results.push_back(std::move(result));
+		};
+		// A single-threaded device may only be used from the thread that queues the build
+		if (!canStream) {
+			build();
+			return id;
+		}
+		if (!builder)
+			builder = std::make_unique<BS::thread_pool<>>(1);
+		builder->detach_task(std::move(build));
+		return id;
 	}
 
 	ID3D11ShaderResourceView* BendWeights::Get(RE::BSGeometry* a_geometry, Kind a_kind, bool a_treeModSupport)
@@ -307,16 +402,17 @@ namespace TreeShapes
 			auto& entry = it->second;
 			if (entry.vertexCount == vertices.count && entry.firstVertex[0] == firstVertex.x && entry.firstVertex[1] == firstVertex.y && entry.firstVertex[2] == firstVertex.z) {
 				entry.lastSeen = now;
-				// Crowns rebuild when their block gains trunk cards: tree-mod crowns always, others while they wait for the first
+				// Crowns that follow trunk cards rebuild when their block gains some: tree-mod crowns always, others while they wait for the first
 				const auto generation = blockGenerations.find(entry.blockKey);
-				const bool stale = entry.crown && (a_treeModSupport || entry.waitsForCards) &&
+				const bool stale = entry.needsTrunkUpdates && (a_treeModSupport || entry.waitsForCards) &&
 				                   (generation == blockGenerations.end() ? 0u : generation->second) != entry.generation;
 				// A build whose buffer could not be created is tried again a little later, stale or not
 				const bool failed = entry.retryAt > 0.0f;
 				const bool waitingToRetry = failed && now < entry.retryAt;
 				if ((stale || failed) && !waitingToRetry && !entry.pendingJob) {
 					entry.retryAt = 0.0f;
-					entry.pendingJob = Queue(a_geometry, vertices.vertexBuffer, CopyPositions(vertices), a_kind, a_treeModSupport);
+					if (auto job = Capture(a_geometry, a_kind, a_treeModSupport, BuildSource::Draw); job.kind != Kind::None)
+						entry.pendingJob = Queue(std::move(job));
 				}
 				// The old data stays bound until its rebuild lands
 				return entry.srv.get();
@@ -325,49 +421,32 @@ namespace TreeShapes
 			entries.erase(it);
 		}
 
+		auto job = Capture(a_geometry, a_kind, a_treeModSupport, BuildSource::Draw);
+		if (job.kind == Kind::None)
+			return nullptr;
+
 		Entry entry;
 		entry.vertexCount = vertices.count;
 		entry.firstVertex[0] = firstVertex.x;
 		entry.firstVertex[1] = firstVertex.y;
 		entry.firstVertex[2] = firstVertex.z;
 		entry.lastSeen = now;
-		entry.blockKey = BlockKey(a_geometry);
-		entry.crown = a_kind == Kind::Crown;
-		entry.pendingJob = Queue(a_geometry, vertices.vertexBuffer, CopyPositions(vertices), a_kind, a_treeModSupport);
+		entry.blockKey = job.blockKey;
+		entry.needsTrunkUpdates = job.kind == Kind::Crown && !job.independent;
+		// An independent crown needs no block cards, so a view cached on its vertex buffer binds without a build
+		if (job.independent) {
+			if (auto cached = CachedCrown(job, nullptr)) {
+				entry.srv = std::move(cached);
+				return entries.insert_or_assign(vertices.vertexBuffer, std::move(entry)).first->second.srv.get();
+			}
+		}
+		entry.pendingJob = Queue(std::move(job));
 		entries.insert_or_assign(vertices.vertexBuffer, std::move(entry));
 		return nullptr;
 	}
 
-	uint64_t BendWeights::Queue(RE::BSGeometry* a_geometry, const void* a_vertexBuffer, std::vector<RE::NiPoint3>&& a_positions, Kind a_kind, bool a_treeModSupport)
-	{
-		Job job;
-		job.id = nextJob++;
-		job.epoch = epoch;
-		job.vertexBuffer = a_vertexBuffer;
-		job.blockKey = BlockKey(a_geometry);
-		job.kind = a_kind;
-		job.treeModSupport = a_treeModSupport;
-		job.allQuads = IsAllQuads(a_geometry);
-		job.treeShapeName = IsTreeShapeName(a_geometry);
-		job.worldScale = a_geometry->world.scale;
-		job.positions = std::move(a_positions);
-		if (const auto indices = a_geometry->GetGeometryRuntimeData().rendererData->rawIndexData)
-			job.indices.assign(indices, indices + static_cast<size_t>(a_geometry->AsTriShape()->GetTrishapeRuntimeData().triangleCount) * 3);
-
-		if (!builder)
-			builder = std::make_unique<BS::thread_pool<>>(1);
-		const uint64_t id = job.id;
-		builder->detach_task([this, job = std::move(job)] {
-			auto result = Build(job);
-			std::scoped_lock lock(resultsMutex);
-			results.push_back(std::move(result));
-		});
-		return id;
-	}
-
 	BendWeights::Result BendWeights::Build(const Job& a_job)
 	{
-		ZoneScopedN("TreeWind::BuildBendWeights");
 		static_assert(sizeof(RE::NiPoint3) == 3 * sizeof(float));
 		const VertexView vertices{ reinterpret_cast<const uint8_t*>(a_job.positions.data()), sizeof(RE::NiPoint3), static_cast<uint32_t>(a_job.positions.size()), a_job.vertexBuffer };
 		auto& block = blocks[a_job.blockKey];
@@ -381,6 +460,7 @@ namespace TreeShapes
 		result.epoch = a_job.epoch;
 		result.vertexBuffer = a_job.vertexBuffer;
 		result.blockKey = a_job.blockKey;
+		result.needsTrunkUpdates = a_job.kind == Kind::Crown && !a_job.independent;
 		// A shape without bend data stays still; one waiting for its block's trunk cards is rebuilt once they arrive
 		const auto finish = [&](bool a_waitsForCards) {
 			result.generation = block.generation;
@@ -388,8 +468,21 @@ namespace TreeShapes
 			return std::move(result);
 		};
 
+		// Tree-mod crowns keep their view on the vertex buffer, and reuse it while the layout it was built from holds
+		const bool cacheCrown = a_job.kind == Kind::Crown && a_job.treeModSupport;
+		const Block* layoutBlock = a_job.independent ? nullptr : &block;
+		if (cacheCrown) {
+			if (auto cached = CachedCrown(a_job, layoutBlock)) {
+				result.srv = std::move(cached);
+				return finish(false);
+			}
+		}
+		bool orderSensitive = false;
+
+		ZoneScopedN("TreeWind::BuildBendWeights");
+
 		// Per vertex: bend weight (0 base, 1 top), tree random, tree sway scale, distance from the trunk (0 trunk, 1 crown edge)
-		std::vector<uint16_t> data(static_cast<size_t>(vertices.count) * 4, 0);
+		std::vector<uint16_t> data(a_job.registerOnly ? 0 : static_cast<size_t>(vertices.count) * 4, 0);
 		const auto put = [&](uint32_t a_index, float a_bend, float a_random, float a_scale, float a_radial) {
 			data[a_index * 4 + 0] = DirectX::PackedVector::XMConvertFloatToHalf(std::clamp(a_bend, 0.0f, 1.0f));
 			data[a_index * 4 + 1] = DirectX::PackedVector::XMConvertFloatToHalf(a_random);
@@ -487,8 +580,9 @@ namespace TreeShapes
 				}
 			}
 
-			// Each trunk registers its tree for the crowns of this block, once per shape
-			if (block.trunkShapes.insert(vertices.vertexBuffer).second && (!cardStarts.empty() || !trunks.empty())) {
+			// Each trunk registers its tree for the crowns of this block, once per shape: its 3D trunks first, then its cards
+			const auto [registration, inserted] = block.firstCardByShape.try_emplace(vertices.vertexBuffer, block.cards.size());
+			if (inserted && (!cardStarts.empty() || !trunks.empty())) {
 				++block.generation;
 				for (const auto& trunk : trunks)
 					AddCard(block, trunk, worldScale);
@@ -496,22 +590,41 @@ namespace TreeShapes
 					const auto q = GetQuadBounds(vertices, c);
 					AddCard(block, { q.cx, q.cy, q.base, q.top }, worldScale);
 				}
+				if (a_job.treeModSupport) {
+					const auto added = std::span(block.cards).subspan(registration->second);
+					const auto hash = Util::ContentHash::HashBytes(added.data(), added.size_bytes());
+					block.orderedSignature = Util::ContentHash::CombineHashes(block.orderedSignature, hash);
+					block.unorderedSignature.high += hash.high;
+					block.unorderedSignature.low += hash.low;
+				}
 			}
-			if (cardStarts.empty() && trunks.empty())
+			// A streamed trunk only registers its cards, and a shape with nothing to sway stays still
+			if (a_job.registerOnly || (cardStarts.empty() && trunks.empty()))
 				return finish(false);
 
+			// This shape's own card, or the nearest one when its vertex buffer address was registered by other trunk geometry
+			const auto registeredCard = [&](size_t a_offset, float a_x, float a_y) -> const TrunkCard* {
+				const size_t index = registration->second + a_offset;
+				if (index < block.cards.size()) {
+					const auto& card = block.cards[index];
+					if (card.x == a_x && card.y == a_y)
+						return &card;
+				}
+				return NearestCard(block, a_x, a_y);
+			};
 			for (uint32_t i = 0; i < vertices.count && !trunks.empty(); ++i) {
 				const auto it = trunkOfPiece.find(roots[i]);
 				if (it == trunkOfPiece.end())
 					continue;
 				const auto& trunk = trunks[it->second];
-				const auto* card = NearestCard(block, trunk.x, trunk.y);
+				const auto* card = registeredCard(it->second, trunk.x, trunk.y);
 				put(i, (vertices(i).z - trunk.base) / std::max(trunk.top - trunk.base, 1.0f), card ? card->random : 0.5f, card ? card->scale : 1.0f, 0.0f);
 			}
 			// Each card bends from its own foot, with its tree's random and scale
-			for (const auto c : cardStarts) {
+			for (size_t i = 0; i < cardStarts.size(); ++i) {
+				const auto c = cardStarts[i];
 				const auto q = GetQuadBounds(vertices, c);
-				const auto* card = NearestCard(block, q.cx, q.cy);
+				const auto* card = registeredCard(trunks.size() + i, q.cx, q.cy);
 				const float height = std::max(q.top - q.base, 1.0f);
 				for (uint32_t k = 0; k < 4; ++k)
 					put(c + k, (vertices(c + k).z - q.base) / height, card ? card->random : 0.5f, card ? card->scale : 1.0f, 0.0f);
@@ -597,7 +710,7 @@ namespace TreeShapes
 			for (auto& [root, piece] : pieces) {
 				const float cx = piece.sumX / piece.count, cy = piece.sumY / piece.count;
 				if (farRing) {
-					piece.card = block.cards.empty() ? nullptr : NearestCardWithin(block, cx, cy, maxDistance);
+					piece.card = block.cards.empty() ? nullptr : NearestCardWithin(block, cx, cy, maxDistance, orderSensitive);
 					piece.ownFoot = !piece.card && piece.maxZ - piece.minZ > 8.0f;
 					matched += piece.card || piece.ownFoot;
 					continue;
@@ -606,7 +719,7 @@ namespace TreeShapes
 					piece.perVertex = true;
 					continue;
 				}
-				piece.card = NearestCardWithin(block, cx, cy, maxDistance);
+				piece.card = NearestCardWithin(block, cx, cy, maxDistance, orderSensitive);
 				matched += piece.card != nullptr;
 			}
 			for (uint32_t i = 0; i < vertices.count; ++i) {
@@ -618,7 +731,7 @@ namespace TreeShapes
 					put(i, (p.z - piece.minZ) / height, Hash01(rx, ry), TreeScale(height, worldScale, Hash01(ry * 1.37f + 11.0f, rx * 0.71f - 5.0f)), 0.6f);
 					continue;
 				}
-				const auto* card = piece.perVertex ? NearestCardWithin(block, p.x, p.y, maxDistance) : piece.card;
+				const auto* card = piece.perVertex ? NearestCardWithin(block, p.x, p.y, maxDistance, orderSensitive) : piece.card;
 				if (piece.perVertex && card)
 					++matched;
 				if (card) {
@@ -651,7 +764,7 @@ namespace TreeShapes
 		bufferDesc.Usage = D3D11_USAGE_IMMUTABLE;
 		bufferDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		const D3D11_SUBRESOURCE_DATA initData{ data.data(), 0, 0 };
-		// The device is free-threaded, so the build thread creates the buffer too
+		// Off the queuing thread only on a free-threaded device
 		winrt::com_ptr<ID3D11Buffer> buffer;
 		if (FAILED(globals::d3d::device->CreateBuffer(&bufferDesc, &initData, buffer.put()))) {
 			result.gpuFailed = true;
@@ -668,6 +781,11 @@ namespace TreeShapes
 			return finish(false);
 		}
 		Util::SetResourceName(result.srv.get(), "TreeWind::BendWeights SRV");
+		if (cacheCrown) {
+			const auto layout = CrownLayoutFor(a_job, layoutBlock, orderSensitive);
+			if (SUCCEEDED(result.srv->SetPrivateData(kCrownLayout, sizeof(layout), &layout)))
+				a_job.vertexBufferObject->SetPrivateDataInterface(kModdedCrownWeights, result.srv.get());
+		}
 		return finish(false);
 	}
 
@@ -697,6 +815,7 @@ namespace TreeShapes
 			entry.srv = std::move(result.srv);
 			entry.generation = result.generation;
 			entry.waitsForCards = result.waitsForCards;
+			entry.needsTrunkUpdates = result.needsTrunkUpdates;
 			entry.pendingJob = 0;
 		}
 	}
@@ -706,11 +825,13 @@ namespace TreeShapes
 		++epoch;
 		entries.clear();
 		blockGenerations.clear();
-		if (builder) {
-			// Queued builds belong to the old settings: drop them, then clear the blocks after the running one
-			builder->purge();
-			builder->detach_task([this] { blocks.clear(); });
+		if (!builder) {
+			blocks.clear();
+			return;
 		}
+		// Queued builds belong to the old settings: drop them, then clear the blocks after the running one
+		builder->purge();
+		builder->detach_task([this] { blocks.clear(); });
 	}
 
 	BendWeights::~BendWeights()
@@ -731,10 +852,38 @@ namespace TreeShapes
 		for (const auto& [vertexBuffer, entry] : entries)
 			liveBlocks.insert(entry.blockKey);
 		std::erase_if(blockGenerations, [&liveBlocks](const auto& a_block) { return !liveBlocks.contains(a_block.first); });
+		auto evictBlocks = [this, liveBlocks = std::move(liveBlocks)] {
+			std::erase_if(blocks, [&liveBlocks](const auto& a_block) { return !liveBlocks.contains(a_block.first); });
+		};
 		// Builds queued from here on run after this, so they never lose a block they just made
 		if (builder)
-			builder->detach_task([this, liveBlocks = std::move(liveBlocks)] {
-				std::erase_if(blocks, [&liveBlocks](const auto& a_block) { return !liveBlocks.contains(a_block.first); });
-			});
+			builder->detach_task(std::move(evictBlocks));
+		else
+			evictBlocks();
+	}
+
+	BendWeights::CrownLayout BendWeights::CrownLayoutFor(const Job& a_job, const Block* a_block, bool a_orderSensitive) const
+	{
+		Util::ContentHash::Hash128 cards{};
+		size_t cardCount = 0;
+		if (a_block) {
+			cards = a_orderSensitive ? a_block->orderedSignature : a_block->unorderedSignature;
+			cardCount = a_block->cards.size();
+		}
+		return CrownLayout{ cards, a_job.cpuVertices, a_job.cpuIndices, static_cast<uint32_t>(a_job.positions.size()), a_job.triangleCount, a_job.worldScale, a_job.independent, a_orderSensitive, cardCount };
+	}
+
+	winrt::com_ptr<ID3D11ShaderResourceView> BendWeights::CachedCrown(const Job& a_job, const Block* a_block) const
+	{
+		// The view lives in the vertex buffer's private data, so it goes with that buffer and a new buffer at the same address starts empty
+		winrt::com_ptr<ID3D11ShaderResourceView> srv;
+		UINT size = sizeof(ID3D11ShaderResourceView*);
+		if (FAILED(a_job.vertexBufferObject->GetPrivateData(kModdedCrownWeights, &size, srv.put_void())) || !srv)
+			return nullptr;
+		CrownLayout layout{};
+		size = sizeof(layout);
+		if (FAILED(srv->GetPrivateData(kCrownLayout, &size, &layout)) || size != sizeof(layout) || layout != CrownLayoutFor(a_job, a_block, layout.orderSensitive))
+			return nullptr;
+		return srv;
 	}
 }

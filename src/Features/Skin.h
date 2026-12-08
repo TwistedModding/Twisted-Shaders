@@ -9,6 +9,7 @@
 #include "Skin/Persistence/Races.h"
 #include "Skin/Runtime/Surfaces.h"
 #include "Skin/Runtime/Textures.h"
+#include "Utils/RevisionCache.h"
 
 #include <mutex>
 
@@ -208,6 +209,7 @@ private:
 	Editor editor;
 	uint64_t revision = 1;
 	uint64_t characterRevision = 0;
+	Util::RevisionCache<std::array<SkinData, 2>> defaultData;
 	bool texturesDirty = false;
 	uint32_t lastPrune = 0;
 
@@ -223,6 +225,8 @@ private:
 	SkinMaterials::Material Compose(const std::string& a_key, const SkinMaterials::Changes& a_race, const SkinCharacters::Customization* a_customization, Layer a_upTo);
 	void Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_characters, const SkinRaces::State& a_races);
 	SkinData MakeData(const SkinMaterials::Material& a_material, bool a_head) const;
+	/** @brief Default-profile data for body (false) or head (true), rebuilt only when the settings revision changes. */
+	const SkinData& DefaultData(bool a_head);
 	GeometryEntry& Observe(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_property);
 
 	// Editor

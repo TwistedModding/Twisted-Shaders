@@ -71,6 +71,7 @@ public:
 	std::string shaderDefinesString = "";
 	std::shared_ptr<const std::vector<std::pair<std::string, std::string>>> shaderDefines = std::make_shared<const std::vector<std::pair<std::string, std::string>>>();  // data structure to parse string into; needed to avoid dangling pointers
 	std::mutex shaderDefinesMutex;
+	std::atomic<uint32_t> shaderDefinesVersion{ 0 };
 
 	float timer = 0;
 	double smoothDrawCalls[RE::BSShader::Type::Total + 1];
@@ -226,9 +227,9 @@ public:
 
 	/** @brief Core settings, as JSON pointers into the user config, that save themselves when the menu closes and
 	 *  never count as unsaved. */
-	static constexpr std::array<std::string_view, 6> SELF_SAVING_SETTINGS = {
+	static constexpr std::array<std::string_view, 7> SELF_SAVING_SETTINGS = {
 		"/Menu/RecentFeatures", "/Menu/LastSettingsSection", "/Menu/FeatureListSort", "/Menu/SkipConstraintWarning",
-		"/Menu/SkipClearCacheConfirmation", "/Menu/ShowPerformanceOverlay"
+		"/Menu/SkipClearCacheConfirmation", "/Menu/SmartClearShaderCacheDefault", "/Menu/ShowPerformanceOverlay"
 	};
 
 	/**
@@ -295,6 +296,8 @@ public:
 	std::shared_ptr<const std::vector<std::pair<std::string, std::string>>> GetDefines();
 	/** @brief Returns a copy of the normalized define string; safe to call from any thread. */
 	std::string GetDefinesString();
+	/** @brief Changes whenever SetDefines publishes new defines; lets hot paths skip re-reading the string. */
+	uint32_t GetDefinesVersion() const noexcept { return shaderDefinesVersion.load(std::memory_order_acquire); }
 
 	/**
 	 * @brief Checks whether the given shader type is enabled.
@@ -426,6 +429,11 @@ public:
 		ProjectedTextureIsSRGB = 1 << 12,
 		GrassPBR = 1 << 13,
 		IsSecunda = 1 << 14,
+		SnowInactive = 1 << 21,   ///< Snow Cover: the pass's bounds sit below the snow line
+		SnowLODTree = 1 << 22,    ///< Snow Cover: object LOD tree geometry
+		SnowRooftop = 1 << 23,    ///< Snow Cover: exposed building roofs get extra snow
+		NoFoliageTint = 1 << 24,  ///< Snow Cover: no seasonal tint on harvestable plants
+		NoSnow = 1 << 25,         ///< Snow Cover: excluded geometry
 	};
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
@@ -444,10 +452,14 @@ public:
 		OITMultiplicative = 1 << 12,
 		OITDepthWrite = 1 << 13,
 		OITDisabled = 1 << 14,
+		BFFilm = 1 << 15,
+		BFTorso = 1 << 16,
 	};
 
 	bool inWorld = false;
 	bool activeReflections = false;
+	// Latched by Main_RenderWorld until Reset() after Present, so Present can tell whether a scene rendered this frame.
+	bool worldRenderedThisFrame = false;
 
 	// Cached menu open states, updated once per frame in Reset().
 	// Avoids repeated IsMenuOpen calls (each constructs a BSFixedString).

@@ -5,6 +5,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/GrassInstance.hlsli"
+#include "Common/FoliageTransmission.hlsli"
 #include "Common/LightDisk.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/MotionBlur.hlsli"
@@ -187,21 +188,18 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 	float4 msPosition = GetMSPosition(input);
 #	endif
 
-#	if !defined(RENDER_DEPTH)
 	float4 previousMsPosition = msPosition;
-#	endif
+	msPosition.xyz += CalculateWindDisplacement(input, WindTimer);
+	previousMsPosition.xyz += CalculateWindDisplacement(input, PreviousWindTimer);
 
 #	ifdef GRASS_COLLISION
-	float3 displacement, previousDisplacement;
-#		ifdef GRASS_OPTIMIZATIONS
-	GrassCollision::GetDisplacedPosition(input, mul(World, msPosition).xyz, mul(World, float4(input.InstanceData1.xyz, 1.0)).xyz, displacement, previousDisplacement);
-#		else
-	GrassCollision::GetDisplacedPosition(input, msPosition.xyz, displacement, previousDisplacement);
-#		endif
-	msPosition.xyz += displacement;
+	float3 collisionDisplacement, previousCollisionDisplacement, collisionBendAxis;
+	float collisionBendAngle;
+	GrassCollision::ApplyDeformation(input, msPosition.xyz, previousMsPosition.xyz,
+		collisionDisplacement, previousCollisionDisplacement, collisionBendAxis, collisionBendAngle);
+	msPosition.xyz += collisionDisplacement;
+	previousMsPosition.xyz += previousCollisionDisplacement;
 #	endif  // GRASS_COLLISION
-
-	msPosition.xyz += CalculateWindDisplacement(input, WindTimer);
 
 	float4 projSpacePosition = mul(WorldViewProj, msPosition);
 	vsout.HPosition = projSpacePosition;
@@ -223,17 +221,16 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 #	else
 	vsout.Color = float4(input.InstanceData1.www * input.Color.xyz, distanceFade * perInstanceFade);
 	vsout.WorldPosition = mul(World, msPosition).xyz;
-
-#		ifdef GRASS_COLLISION
-	previousMsPosition.xyz += previousDisplacement;
-#		endif  // GRASS_COLLISION
-	previousMsPosition.xyz += CalculateWindDisplacement(input, PreviousWindTimer);
 	vsout.PreviousWorldPosition = mul(PreviousWorld, previousMsPosition).xyz;
 
 #		ifdef GRASS_LIGHTING
 	vsout.VertexNormal.xyz = mul(world3x3, input.Normal.xyz * 2.0 - 1.0);
 	vsout.VertexNormal.w = GetCanopyHeight(input, Permutation::GrassCanopyHeight);
 	vsout.ClumpNormal = GetClumpNormal(input, world3x3, Permutation::GrassCanopyHeight);
+#			ifdef GRASS_COLLISION
+	vsout.VertexNormal.xyz = GrassCollision::RotateVector(vsout.VertexNormal.xyz, collisionBendAxis, collisionBendAngle);
+	vsout.ClumpNormal = GrassCollision::RotateVector(vsout.ClumpNormal, collisionBendAxis, collisionBendAngle);
+#			endif
 #		else
 	float3 instanceNormal = float3(input.InstanceData2.z, input.InstanceData3.zw);
 	vsout.DirLightAngle = dot(DirLightDirection.xyz, instanceNormal);
@@ -278,27 +275,29 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 #		endif
 	msPosition.xyz += origin;
 
-#		if !defined(RENDER_DEPTH)
 	float4 previousMsPosition = msPosition;
-#		endif
+	const float vertexTerm = WindVector.z * (0.5 * (input.Color.w * input.Color.w));
+	msPosition.xyz += float3(WindVector.xy, 0) * (wind.x * vertexTerm);
+	previousMsPosition.xyz += float3(WindVector.xy, 0) * (wind.y * vertexTerm);
 
 #		ifdef GRASS_COLLISION
+	float3 collisionBendAxis = 0.0;
+	float collisionBendAngle = 0.0;
 	[branch] if (flags & GrassInstance::FlagCollision)
 	{
-		// The group origin is already applied, so applying World here would add it twice.
-		const float3 collisionPos = msPosition.xyz - FrameBuffer::CameraPosAdjust.xyz;
-		const float3 collisionCentre = input.InstanceData1.xyz + origin - FrameBuffer::CameraPosAdjust.xyz;
+		// Positions already carry the group origin, so the field is sampled at the world-space root.
+		const float3 instanceRoot = input.InstanceData1.xyz + origin;
 		float3 displacement, previousDisplacement;
-		GrassCollision::GetDisplacedPosition(input, collisionPos, collisionCentre, displacement, previousDisplacement);
+		GrassCollision::ApplySampledDeformation(input, msPosition.xyz, previousMsPosition.xyz, instanceRoot,
+			GrassCollision::SampleCurrentDeformation(instanceRoot - FrameBuffer::CameraPosAdjust.xyz),
+			GrassCollision::SamplePreviousDeformation(instanceRoot - FrameBuffer::CameraPreviousPosAdjust.xyz),
+			Math::IdentityMatrix, Math::IdentityMatrix,
+			displacement, previousDisplacement, collisionBendAxis, collisionBendAngle);
 		msPosition.xyz += displacement;
-#			if !defined(RENDER_DEPTH)
 		previousMsPosition.xyz += previousDisplacement;
-#			endif
 	}
 #		endif
 
-	const float vertexTerm = WindVector.z * (0.5 * (input.Color.w * input.Color.w));
-	msPosition.xyz += float3(WindVector.xy, 0) * (wind.x * vertexTerm);
 	const float3 eyeRel = msPosition.xyz - FrameBuffer::CameraPosAdjust.xyz;
 	const float4 projSpacePosition = mul(FrameBuffer::CameraViewProj, float4(eyeRel, 1.0));
 	vsout.HPosition = projSpacePosition;
@@ -306,7 +305,6 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 #		if defined(RENDER_DEPTH)
 	vsout.Fade = fade;
 #		else
-	previousMsPosition.xyz += float3(WindVector.xy, 0) * (wind.y * vertexTerm);
 	vsout.Color = float4(input.InstanceData1.www * input.Color.xyz, fade);
 #			ifndef GRASS_LIGHTING
 	float3 instanceNormal = float3(input.InstanceData2.z, input.InstanceData3.zw);
@@ -321,6 +319,10 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	const float canopyHeight = GrassCanopyHeights[flags >> GrassInstance::FlagTierShift];
 	vsout.VertexNormal.w = GetCanopyHeight(input, canopyHeight);
 	vsout.ClumpNormal = GetClumpNormal(input, world3x3, canopyHeight);
+#				ifdef GRASS_COLLISION
+	vsout.VertexNormal.xyz = GrassCollision::RotateVector(vsout.VertexNormal.xyz, collisionBendAxis, collisionBendAngle);
+	vsout.ClumpNormal = GrassCollision::RotateVector(vsout.ClumpNormal, collisionBendAxis, collisionBendAngle);
+#				endif
 #			endif
 #		endif
 
@@ -456,6 +458,12 @@ float GetLODBrightness(float tier)
 
 #	if defined(WATER_EFFECTS)
 #		include "WaterEffects/WaterCaustics.hlsli"
+#	endif
+
+#	if defined(SNOW_COVER)
+#		define BASIC_SNOW_COVER
+#		define SampColorSampler SampBaseSampler
+#		include "SnowCover/SnowCover.hlsli"
 #	endif
 
 #	define LinearSampler SampBaseSampler
@@ -596,8 +604,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float vertexAO = max(max(vertexColor.r, vertexColor.g), vertexColor.b);
 	vertexColor = Color::LinearSRGBToWorking(vertexColor / max(vertexAO, EPSILON_DIVISION));
 
-	material.BaseColor = Color::LinearToPBRMaterial(Color::PBRMaterialToLinear(baseColor.xyz) * vertexColor);
-	material.F0 = lerp(saturate(rawRMAOS.w), material.BaseColor, material.Metallic);
+	const float3 linearBaseColor = Color::PBRMaterialToLinear(baseColor.xyz);
+	material.BaseColor = Color::LinearToPBRMaterial(linearBaseColor * vertexColor);
+	material.F0 = lerp(saturate(rawRMAOS.w), Color::LinearToPBRMaterial(Color::UndoColorPow(linearBaseColor) * vertexColor), material.Metallic);
 	material.BaseColor *= 1 - material.Metallic;
 	material.Thickness = 1.0f;
 
@@ -639,21 +648,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float2 screenUV = FrameBuffer::ViewToUV(viewPosition);
 	float screenNoise = Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount);
 	float3 dirLightColor = Color::DirectionalLight(SharedData::DirLightColor.xyz);
-
-#				if defined(EXP_HEIGHT_FOG)
-	if (SharedData::exponentialHeightFogSettings.enabled)
-		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
-#				endif
-#				if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled) {
-		dirLightColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
-		dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampPhysicalSkyWrapSampler, true);
-	}
-#				endif
-	if (!SharedData::InInterior)
-		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
 #				if defined(WATER_EFFECTS)
-	dirLightColor *= WaterEffects::ComputeCaustics(SharedData::GetWaterData(input.WorldPosition.xyz), input.WorldPosition.xyz, input.HPosition.xy);
+	// Caustics share samples across the pixel quad, which needs every pixel of it to take the same path.
+	const float3 dirLightCaustics = WaterEffects::ComputeCaustics(SharedData::GetWaterData(input.WorldPosition.xyz), input.WorldPosition.xyz, input.HPosition.xy);
 #				endif
 
 	float4 shadowColor = TexShadowMaskSampler.Load(int3(input.HPosition.xy, 0));
@@ -665,6 +662,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	sh2 skylightingSH = Skylighting::Sample(input.WorldPosition.xyz, normal, skylightingShadowVisibility);
 	if (!SharedData::InInterior)
 		dirSoftShadow = min(skylightingShadowVisibility, dirDetailedShadow);
+#				endif
+
+#				if defined(SNOW_COVER)
+	if (SnowCover::IsActive()) {
+#					if defined(SKYLIGHTING)
+		float snowSkyVisibility = SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1));
+#					else
+		float snowSkyVisibility = 1.0;
+#					endif
+		SnowCover::ApplyGrassSnow(material.BaseColor, normal, input.WorldPosition.xyz, input.TexCoord.xy, viewPosition.xyz, snowSkyVisibility, false, TexBaseSampler);
+	}
 #				endif
 
 #				if defined(WETNESS_EFFECTS)
@@ -701,6 +709,27 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float dirClumpVisibility = canopyVisibility * (sphereNormal ? 1.0 : GrassLighting::GetClumpLightVisibility(clumpNormal, SharedData::DirLightDirection.xyz));
 	dirDetailedShadow = ColorManagement::SceneColor::ScaleByLinear(dirDetailedShadow, dirClumpVisibility);
 	dirSoftShadow = ColorManagement::SceneColor::ScaleByLinear(dirSoftShadow, dirClumpVisibility);
+
+	// Every directional term is scaled by one of the two shadow factors, so the light's attenuation is
+	// only looked up where one of them is non-zero.
+	[branch] if (dirDetailedShadow != 0.0 || dirSoftShadow != 0.0)
+	{
+#				if defined(EXP_HEIGHT_FOG)
+		if (SharedData::exponentialHeightFogSettings.enabled)
+			dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
+#				endif
+#				if defined(PHYSICAL_SKY)
+		if (SharedData::physSkyData.enabled) {
+			dirLightColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+			dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampPhysicalSkyWrapSampler, true);
+		}
+#				endif
+		if (!SharedData::InInterior)
+			dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, true);
+#				if defined(WATER_EFFECTS)
+		dirLightColor *= dirLightCaustics;
+#				endif
+	}
 
 	float wrap = saturate(SharedData::grassLightingSettings.PBRWrappedLightingAmount);
 	DirectLightingOutput totalLighting = (DirectLightingOutput)0;
@@ -1020,28 +1049,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 dirLightColor = Color::DirectionalLight(SharedData::DirLightColor.xyz);
 	float3 dirLightColorMultiplier = 1;
 
-#				if defined(EXP_HEIGHT_FOG)
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
-	}
-#				endif
-
-#				if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled) {
-		dirLightColorMultiplier *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
-		dirLightColorMultiplier *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampPhysicalSkyWrapSampler, true);
-	}
-#				endif
-
 	float dirNdotL = dot(normal, SharedData::DirLightDirection.xyz);
 	const float2 lightDisk = LightDisk::DirectionalSource();
 
 	float4 shadowColor = TexShadowMaskSampler.Load(int3(input.HPosition.xy, 0));
 
-	if (!SharedData::InInterior)
-		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
 #				if defined(WATER_EFFECTS)
-	dirLightColor *= WaterEffects::ComputeCaustics(SharedData::GetWaterData(input.WorldPosition.xyz), input.WorldPosition.xyz, input.HPosition.xy);
+	// Caustics share samples across the pixel quad, which needs every pixel of it to take the same path.
+	const float3 dirLightCaustics = WaterEffects::ComputeCaustics(SharedData::GetWaterData(input.WorldPosition.xyz), input.WorldPosition.xyz, input.HPosition.xy);
 #				endif
 
 	float dirShadow = SharedData::InInterior ? 1.0 : shadowColor.x;
@@ -1067,8 +1082,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 wetnessDirectSpecularColor = 0;
 #				endif
 
-	dirLightColor *= dirLightColorMultiplier;
-
 #				if defined(SKYLIGHTING)
 	dirTransmissionShadow = SharedData::InInterior ? 1.0 : skylightingShadowVisibility;
 	sh2 backSkylightingSH = skylightingSH;
@@ -1087,7 +1100,42 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	dirTransmissionShadow.x = ColorManagement::SceneColor::ScaleByLinear(dirTransmissionShadow.x, dirClumpVisibility);
 	dirTransmissionShadow.y = ColorManagement::SceneColor::ScaleByLinear(dirTransmissionShadow.y, dirClumpVisibility);
 
+	// Every directional term is scaled by one of these shadow factors, so the light's attenuation is
+	// only looked up where one of them is non-zero.
+	[branch] if (dirDetailedShadow != 0.0 || any(dirTransmissionShadow != 0.0))
+	{
+#				if defined(EXP_HEIGHT_FOG)
+		if (SharedData::exponentialHeightFogSettings.enabled) {
+			dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
+		}
+#				endif
+
+#				if defined(PHYSICAL_SKY)
+		if (SharedData::physSkyData.enabled) {
+			dirLightColorMultiplier *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+			dirLightColorMultiplier *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampPhysicalSkyWrapSampler, true);
+		}
+#				endif
+
+		if (!SharedData::InInterior)
+			dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, true);
+#				if defined(WATER_EFFECTS)
+		dirLightColor *= dirLightCaustics;
+#				endif
+		dirLightColor *= dirLightColorMultiplier;
+	}
+
 	float3 albedo = baseColor.xyz * vertexColor;
+#				if defined(SNOW_COVER)
+	if (SnowCover::IsActive()) {
+#					if defined(SKYLIGHTING)
+		float snowSkyVisibility = skylightingDiffuse;
+#					else
+		float snowSkyVisibility = 1.0;
+#					endif
+		SnowCover::ApplyGrassSnow(albedo, normal, input.WorldPosition.xyz, input.TexCoord.xy, viewPosition.xyz, snowSkyVisibility, complex, TexBaseSampler);
+	}
+#				endif
 	float3 reflectionAlbedo, frontTransmissionAlbedo, backTransmissionAlbedo;
 	GrassLighting::GetSubsurfaceAlbedos(albedo, SharedData::grassLightingSettings.SubsurfaceScatteringAmount,
 		SharedData::grassLightingSettings.SubsurfaceBalance, reflectionAlbedo, frontTransmissionAlbedo, backTransmissionAlbedo);
@@ -1095,6 +1143,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 transmissionRadiance;
 	PBR::GetThinSurfaceDirectScattering(reflectionAlbedo, frontTransmissionAlbedo, backTransmissionAlbedo, shineThroughAlbedo, grassOpacity, dirLightColor * Color::BRDFScale,
 		dirNdotL, 0.0, dirDetailedShadow, dirTransmissionShadow, lightsDiffuseColor, transmissionRadiance, lightDisk);
+	[branch] if (SharedData::foliageLightingSettings.EnableGrassScattering != 0)
+		lightsDiffuseColor += albedo * dirLightColor * min(dirTransmissionShadow.x, dirTransmissionShadow.y) *
+		                      GetFoliageTransmission(dirNdotL, dot(viewDirection, SharedData::DirLightDirection.xyz), lightDisk) * Color::BRDFScale;
 
 	float3 dirDiffuseColor = lightsDiffuseColor;
 	float3 dirSpecularColor = 0;
@@ -1156,6 +1207,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				float3 lightDiffuseColor, lightTransmissionColor;
 				PBR::GetThinSurfaceDirectScattering(reflectionAlbedo, frontTransmissionAlbedo, backTransmissionAlbedo, shineThroughAlbedo, grassOpacity, lightColor * Color::BRDFScale,
 					NdotL, 0.0, 1.0, 1.0, lightDiffuseColor, lightTransmissionColor);
+				[branch] if (SharedData::foliageLightingSettings.EnableGrassScattering != 0)
+					lightDiffuseColor += albedo * lightColor * GetFoliageTransmission(NdotL, dot(viewDirection, normalizedLightDirection)) * Color::BRDFScale;
 				float3 lightSpecularColor = 0;
 
 #					ifdef GRASS_OPTIMIZATIONS
@@ -1327,7 +1380,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 dirLightColor = Color::DirectionalLight(SharedData::DirLightColor.xyz);
 
 	if (!SharedData::InInterior)
-		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
+		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, true);
 #			if defined(WATER_EFFECTS)
 	dirLightColor *= WaterEffects::ComputeCaustics(SharedData::GetWaterData(input.WorldPosition.xyz), input.WorldPosition.xyz, input.HPosition.xy);
 #			endif

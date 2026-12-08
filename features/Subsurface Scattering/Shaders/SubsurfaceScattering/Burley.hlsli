@@ -89,14 +89,12 @@ float4 BurleyNormalizedSS(uint2 DTid, float2 texCoord, float sssAmount, bool hum
 	float centerRadiusCDF = GetBurleyCDF(d, centerRadius, 0).x;
 	float3 centerWeight = GetBurleyCDF(d3d, centerRadius, 0);
 
-	// Stratified radii on a golden-angle spiral, randomized per pixel and frame
-	uint rngState = Random::pcg3d(uint3(DTid.xy, SharedData::FrameCount)).x;
-	float jitter = Random::f1(rngState);
-	float rotation = Random::f1(rngState);
-
+	// Stratified radii on a golden-angle spiral, the same for every pixel and frame. A fixed pattern is
+	// a fixed filter, so the result holds still when the body or camera moves; a random one needs
+	// temporal accumulation, which upscalers drop on anything in motion.
 	[loop] for (int i = 0; i < (int)BurleySamples; ++i)
 	{
-		float2 rand = float2((i + jitter) / (float)BurleySamples, Random::R1Sequence(i, rotation));
+		float2 rand = float2((i + 0.5) / (float)BurleySamples, Random::R1Sequence(i));
 
 		rand.x = centerRadiusCDF + rand.x * (1.0f - centerRadiusCDF);
 

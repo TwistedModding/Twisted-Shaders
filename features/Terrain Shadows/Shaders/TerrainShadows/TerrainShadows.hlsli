@@ -1,3 +1,6 @@
+#ifndef TERRAIN_SHADOWS_HLSLI
+#define TERRAIN_SHADOWS_HLSLI
+
 #ifndef TERRAIN_SHADOW_REGISTER
 #	define TERRAIN_SHADOW_REGISTER t60
 #endif
@@ -47,3 +50,4 @@ namespace TerrainShadows
 		return GetTerrainShadow(worldPos, samp, 0.0);
 	}
 }
+#endif  // TERRAIN_SHADOWS_HLSLI

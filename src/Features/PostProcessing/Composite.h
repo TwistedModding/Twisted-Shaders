@@ -64,6 +64,15 @@ struct Composite : public PostProcessFeature
 		ID3D11Buffer* constants = nullptr;
 	};
 
+	struct DirectTarget
+	{
+		ID3D11Texture2D* texture = nullptr;
+		ID3D11ShaderResourceView* srv = nullptr;
+		ID3D11RenderTargetView* view = nullptr;
+	};
+	/** Game targets a final output may be drawn into, saving a writeback copy: main first, then the alternate. */
+	using DirectTargets = std::array<DirectTarget, 2>;
+
 	static constexpr uint ShaderIndex(uint flags, Output output) { return static_cast<uint>(output) * FLAG_COUNT + flags; }
 	static constexpr uint kShaderCount = static_cast<uint>(Output::Count) * FLAG_COUNT;
 	// Base variants are prewarmed. Fused variants compile on demand for the active effects.
@@ -82,5 +91,6 @@ struct Composite : public PostProcessFeature
 
 	virtual void Draw(TextureInfo&) override;
 	/// @brief Applies a requested output transform in the composite draw when the fused variant is ready.
-	Output Draw(TextureInfo&, ColorGrading* grading, ConversionTarget conversion);
+	/// A fused output goes into the first direct target that is not the input, or a scratch target if none fits.
+	Output Draw(TextureInfo&, ColorGrading* grading, ConversionTarget conversion, const DirectTargets& direct);
 };

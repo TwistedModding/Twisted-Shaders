@@ -33,6 +33,31 @@ namespace Util
      */
 	bool ExtractShapeBound(const RE::hkpShape* shape, float& radius);
 
+	/** @brief World-space capsule used to approximate an actor collision shape. */
+	struct ShapeCollisionCapsule
+	{
+		RE::NiPoint3 pointA;
+		RE::NiPoint3 pointB;
+		float radius;
+	};
+
+	/**
+	 * @brief Extracts a world-space capsule from a collision object.
+	 *
+	 * Native capsules retain their endpoints and radius. Other supported shapes
+	 * are returned as degenerate capsules with coincident endpoints.
+	 * @param collisionObj Collision object whose Havok shape is queried.
+	 * @param capsule Resulting world-space collision capsule.
+	 * @return True when a supported shape was extracted.
+	 */
+	bool GetShapeCollisionCapsule(RE::bhkNiCollisionObject* collisionObj, ShapeCollisionCapsule& capsule);
+
+	/**
+	 * @brief Calls a_callback for the player and every high-process actor, each once.
+	 * @param a_callback Receives each loaded actor; never null.
+	 */
+	void ForEachLoadedActor(const std::function<void(RE::Actor*)>& a_callback);
+
 	/**
      * @brief Visits every collision object below a scenegraph root, holding a reference on each visited node.
      * @note Call on the main thread only: NiNode child arrays have no lock, so a concurrent detach is unsafe.

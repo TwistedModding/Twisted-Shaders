@@ -251,9 +251,11 @@ namespace BrowserUI
 			ImGui::NewLine();
 	}
 
-	void InlineBadge(const char* label, const ImVec4& tint, float height)
+	void InlineBadge(const char* label, const ImVec4& tint, float height, std::optional<float> rowTop)
 	{
 		ImGui::SameLine();
+		if (rowTop)
+			ImGui::SetCursorPosY(*rowTop - ImGui::GetWindowPos().y + ImGui::GetScrollY());
 		Util::Badge(label, tint, { .rowHeight = height > 0.0f ? height : ImGui::GetFrameHeight() });
 	}
 

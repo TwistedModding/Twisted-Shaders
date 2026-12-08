@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <imgui.h>
+#include <istream>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -249,7 +251,7 @@ namespace Util
 
 		/**
 		 * Returns the path to the Community Shaders log file in the default SKSE logging folder.
-		 * @return Documents / "My Games" / "Skyrim..." / "SKSE" / "CommunityShaders.log"
+		 * @return Documents / "My Games" / "Skyrim..." / "SKSE" / "TwistedShaders.log"
 		 */
 		std::filesystem::path GetLogPath();
 
@@ -316,6 +318,35 @@ namespace Util
 
 		/** @brief ReadJsonFile that also rejects documents whose root is not an object. */
 		std::optional<nlohmann::json> ReadJsonObject(const std::filesystem::path& path, std::string_view context, std::uintmax_t maxBytes = 0, std::string* error = nullptr);
+
+		/** @brief Checks for one nonempty path component without separators, a drive prefix, or dot navigation. */
+		inline bool IsSinglePathComponent(std::string_view name)
+		{
+			return !name.empty() && name.find_first_of("/\\:") == std::string_view::npos && name != "." && name != "..";
+		}
+
+		/** @brief Joins a relative path to a base; throws std::invalid_argument on roots and parent navigation. */
+		inline std::filesystem::path JoinRelativePath(const std::filesystem::path& base, const std::filesystem::path& path)
+		{
+			if (path.is_absolute() || path.has_root_path())
+				throw std::invalid_argument("Path must be relative");
+			for (const auto& part : path)
+				if (part == "..")
+					throw std::invalid_argument("Parent path components are not allowed");
+			return base / path;
+		}
+
+		/** @brief Appends trimmed, nonempty lines after removing hash comments. */
+		inline void ReadConfigLines(std::istream& stream, std::vector<std::string>& lines)
+		{
+			std::string line;
+			while (std::getline(stream, line)) {
+				line = line.substr(0, line.find('#'));
+				const auto begin = line.find_first_not_of(" \t\r\n");
+				if (begin != std::string::npos)
+					lines.push_back(line.substr(begin, line.find_last_not_of(" \t\r\n") - begin + 1));
+			}
+		}
 	}
 
 	/**

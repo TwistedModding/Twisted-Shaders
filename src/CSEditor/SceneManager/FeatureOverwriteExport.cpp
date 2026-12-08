@@ -268,7 +268,7 @@ namespace
 			"destination already holds.\n"
 			"Remove unticked settings: deletes the settings you left unticked from the file instead of keeping them.\n\n"
 			"Workflow: tune a feature in Base Settings, then export the settings the pack should ship. For a full look "
-			"with scene layers, use Export Preset in the CS Editor (Ctrl+Shift+S)."));
+			"with scene layers, use Export Preset in the TS Editor (Ctrl+Shift+S)."));
 	}
 
 	/** @brief Where the viewed feature's file goes, and whether it is new. */
@@ -677,7 +677,7 @@ void FeatureOverwritesPanel::DrawExportButton(Feature* feature, const char* id)
 		T(TKEY("export.button_tooltip"),
 			"Writes this feature's settings into a Baseline preset pack, applied from the Presets page. "
 			"Scene layers are left out.\n"
-			"For a full preset with scene layers, use Export Preset in the CS Editor (Ctrl+Shift+S)."));
+			"For a full preset with scene layers, use Export Preset in the TS Editor (Ctrl+Shift+S)."));
 	if (Util::IconButton(id, Icons::TI(ICON_TI_FILE_EXPORT), tooltip.c_str()))
 		BeginExport(feature);
 }

@@ -183,9 +183,10 @@ half3 LoadSurfaceRadiance(uint2 pixCoord, float2 texCoord)
 	if (wsum < 1e-2)
 		prevAccum = prevAccum * 0.5;
 
-	// Lag ~ speed x history: cap it at ~16 px of motion at 2160 lines.
+	// Lag ~ speed x history: cap it at ~32 px of motion at 2160 lines. Below 4 frames the per-frame slice
+	// noise shows through on smooth surfaces such as skin whenever the camera or the surface moves.
 	float2 motionVec = (prev_screen_pos - screen_pos) * float2(FrameDim.x * RcpFrameDim.y, 1);
-	float motionMaxAccum = min(max((16.0 / 2160.0) / max(length(motionVec), 1e-6), 2.0), MaxAccumFrames);
+	float motionMaxAccum = min(max((32.0 / 2160.0) / max(length(motionVec), 1e-6), 4.0), MaxAccumFrames);
 
 	accum_frames = max(1, min(prevAccum + 1, motionMaxAccum));
 	outAccumFrames[pixCoord] = accum_frames / 255.0;

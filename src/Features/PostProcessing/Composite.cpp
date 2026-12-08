@@ -93,10 +93,10 @@ void Composite::CompileRasterShaders(uint firstFlags, uint endFlags, Output outp
 
 void Composite::Draw(TextureInfo& inout_tex)
 {
-	Draw(inout_tex, nullptr, {});
+	Draw(inout_tex, nullptr, {}, {});
 }
 
-Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading, ConversionTarget conversion)
+Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading, ConversionTarget conversion, const DirectTargets& direct)
 {
 	if (!owner)
 		return Output::Composite;
@@ -168,6 +168,18 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 		target = owner->GetColorTarget(inout_tex.tex, linear ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT);
 		if (!target)
 			return Output::Composite;
+	}
+
+	// The grading image save captures the scratch output, so it keeps the scratch target.
+	const DirectTarget* gameTarget = nullptr;
+	if (output == Output::Converted || (output == Output::Graded && !grading->saveImagesFlag)) {
+		for (const auto& candidate : direct) {
+			if (candidate.texture != inout_tex.tex && candidate.srv &&
+				PostProcessingRaster::IsDirectTarget(candidate.texture, candidate.view, target->desc.Width, target->desc.Height, target->desc.Format)) {
+				gameTarget = &candidate;
+				break;
+			}
+		}
 	}
 
 	const bool applyLUT = output == Output::Graded;
@@ -289,7 +301,7 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 			context->PSSetConstantBuffers(0, 1, &conversion.constants);
 		}
 		context->PSSetShaderResources(0, srvCount, srvs.data());
-		pass.SetTargets({ target->rtv.get() }, (float)width, (float)height);
+		pass.SetTargets({ gameTarget ? gameTarget->view : target->rtv.get() }, (float)width, (float)height);
 		pass.SetShaders(owner->GetFullscreenVS(), shader);
 		pass.Draw();
 
@@ -298,10 +310,13 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 		context->PSSetShaderResources(0, srvCount, srvs.data());
 	}
 
-	inout_tex = { target->resource.get(), target->srv.get() };
+	if (gameTarget)
+		inout_tex = { gameTarget->texture, gameTarget->srv };
+	else
+		inout_tex = { target->resource.get(), target->srv.get() };
 	state->EndPerfEvent();
 	globals::profiler->EndPass();
 	if (applyLUT)
-		grading->FinishDraw(*target);
+		grading->FinishDraw(gameTarget ? nullptr : target);
 	return output;
 }
