@@ -394,7 +394,7 @@ VS_OUTPUT main(VS_INPUT input)
 
 #	if defined(SOFT_BODY_VS)
 	vsout.SoftBodyContact = float4(softBody.Contact, softBody.Published);
-	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, boneRSMatrix, worldPosition.xyz, ViewProj);
+	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, boneRSMatrix, ViewProj);
 #	endif
 
 #	if defined(FUR_SHELLS)
@@ -468,6 +468,7 @@ VS_OUTPUT StrandMain(uint vertexID : SV_VertexID, uint segment : SV_InstanceID)
 
 #if defined(SOFT_BODY_CURVE)
 #	define SOFT_BODY_CLIP Position
+#	define SOFT_BODY_WORLD WorldPosition
 #	include "SoftBody/Hull.hlsli"
 
 #	if defined(DOMAINSHADER)
@@ -487,7 +488,9 @@ VS_OUTPUT StrandMain(uint vertexID : SV_VertexID, uint segment : SV_InstanceID)
 	SOFT_BODY_BLEND(LandBlendWeights1);
 	SOFT_BODY_BLEND(LandBlendWeights2);
 #		endif
-	SOFT_BODY_BLEND(WorldPosition);
+	// Keep this blend's mad sequence independent of the precise curve calculation.
+	precise float4 interpolatedWorldPosition = mad(uvw.z, patch[2].WorldPosition, mad(uvw.x, patch[0].WorldPosition, uvw.y * patch[1].WorldPosition));
+	vsout.WorldPosition = interpolatedWorldPosition;
 	SOFT_BODY_BLEND(PreviousWorldPosition);
 	SOFT_BODY_BLEND(Color);
 	SOFT_BODY_BLEND(FogParam);
@@ -499,7 +502,8 @@ VS_OUTPUT StrandMain(uint vertexID : SV_VertexID, uint segment : SV_InstanceID)
 	SOFT_BODY_BLEND(FurRoot);
 #		endif
 
-	SoftBody::Bulge bulge = SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve, uvw);
+	SoftBody::Bulge bulge = SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
+		patch[0].WorldPosition.xyz, patch[1].WorldPosition.xyz, patch[2].WorldPosition.xyz, uvw);
 	vsout.Position += bulge.Clip;
 	vsout.WorldPosition.xyz += bulge.World;
 	vsout.PreviousWorldPosition.xyz += SoftBody::GetPreviousBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,

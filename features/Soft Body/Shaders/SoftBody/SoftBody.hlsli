@@ -19,7 +19,6 @@ namespace SoftBody
 	{
 		float4 Normal: TEXCOORD16;      // world space; w: how far the surface may leave the triangle here, 0 .. 1
 		float4 ClipNormal: TEXCOORD17;  // the same normal carried to clip space
-		float3 Position: TEXCOORD18;    // world space
 	};
 
 #	if defined(VSHADER)
@@ -117,7 +116,7 @@ namespace SoftBody
 
 	// boneRSMatrix already carries the deformation's rotation. Lighting and the depth pass must get
 	// the same bits out of this, or the two passes land on different depths.
-	CurvePoint GetCurvePoint(Deformation deformation, float3x3 boneRSMatrix, float3 worldPosition, float4x4 viewProj)
+	CurvePoint GetCurvePoint(Deformation deformation, float3x3 boneRSMatrix, float4x4 viewProj)
 	{
 		precise float3 normal = mul(boneRSMatrix, deformation.Normal);
 		precise float lengthSq = dot(normal, normal);
@@ -126,7 +125,6 @@ namespace SoftBody
 		CurvePoint curvePoint;
 		curvePoint.Normal = float4(normal, lengthSq > 0.0 ? deformation.Contact.z : 0.0);
 		curvePoint.ClipNormal = mul(viewProj, float4(normal, 0.0));
-		curvePoint.Position = worldPosition;
 		return curvePoint;
 	}
 #	endif  // VSHADER
@@ -161,11 +159,12 @@ namespace SoftBody
 
 	// Whether no part of the curved patch can reach the screen. The curve moves a point along the corner
 	// normals, by less than the longest edge.
-	bool IsOffScreen(CurvePoint a, CurvePoint b, CurvePoint c, float4 clipA, float4 clipB, float4 clipC)
+	bool IsOffScreen(CurvePoint a, CurvePoint b, CurvePoint c, float4 clipA, float4 clipB, float4 clipC,
+		float3 worldA, float3 worldB, float3 worldC)
 	{
-		float3 ab = b.Position - a.Position;
-		float3 bc = c.Position - b.Position;
-		float3 ca = a.Position - c.Position;
+		float3 ab = worldB - worldA;
+		float3 bc = worldC - worldB;
+		float3 ca = worldA - worldC;
 		float reach = CurveStrength * max(a.Normal.w, max(b.Normal.w, c.Normal.w)) * sqrt(max(dot(ab, ab), max(dot(bc, bc), dot(ca, ca))));
 		float4 margin = reach * max(abs(a.ClipNormal), max(abs(b.ClipNormal), abs(c.ClipNormal)));
 
@@ -176,9 +175,10 @@ namespace SoftBody
 	}
 
 	// All zero for a patch that is off screen, which drops it
-	PatchConstants GetPatchConstants(CurvePoint a, CurvePoint b, CurvePoint c, float4 clipA, float4 clipB, float4 clipC)
+	PatchConstants GetPatchConstants(CurvePoint a, CurvePoint b, CurvePoint c, float4 clipA, float4 clipB, float4 clipC,
+		float3 worldA, float3 worldB, float3 worldC)
 	{
-		float visible = IsOffScreen(a, b, c, clipA, clipB, clipC) ? 0.0 : 1.0;
+		float visible = IsOffScreen(a, b, c, clipA, clipB, clipC, worldA, worldB, worldC) ? 0.0 : 1.0;
 
 		PatchConstants constants;
 		constants.Edge[0] = visible * GetEdgeSegments(clipB, clipC, b.Normal.w, c.Normal.w);
@@ -208,9 +208,9 @@ namespace SoftBody
 	}
 
 	// How far the curve moves the point, in world and in clip space
-	Bulge GetBulge(CurvePoint a, CurvePoint b, CurvePoint c, float3 uvw)
+	Bulge GetBulge(CurvePoint a, CurvePoint b, CurvePoint c, float3 worldA, float3 worldB, float3 worldC, float3 uvw)
 	{
-		precise float3 along = GetAlong(a, b, c, a.Position, b.Position, c.Position, uvw);
+		precise float3 along = GetAlong(a, b, c, worldA, worldB, worldC, uvw);
 
 		Bulge bulge;
 		bulge.World = along.x * a.Normal.xyz + along.y * b.Normal.xyz + along.z * c.Normal.xyz;

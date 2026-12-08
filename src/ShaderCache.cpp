@@ -1488,6 +1488,9 @@ namespace SIE
 			}
 			if (descriptor & static_cast<uint32_t>(ShaderCache::UtilityShaderFlags::SoftBody)) {
 				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
+				if (::SoftBody::CanCurveUtility(descriptor)) {
+					defines[lastIndex++] = { "SOFT_BODY_UTILITY_CURVE", nullptr };
+				}
 			}
 
 			defines[lastIndex++] = { nullptr, nullptr };

@@ -9,6 +9,8 @@
 
 namespace SoftBodyProviders
 {
+	using SurfaceRecords = std::vector<CSVertexDeformationSurface>;
+
 	struct Shape
 	{
 		const void* geometry = nullptr;
@@ -20,7 +22,7 @@ namespace SoftBodyProviders
 		bool rest = false;
 		std::vector<CSVertexDeformationVertex> vertices;
 		std::vector<CSVertexDeformationContact> contacts;
-		std::vector<CSVertexDeformationSurface> surfaces;
+		std::shared_ptr<const SurfaceRecords> surfaces;
 		winrt::com_ptr<ID3D11ShaderResourceView> vertexView;
 		winrt::com_ptr<ID3D11ShaderResourceView> contactView;
 	};

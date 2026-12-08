@@ -76,8 +76,9 @@ struct VS_OUTPUT
 #	endif
 #endif
 
-#if defined(SOFT_BODY) && defined(SKINNED)
+#if defined(SOFT_BODY_UTILITY_CURVE) && defined(SKINNED) && !defined(PSHADER)
 	SoftBody::CurvePoint SoftBodyCurve;
+	float3 SoftBodyWorldPosition: TEXCOORD18;
 #endif
 };
 
@@ -119,8 +120,9 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 {
 	VS_OUTPUT vsout;
-#	if defined(SOFT_BODY_VS)
+#	if defined(SOFT_BODY_VS) && defined(SOFT_BODY_UTILITY_CURVE)
 	vsout.SoftBodyCurve = (SoftBody::CurvePoint)0;
+	vsout.SoftBodyWorldPosition = 0.0;
 #	endif
 
 #	if (defined(RENDER_DEPTH) && defined(RENDER_SHADOWMASK_ANY)) || SHADOWFILTER == 2
@@ -174,7 +176,10 @@ VS_OUTPUT main(VS_INPUT input)
 	// Same deformation as Lighting.hlsl, so depth and shadow passes match the lit shape
 	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
 	positionWS.xyz += softBody.Offset;
-	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, mul(softBody.Rotation, Skinned::GetBoneRSMatrix(Bones, boneIndices, boneWeights)), positionWS.xyz, FrameBuffer::CameraViewProj);
+#				if defined(SOFT_BODY_UTILITY_CURVE)
+	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, mul(softBody.Rotation, Skinned::GetBoneRSMatrix(Bones, boneIndices, boneWeights)), FrameBuffer::CameraViewProj);
+	vsout.SoftBodyWorldPosition = positionWS.xyz;
+#				endif
 #			endif
 
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
@@ -293,8 +298,9 @@ VS_OUTPUT main(VS_INPUT input)
 
 // The depth pass and the flat-projection shadow map passes are drawn curved; the Soft Body feature binds
 // these stages for nothing else
-#if defined(SOFT_BODY_CURVE)
+#if defined(SOFT_BODY_CURVE) && defined(SOFT_BODY_UTILITY_CURVE)
 #	define SOFT_BODY_CLIP PositionCS
+#	define SOFT_BODY_WORLD SoftBodyWorldPosition
 #	include "SoftBody/Hull.hlsli"
 
 #	if defined(DOMAINSHADER)
@@ -308,8 +314,10 @@ VS_OUTPUT main(VS_INPUT input)
 	SOFT_BODY_BLEND(Alpha);
 #		endif
 	vsout.SoftBodyCurve = patch[0].SoftBodyCurve;
+	vsout.SoftBodyWorldPosition = patch[0].SoftBodyWorldPosition;
 
-	vsout.PositionCS += SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve, uvw).Clip;
+	vsout.PositionCS += SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
+		patch[0].SoftBodyWorldPosition, patch[1].SoftBodyWorldPosition, patch[2].SoftBodyWorldPosition, uvw).Clip;
 #		if defined(RENDER_SHADOWMAP) && defined(RENDER_SHADOWMAP_CLAMPED)
 	vsout.PositionCS.z = max(0, vsout.PositionCS.z);
 #		endif

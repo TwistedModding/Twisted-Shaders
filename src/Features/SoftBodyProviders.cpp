@@ -16,6 +16,7 @@ namespace
 {
 	using SoftBodyProviders::Publication;
 	using SoftBodyProviders::Shape;
+	using SoftBodyProviders::SurfaceRecords;
 
 	struct BufferView
 	{
@@ -26,12 +27,22 @@ namespace
 
 	using BufferViews = std::unordered_map<ID3D11Buffer*, BufferView>;
 
+	struct SurfaceEntry
+	{
+		uint32_t generation;
+		std::shared_ptr<const SurfaceRecords> records;
+	};
+
+	using SurfaceCache = std::unordered_map<const void*, SurfaceEntry>;
+
 	struct Provider
 	{
 		CSVertexDeformationRenderFrame callback = nullptr;
 		void* userData = nullptr;
 		std::shared_ptr<const Publication> publication;
 		std::shared_ptr<const BufferViews> views;
+		// A publishing worker can retain this cache without owning GPU references.
+		std::shared_ptr<const SurfaceCache> surfaces;
 		uint64_t published = 0;
 		uint64_t sampled = 0;
 		bool retiring = false;
@@ -72,6 +83,7 @@ namespace
 			a_provider.publication.reset();
 			a_provider.views.reset();
 		}
+		a_provider.surfaces.reset();
 	}
 
 	BufferView CreateBufferView(ID3D11Device* a_device, ID3D11Buffer* a_buffer, uint32_t a_stride)
@@ -152,9 +164,19 @@ namespace
 			a_shape.vertices.assign(a_input.vertices, a_input.vertices + count);
 		if (a_input.contacts)
 			a_shape.contacts.assign(a_input.contacts, a_input.contacts + count);
-		if (a_input.surfaces)
-			a_shape.surfaces.assign(a_input.surfaces, a_input.surfaces + count);
 		return CS_VERTEX_DEFORMATION_OK;
+	}
+
+	bool ReuseSurface(Shape& a_shape, const SurfaceCache* a_previous)
+	{
+		if (!a_previous)
+			return false;
+		const auto found = a_previous->find(a_shape.geometry);
+		if (found == a_previous->end() || found->second.generation != a_shape.generation ||
+			found->second.records->size() != a_shape.vertexCount)
+			return false;
+		a_shape.surfaces = found->second.records;
+		return true;
 	}
 
 	CSVertexDeformationResult CS_VERTEX_DEFORMATION_CALL RegisterProvider(const CSVertexDeformationProviderDesc* a_desc, CSVertexDeformationProvider* a_provider) noexcept
@@ -184,6 +206,7 @@ namespace
 
 		std::shared_ptr<Provider> provider;
 		std::shared_ptr<const BufferViews> previousViews;
+		std::shared_ptr<const SurfaceCache> previousSurfaces;
 		winrt::com_ptr<ID3D11Device> device;
 		{
 			std::lock_guard lock(registry.mutex);
@@ -193,6 +216,7 @@ namespace
 			provider = it->second;
 			if (a_frame->serial <= provider->published)
 				return CS_VERTEX_DEFORMATION_STALE_SERIAL;
+			previousSurfaces = provider->surfaces;
 			if (registry.ready && registry.gpuSupported && (!registry.singleThreadedDevice || registry.renderThread == std::this_thread::get_id())) {
 				device = registry.device;
 				previousViews = provider->views;
@@ -205,19 +229,41 @@ namespace
 		publication->shapes.reserve(a_frame->shape_count);
 		PublicationViews views{ device.get(), previousViews.get(), {} };
 		std::unordered_set<const void*> seen;
+		size_t surfaceCount = 0;
+		size_t reusedSurfaces = 0;
 		for (uint32_t i = 0; i < a_frame->shape_count; ++i) {
 			const auto& input = a_frame->shapes[i];
 			if (input.struct_size != sizeof(input) || !input.geometry || (input.flags & ~CS_VERTEX_DEFORMATION_SHAPE_REST))
 				return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
 			if (!seen.insert(input.geometry).second)
 				continue;
-			const auto result = CopyShape(input, publication->shapes.emplace_back(), views);
+			auto& shape = publication->shapes.emplace_back();
+			const auto result = CopyShape(input, shape, views);
 			if (result != CS_VERTEX_DEFORMATION_OK)
 				return result;
+			if (input.surfaces) {
+				++surfaceCount;
+				if (ReuseSurface(shape, previousSurfaces.get()))
+					++reusedSurfaces;
+				else
+					shape.surfaces = std::make_shared<const SurfaceRecords>(input.surfaces, input.surfaces + shape.vertexCount);
+			}
 		}
 		std::shared_ptr<const BufferViews> publishedViews;
 		if (!views.current.empty())
 			publishedViews = std::make_shared<BufferViews>(std::move(views.current));
+		std::shared_ptr<const SurfaceCache> publishedSurfaces;
+		if (previousSurfaces && reusedSurfaces == surfaceCount && previousSurfaces->size() == surfaceCount) {
+			publishedSurfaces = previousSurfaces;
+		} else if (surfaceCount) {
+			auto surfaces = std::make_shared<SurfaceCache>();
+			surfaces->reserve(surfaceCount);
+			for (const auto& shape : publication->shapes) {
+				if (shape.surfaces)
+					surfaces->emplace(shape.geometry, SurfaceEntry{ shape.generation, shape.surfaces });
+			}
+			publishedSurfaces = std::move(surfaces);
+		}
 
 		std::lock_guard lock(registry.mutex);
 		if (provider->retiring)
@@ -230,6 +276,7 @@ namespace
 		provider->published = publication->serial;
 		provider->publication = std::move(publication);
 		provider->views = std::move(publishedViews);
+		provider->surfaces = std::move(publishedSurfaces);
 		return CS_VERTEX_DEFORMATION_OK;
 	} catch (...) {
 		return CS_VERTEX_DEFORMATION_ERROR;

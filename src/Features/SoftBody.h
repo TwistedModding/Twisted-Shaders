@@ -42,6 +42,9 @@ struct SoftBody : Feature
 	void PreDraw();
 	void EndDraw();
 
+	/** @brief Whether the Utility pass can draw curved triangles. */
+	static bool CanCurveUtility(uint32_t a_descriptor);
+
 	struct Settings
 	{
 		float PressureBlanch = 0.35f;
@@ -76,6 +79,20 @@ private:
 		kKinds
 	};
 
+	struct RecordPool
+	{
+		std::unique_ptr<Buffer> buffer;
+		uint32_t capacity = 0;
+		uint32_t epoch = 0;
+	};
+
+	struct RecordRange
+	{
+		std::optional<uint32_t> first;
+		uint32_t epoch = 0;
+		uint64_t uploaded = 0;
+	};
+
 	/// Mirrored by SoftBody::Shape in SoftBody.hlsli.
 	struct ShapeBufferData
 	{
@@ -94,12 +111,7 @@ private:
 		uint32_t vertexCount = 0;
 		uint32_t generation = 0;
 
-		uint32_t first = UINT32_MAX;
-		uint32_t epoch = 0;
-		uint64_t published = 0;
-		uint64_t uploaded = 0;
-		bool hasSurface = false;
-		bool settling = false;
+		std::array<RecordRange, kKinds> ranges;
 		std::unique_ptr<ConstantBuffer> shape;
 		ShapeBufferData shapeData{};
 		const void* skeleton = nullptr;
@@ -116,7 +128,8 @@ private:
 		uint64_t serial;
 		uint64_t previousSerial;
 		Slot* slot = nullptr;
-		uint32_t first = UINT32_MAX;
+		std::array<std::optional<uint32_t>, kKinds> first{};
+		bool settling = false;
 	};
 
 	// Hull and domain shader for one vertex shader variant; each null until its compile lands, or for good when it failed
@@ -139,8 +152,8 @@ private:
 
 	/** @brief Samples each provider once and resolves the frame's geometry owners. */
 	void BeginFrame();
-	/** @brief Creates the pools for CPU records. */
-	void MakePools(uint32_t a_records);
+	/** @brief Grows the pool for one kind of CPU record. */
+	void GrowPool(Kind a_kind, uint32_t a_records);
 	/** @brief Updates a range of a pool. */
 	void Upload(Kind a_kind, uint32_t a_first, uint32_t a_count, const void* a_records);
 	/** @brief Finds a published shape with the same vertex buffer and skeleton. */
@@ -152,10 +165,8 @@ private:
 	std::unordered_map<const void*, Slot> slots;
 	std::vector<const FrameShape*> byVertexBuffer;
 	std::vector<uint32_t> contactScratch;
-	std::array<std::unique_ptr<Buffer>, kKinds> pools;
+	std::array<RecordPool, kKinds> pools;
 	ID3D11Device* resourceDevice = nullptr;
-	uint32_t poolCapacity = 0;
-	uint32_t poolEpoch = 0;
 	uint32_t cardShapes = 0;
 	uint32_t sharedDraws = 0;
 	uint32_t sharedDrawsLastFrame = 0;
@@ -165,6 +176,7 @@ private:
 	bool pixelVariant = false;  // the pixel shader was switched too
 	bool curvePending = false;  // the shape bound for this draw has surface records
 	bool curveBound = false;
+	float curveStrength = 0.0f;
 	std::map<std::pair<RE::BSShader::Type, uint32_t>, CurveStages> curveStages;  // nodes stay put while their compiles run
 	Util::AsyncShaderSet curveShaders;
 	std::unique_ptr<ConstantBuffer> curveBuffer;

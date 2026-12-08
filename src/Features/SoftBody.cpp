@@ -33,7 +33,6 @@ namespace
 
 	constexpr const char* kPoolNames[] = { "SoftBody::Vertices", "SoftBody::Contacts", "SoftBody::Surfaces" };
 	constexpr UINT kRecordSizes[] = { sizeof(CSVertexDeformationVertex), sizeof(uint32_t), sizeof(CSVertexDeformationSurface) };
-	constexpr uint32_t kMaxPoolRecords = UINT_MAX / sizeof(CSVertexDeformationVertex);
 	constexpr float kMinPixelsPerSegment = 4.0f;
 	constexpr float kMaxPixelsPerSegment = 40.0f;
 	constexpr float kMaxSegments = 16.0f;
@@ -41,8 +40,8 @@ namespace
 	// A shadow map is cut finer than the screen: what its flat pieces miss of the curve must stay inside the shadow bias
 	constexpr float kShadowSegmentScale = 0.5f;
 
-	constexpr auto kCurvedUtilityPasses = static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderDepth) |
-	                                      static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmap);
+	constexpr auto kUtilityShadowMap = static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmap);
+	constexpr auto kCurvedUtilityPasses = static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderDepth) | kUtilityShadowMap;
 	// Utility passes that keep flat triangles: Utility.hlsl has no domain shader for them
 	constexpr auto kFlatUtilityPasses = static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderNormal) |
 	                                    static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::DebugShadowSplit) |
@@ -65,16 +64,13 @@ namespace
 			return static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SoftBody);
 		}
 	}
+}
 
-	/** @brief Whether a Utility descriptor is the depth pass or a flat-projection shadow map pass, the ones drawn curved. */
-	bool IsDepthOrFlatShadowPass(uint32_t a_descriptor, bool& o_shadowMap)
-	{
-		using enum SIE::ShaderCache::UtilityShaderFlags;
-		o_shadowMap = (a_descriptor & static_cast<uint32_t>(RenderShadowmap)) != 0;
-		// The paraboloid bit means something else outside a shadow map pass
-		const bool paraboloid = o_shadowMap && (a_descriptor & static_cast<uint32_t>(RenderShadowmapPb)) != 0;
-		return (a_descriptor & kCurvedUtilityPasses) && !(a_descriptor & kFlatUtilityPasses) && !paraboloid;
-	}
+bool SoftBody::CanCurveUtility(uint32_t a_descriptor)
+{
+	// The paraboloid bit only selects a projection in a shadow map pass.
+	constexpr auto paraboloid = kUtilityShadowMap | static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmapPb);
+	return (a_descriptor & kCurvedUtilityPasses) && !(a_descriptor & kFlatUtilityPasses) && (a_descriptor & paraboloid) != paraboloid;
 }
 
 struct SoftBody::Hooks
@@ -212,12 +208,12 @@ void SoftBody::BeginFrame()
 	shapes.clear();
 	byVertexBuffer.clear();
 	sharedDrawsLastFrame = std::exchange(sharedDraws, 0);
+	curveStrength = settings.Curved && settings.CurveStrength > 0.0f ? std::min(settings.CurveStrength, 1.0f) : 0.0f;
 
 	auto* device = globals::d3d::device;
 	if (device != resourceDevice) {
 		ClearShaderCache();
 		pools = {};
-		poolCapacity = 0;
 		slots.clear();
 		curveBuffer.reset();
 		curveBufferData = {};
@@ -236,9 +232,13 @@ void SoftBody::BeginFrame()
 		publications = SoftBodyProviders::Snapshot();
 	}
 
+	const auto findPreviousPublication = [&previous](uint64_t a_provider) {
+		const auto prior = std::ranges::lower_bound(previous, a_provider, {}, [](const auto& a_publication) { return a_publication->provider; });
+		return prior != previous.end() && (*prior)->provider == a_provider ? prior->get() : nullptr;
+	};
 	for (const auto& publication : publications) {
-		const auto prior = std::ranges::lower_bound(previous, publication->provider, {}, [](const auto& a_publication) { return a_publication->provider; });
-		const uint64_t previousSerial = prior != previous.end() && (*prior)->provider == publication->provider ? (*prior)->serial : 0;
+		const auto* prior = findPreviousPublication(publication->provider);
+		const uint64_t previousSerial = prior ? prior->serial : 0;
 		for (const auto& shape : publication->shapes)
 			shapes.push_back({ &shape, publication->provider, publication->serial, previousSerial });
 	}
@@ -251,13 +251,9 @@ void SoftBody::BeginFrame()
 	});
 	shapes.erase(std::ranges::unique(shapes, {}, byGeometry).begin(), shapes.end());
 
-	uint32_t records = 0;
+	std::array<uint32_t, kKinds> records{};
 	for (auto& entry : shapes) {
 		const auto& shape = *entry.shape;
-		const bool pooled = !shape.vertexView || !shape.surfaces.empty();
-		if (pooled && shape.vertexCount > kMaxPoolRecords - records)
-			continue;
-
 		auto& slot = slots[shape.geometry];
 		if (slot.provider != entry.provider || slot.vertexCount != shape.vertexCount || slot.generation != shape.generation) {
 			slot = {};
@@ -265,22 +261,67 @@ void SoftBody::BeginFrame()
 			slot.vertexCount = shape.vertexCount;
 			slot.generation = shape.generation;
 		}
+		entry.settling = shape.rest && entry.serial != entry.previousSerial && entry.previousSerial != 0 &&
+		                 slot.ranges[kVertices].uploaded == entry.previousSerial && slot.lastDrawn == frame - 1;
+		const bool needsRecords[kKinds] = { !shape.vertices.empty() || entry.settling, !shape.contacts.empty(), shape.surfaces != nullptr };
+		bool fits = true;
+		for (size_t kind = 0; kind < kKinds; ++kind) {
+			if (!needsRecords[kind])
+				continue;
+			if (shape.vertexCount > UINT_MAX / kRecordSizes[kind] - records[kind]) {
+				fits = false;
+				break;
+			}
+			entry.first[kind] = records[kind];
+		}
+		if (!fits)
+			continue;
+
 		slot.seen = frame;
 		entry.slot = &slot;
-		if (pooled) {
-			entry.first = records;
-			records += shape.vertexCount;
+		for (size_t kind = 0; kind < kKinds; ++kind) {
+			if (needsRecords[kind])
+				records[kind] += shape.vertexCount;
 		}
 	}
 	std::erase_if(slots, [this](const auto& a_slot) { return a_slot.second.seen != frame; });
-	if (records > poolCapacity)
-		MakePools(records);
+	for (size_t kind = 0; kind < kKinds; ++kind) {
+		if (records[kind] > pools[kind].capacity)
+			GrowPool(static_cast<Kind>(kind), records[kind]);
+	}
 	std::erase_if(shapes, [this](const FrameShape& a_entry) {
-		return !a_entry.slot || (a_entry.first != UINT32_MAX && a_entry.first + a_entry.shape->vertexCount > poolCapacity);
+		if (!a_entry.slot)
+			return true;
+		for (size_t kind = 0; kind < kKinds; ++kind) {
+			if (a_entry.first[kind] && *a_entry.first[kind] + a_entry.shape->vertexCount > pools[kind].capacity) {
+				a_entry.slot->ranges = {};
+				return true;
+			}
+		}
+		return false;
 	});
 
 	cardShapes = 0;
-	for (const auto& entry : shapes) {
+	for (auto& entry : shapes) {
+		auto& ranges = entry.slot->ranges;
+		for (size_t kind = 0; kind < kKinds; ++kind) {
+			auto& range = ranges[kind];
+			if (range.first != entry.first[kind] || range.epoch != pools[kind].epoch)
+				range = { entry.first[kind], pools[kind].epoch };
+		}
+		auto& vertices = ranges[kVertices];
+		if (entry.settling && !vertices.uploaded) {
+			// A moved REST range still needs the preceding CPU offsets for motion vectors.
+			const auto& oldShapes = findPreviousPublication(entry.provider)->shapes;
+			const auto old = std::ranges::find(oldShapes, entry.shape->geometry, &SoftBodyProviders::Shape::geometry);
+			if (old != oldShapes.end() && old->generation == entry.shape->generation && old->vertices.size() == entry.shape->vertexCount) {
+				Upload(kVertices, *vertices.first, entry.shape->vertexCount, old->vertices.data());
+				vertices.uploaded = entry.previousSerial;
+			} else {
+				entry.settling = false;
+			}
+		}
+
 		if (entry.shape->vertexBuffer)
 			byVertexBuffer.push_back(&entry);
 		cardShapes += entry.shape->vertexView.get() != nullptr;
@@ -297,31 +338,26 @@ void SoftBody::BeginFrame()
 	publishedShapes = static_cast<uint32_t>(shapes.size());
 }
 
-void SoftBody::MakePools(uint32_t a_records)
+void SoftBody::GrowPool(Kind a_kind, uint32_t a_records)
 try {
-	// Leave room for additional shapes before resizing the pools.
-	const auto capacity = std::min(kMaxPoolRecords, a_records + a_records / 2);
-	decltype(pools) next;
-
-	for (size_t kind = 0; kind < kKinds; ++kind) {
-		D3D11_BUFFER_DESC desc{};
-		desc.ByteWidth = kRecordSizes[kind] * capacity;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		desc.StructureByteStride = kRecordSizes[kind];
-		next[kind] = std::make_unique<Buffer>(desc, nullptr, kPoolNames[kind]);
-		next[kind]->CreateSRV(SoftBodyProviders::ViewOfRecords(capacity));
-	}
-	pools = std::move(next);
-	poolCapacity = capacity;
-	++poolEpoch;
+	const UINT stride = kRecordSizes[a_kind];
+	const auto capacity = std::min(UINT_MAX / stride, a_records + a_records / 2);
+	D3D11_BUFFER_DESC desc{};
+	desc.ByteWidth = stride * capacity;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+	desc.StructureByteStride = stride;
+	auto buffer = std::make_unique<Buffer>(desc, nullptr, kPoolNames[a_kind]);
+	buffer->CreateSRV(SoftBodyProviders::ViewOfRecords(capacity));
+	auto& pool = pools[a_kind];
+	pool = { std::move(buffer), capacity, pool.epoch + 1 };
 } catch (const std::exception& a_error) {
-	logger::warn("[Soft Body] Could not allocate buffers for {} CPU records: {}", a_records, a_error.what());
+	logger::warn("[Soft Body] Could not allocate {} for {} CPU records: {}", kPoolNames[a_kind], a_records, a_error.what());
 }
 
 void SoftBody::Upload(Kind a_kind, uint32_t a_first, uint32_t a_count, const void* a_records)
 {
-	const auto& pool = *pools[a_kind];
+	const auto& pool = *pools[a_kind].buffer;
 	const UINT stride = pool.desc.StructureByteStride;
 	const D3D11_BOX row{ a_first * stride, 0, 0, (a_first + a_count) * stride, 1, 1 };
 	globals::d3d::context->UpdateSubresource(pool.resource.get(), 0, &row, a_records, 0, 0);
@@ -357,42 +393,32 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	if (own)
 		slot.skeleton = skeleton;
 
-	const uint32_t first = entry->first == UINT32_MAX ? 0 : entry->first;
-	if (slot.first != first || slot.epoch != poolEpoch) {
-		slot.first = first;
-		slot.epoch = poolEpoch;
-		slot.published = 0;
-		slot.uploaded = 0;
-		slot.hasSurface = false;
+	auto& vertices = slot.ranges[kVertices];
+	auto& contacts = slot.ranges[kContacts];
+	auto& surfaces = slot.ranges[kSurfaces];
+	if (!shape.vertices.empty() && vertices.uploaded != entry->serial) {
+		Upload(kVertices, *vertices.first, shape.vertexCount, shape.vertices.data());
+		vertices.uploaded = entry->serial;
 	}
-	if (slot.published != entry->serial) {
-		slot.published = entry->serial;
-		slot.settling = shape.rest && slot.uploaded != 0 && slot.uploaded == entry->previousSerial;
-		if (!shape.vertices.empty()) {
-			Upload(kVertices, first, shape.vertexCount, shape.vertices.data());
-			slot.uploaded = entry->serial;
-		}
-		if (!shape.contacts.empty()) {
-			contactScratch.assign(shape.vertexCount, 0);
-			for (uint32_t i = 0; i < shape.vertexCount; ++i)
-				std::memcpy(&contactScratch[i], &shape.contacts[i], sizeof(CSVertexDeformationContact));
-			Upload(kContacts, first, shape.vertexCount, contactScratch.data());
-		}
-		if (shape.surfaces.empty()) {
-			slot.hasSurface = false;
-		} else if (!slot.hasSurface) {
-			Upload(kSurfaces, first, shape.vertexCount, shape.surfaces.data());
-			slot.hasSurface = true;
-		}
+	if (contacts.first && contacts.uploaded != entry->serial) {
+		contactScratch.assign(shape.vertexCount, 0);
+		for (uint32_t i = 0; i < shape.vertexCount; ++i)
+			std::memcpy(&contactScratch[i], &shape.contacts[i], sizeof(CSVertexDeformationContact));
+		Upload(kContacts, *contacts.first, shape.vertexCount, contactScratch.data());
+		contacts.uploaded = entry->serial;
+	}
+	if (surfaces.first && !surfaces.uploaded) {
+		Upload(kSurfaces, *surfaces.first, shape.vertexCount, shape.surfaces->data());
+		surfaces.uploaded = entry->serial;
 	}
 
 	const bool onCard = shape.vertexView.get() != nullptr;
 	const bool hasVertices = onCard || !shape.vertices.empty();
 	const bool hasContacts = shape.contactView.get() || !shape.contacts.empty();
+	const bool hasSurfaces = surfaces.first.has_value();
 	const bool repeated = entry->serial == entry->previousSerial;
 	const bool continued = slot.lastDrawn == frame - 1 || (slot.lastDrawn == frame && !slot.resetMotion);
-	const bool settling = slot.settling && !repeated && continued;
-	const uint32_t flags = (hasVertices ? kHasVertices : 0) | (hasContacts ? kHasContacts : 0) | (slot.hasSurface ? kHasSurfaces : 0) | (settling ? kSettling : 0);
+	const uint32_t flags = (hasVertices ? kHasVertices : 0) | (hasContacts ? kHasContacts : 0) | (hasSurfaces ? kHasSurfaces : 0) | (entry->settling ? kSettling : 0);
 	if (!flags)
 		return;
 
@@ -401,8 +427,7 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	auto* shaderCache = globals::shaderCache;
 	const auto type = a_shader.shaderType.get();
 	const uint32_t variantBit = GetVariantBit(type);
-	// Effect's pixel stage reads nothing of Soft Body, so its own pixel shader still matches the variant
-	const bool switchPixel = state->customPixelShader && type != RE::BSShader::Type::Effect;
+	const bool switchPixel = state->customPixelShader && type == RE::BSShader::Type::Lighting;
 	const auto* vertexShader = state->customVertexShader ? shaderCache->GetVertexShader(a_shader, state->modifiedVertexDescriptor | variantBit) : nullptr;
 	const auto* pixelShader = switchPixel ? shaderCache->GetPixelShader(a_shader, state->modifiedPixelDescriptor | variantBit) : nullptr;
 	if (!vertexShader || (switchPixel && !pixelShader))
@@ -418,9 +443,9 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	const ShapeBufferData shapeData{
 		shape.vertexCount,
 		flags | (repeated || slot.resetMotion ? kSettled : 0),
-		onCard ? shape.firstVertex : first,
-		onCard ? shape.firstContact : first,
-		first
+		onCard ? shape.firstVertex : vertices.first.value_or(0),
+		onCard ? shape.firstContact : contacts.first.value_or(0),
+		surfaces.first.value_or(0)
 	};
 	if (!slot.shape || std::memcmp(&shapeData, &slot.shapeData, sizeof(shapeData)) != 0) {
 		if (!slot.shape)
@@ -430,14 +455,10 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	}
 
 	ID3D11ShaderResourceView* views[kKinds] = {
-		shape.vertexView.get(),
-		shape.contactView.get(),
-		slot.hasSurface ? pools[kSurfaces]->srv.get() : nullptr
+		onCard ? shape.vertexView.get() : (vertices.first ? pools[kVertices].buffer->srv.get() : nullptr),
+		onCard ? shape.contactView.get() : (contacts.first ? pools[kContacts].buffer->srv.get() : nullptr),
+		hasSurfaces ? pools[kSurfaces].buffer->srv.get() : nullptr
 	};
-	if (!onCard) {
-		views[kVertices] = hasVertices || settling ? pools[kVertices]->srv.get() : nullptr;
-		views[kContacts] = hasContacts ? pools[kContacts]->srv.get() : nullptr;
-	}
 	auto* context = globals::d3d::context;
 	ID3D11Buffer* shapeBuffer = slot.shape->CB();
 	context->VSSetShaderResources(kRecordSlot, kKinds, views);
@@ -452,7 +473,7 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	variant = variantBit;
 	pixelVariant = pixelShader != nullptr;
 	bound = true;
-	curvePending = settings.Curved && slot.hasSurface;
+	curvePending = curveStrength > 0.0f && hasSurfaces;
 }
 
 const SoftBody::FrameShape* SoftBody::FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton)
@@ -499,9 +520,9 @@ void SoftBody::PreDraw()
 		return;
 	const auto type = shader->shaderType.get();
 	const uint32_t descriptor = state->modifiedVertexDescriptor;
-	bool shadowMap = false;
-	if (type == RE::BSShader::Type::Utility) {
-		if (!IsDepthOrFlatShadowPass(descriptor, shadowMap))
+	const bool utility = type == RE::BSShader::Type::Utility;
+	if (utility) {
+		if (!CanCurveUtility(descriptor))
 			return;
 	} else if (type != RE::BSShader::Type::Lighting) {
 		return;
@@ -523,11 +544,12 @@ void SoftBody::PreDraw()
 	UINT count = 1;
 	D3D11_VIEWPORT viewport{};
 	context->RSGetViewports(&count, &viewport);
+	const bool shadowMap = utility && (descriptor & kUtilityShadowMap) != 0;
 	const CurveBufferData data{
 		{ viewport.Width * 0.5f, viewport.Height * 0.5f },
 		std::clamp(settings.CurvePixelsPerSegment, kMinPixelsPerSegment, kMaxPixelsPerSegment) * (shadowMap ? kShadowSegmentScale : 1.0f),
 		kMaxSegments,
-		std::clamp(settings.CurveStrength, 0.0f, 1.0f)
+		curveStrength
 	};
 	if (std::memcmp(&data, &curveBufferData, sizeof(data)) != 0) {
 		curveBufferData = data;
