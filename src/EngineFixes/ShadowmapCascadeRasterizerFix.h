@@ -66,7 +66,8 @@ struct ShadowmapRasterizerFix : EngineFix
 
 	struct BSShadowDirectionalLight_RenderShadowmaps_RenderCascade
 	{
-		static void thunk(RE::BSShadowDirectionalLight* light, RE::BSShadowLight::ShadowmapDescriptor* descriptor, void* arg2, uint32_t flags);
+		/** @param a_descriptor The cascade's RE::BSShadowLight::ShadowmapDescriptor. */
+		static void thunk(RE::BSShadowDirectionalLight* light, void* a_descriptor, void* arg2, uint32_t flags);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 };

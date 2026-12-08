@@ -8,12 +8,13 @@ void ShadowmapRasterizerFix::Install()
 	gRasterStates = reinterpret_cast<RasterStateArray*>(REL::RelocationID(524748, 411363).address());
 }
 
-void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCascade::thunk(RE::BSShadowDirectionalLight* light, RE::BSShadowLight::ShadowmapDescriptor* descriptor, void* arg2, uint32_t flags)
+void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCascade::thunk(RE::BSShadowDirectionalLight* light, void* a_descriptor, void* arg2, uint32_t flags)
 {
-	// The engine stores the cascade index on the descriptor right before this call. Counting
-	// calls instead goes out of step when the cascade count changes while playing.
-	const uint cascade = std::min(descriptor->shadowmapIndex, maxCascades - 1);
+	// The descriptor names the cascade being drawn, so a skipped cascade cannot shift the states of the rest
+	const auto index = static_cast<RE::BSShadowLight::ShadowmapDescriptor*>(a_descriptor)->shadowmapIndex;
+	const uint cascade = std::min<uint>(index, maxCascades - 1);
 
+	// Clone from the engine's own states, never from a table that already holds a cascade's bias
 	static bool backedUp = false;
 	if (!backedUp) {
 		std::memcpy(backupGameRasterStates, *gRasterStates, sizeof(RasterStateArray));
@@ -26,13 +27,15 @@ void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCas
 		cloned[cascade] = true;
 	}
 
-	//Emplace
+	// The engine rebinds the raster state only when it is marked dirty; without the flag the
+	// previous cascade's (or the scene's) bias can stay bound
 	std::memcpy(*gRasterStates, shadowmapRasterStates[cascade], sizeof(RasterStateArray));
+	globals::game::stateUpdateFlags->set(RE::BSGraphics::DIRTY_RASTER_DEPTH_BIAS);
 
-	func(light, descriptor, arg2, flags);
+	func(light, a_descriptor, arg2, flags);
 
-	//Restore
 	std::memcpy(*gRasterStates, backupGameRasterStates, sizeof(RasterStateArray));
+	globals::game::stateUpdateFlags->set(RE::BSGraphics::DIRTY_RASTER_DEPTH_BIAS);
 }
 
 void ShadowmapRasterizerFix::GetUpdatedRasterDesc(D3D11_RASTERIZER_DESC& outputDesc, ShadowMapRasterizerDescriptor shadowmapDesc)
