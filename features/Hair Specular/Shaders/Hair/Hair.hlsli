@@ -268,6 +268,11 @@ namespace Hair
 		return saturate(lerp(float3(luminance, luminance, luminance), color, saturation));
 	}
 
+	float OcclusionToShadow(float occlusion)
+	{
+		return occlusion > 0.0 ? 1.0 - pow(occlusion, SharedData::hairSpecularSettings.SelfShadowExponent) : 1.0;
+	}
+
 	float HairSelfShadow(float3 positionWS, float3 lightDirWS, float noise)
 	{
 		if (!SharedData::hairSpecularSettings.EnableSelfShadow) {
@@ -281,15 +286,9 @@ namespace Hair
 		float3 lightDirVS = FrameBuffer::WorldToView(lightDirWS, false);
 		lightDirVS *= max(SharedData::hairSpecularSettings.SelfShadowScale * GAME_UNIT_TO_CM, 0.05);
 
-		// A ray only a few pixels long on screen can only hit the hair's own depth, so the march fades out with distance.
-		const float2 rayPixels = (FrameBuffer::ViewToUV(positionVS + lightDirVS) - FrameBuffer::ViewToUV(positionVS)) *
-		                         SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy;
-		const float coverage = smoothstep(stepCount, 4.0 * stepCount, length(rayPixels));
-
 		float stepSize = 1.0 / stepCount;
 
 		float3 ray = positionVS + lightDirVS * (noise - 0.5) * 2 * stepSize;
-		float shadow = 1.0;
 		int hitCount = 0;
 
 		[unroll(stepCount)] for (int i = 0; i < stepCount; ++i)
@@ -305,10 +304,15 @@ namespace Hair
 			}
 		}
 
-		if (hitCount > 0) {
-			shadow -= pow(abs((float)hitCount / (float)stepCount), SharedData::hairSpecularSettings.SelfShadowExponent);
-		}
-		return lerp(1.0, shadow, SharedData::hairSpecularSettings.SelfShadowStrength * coverage);
+		// Once the ray spans only a few pixels the march finds little but the hair's own depth, and the per-frame
+		// offset makes that flicker. Far hair instead counts as occluded by its own volume when the light is behind it
+		// as seen from the camera, which is what the march finds there on average.
+		const float rayPixels = length(lightDirVS) * 0.5 * FrameBuffer::CameraProj[1][1] *
+		                        SharedData::BufferDim.y * FrameBuffer::DynamicResolutionParams1.y / max(positionVS.z, 1.0);
+		const float marchWeight = smoothstep(stepCount, 4.0 * stepCount, rayPixels);
+		const float lightBehind = smoothstep(0.0, 0.5, dot(normalize(lightDirVS), normalize(positionVS)));
+		const float shadow = lerp(OcclusionToShadow(lightBehind), OcclusionToShadow((float)hitCount / (float)stepCount), marchWeight);
+		return lerp(1.0, shadow, SharedData::hairSpecularSettings.SelfShadowStrength);
 	}
 }
 #endif  //__HAIR_DEPENDENCY_HLSL__
