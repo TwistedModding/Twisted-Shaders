@@ -187,7 +187,6 @@ private:
 	uint32_t variant = 0;       // descriptor bit of the SOFT_BODY variants bound for this draw, 0 when none are
 	bool pixelVariant = false;  // the pixel shader was switched too
 	bool curvePending = false;  // the shape bound for this draw has surface records
-	bool curveBound = false;
 	float curveStrength = 0.0f;
 	std::map<std::pair<RE::BSShader::Type, uint32_t>, CurveStages> curveStages;  // nodes stay put while their compiles run
 	Util::AsyncShaderSet curveShaders;

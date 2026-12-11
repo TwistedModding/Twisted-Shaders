@@ -577,11 +577,11 @@ const SoftBody::CurveStages& SoftBody::GetCurveStages(const RE::BSShader& a_shad
 
 void SoftBody::PreDraw()
 {
-	if (!curvePending || curveBound)
+	auto* state = globals::state;
+	if (!curvePending || state->IsTessellating())
 		return;
 
 	// The stages take the vertex shader's output, so the draw must be using this build's vertex shader
-	auto* state = globals::state;
 	const auto* shader = state->currentShader;
 	if (!shader || !state->customVertexShader)
 		return;
@@ -595,22 +595,18 @@ void SoftBody::PreDraw()
 		return;
 	}
 
-	auto* context = globals::d3d::context;
-	D3D11_PRIMITIVE_TOPOLOGY topology;
-	context->IAGetPrimitiveTopology(&topology);
-	if (topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST)
-		return;
-
 	const auto& stages = GetCurveStages(*shader, descriptor);
 	if (!stages.hull || !stages.domain)
 		return;
 
 	if (!curveBuffer)
 		curveBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CurveBufferData>(), "SoftBody::Curve");
-	// Passes into the same target get the same values, so they cut an edge into the same pieces
+	// Edges are cut by their length in pixels of the target being drawn, the screen or a shadow map, which the
+	// engine's viewport for this draw gives. Passes into the same target get the same values, so they cut an
+	// edge into the same pieces.
 	UINT count = 1;
 	D3D11_VIEWPORT viewport{};
-	context->RSGetViewports(&count, &viewport);
+	globals::d3d::context->RSGetViewports(&count, &viewport);
 	const bool shadowMap = utility && (descriptor & kUtilityShadowMap) != 0;
 	const CurveBufferData data{
 		{ viewport.Width * 0.5f, viewport.Height * 0.5f },
@@ -623,25 +619,14 @@ void SoftBody::PreDraw()
 		curveBuffer->Update(&data, sizeof(data));
 	}
 
-	ID3D11Buffer* buffer = curveBuffer->CB();
-	context->HSSetShader(stages.hull.get(), nullptr, 0);
-	context->DSSetShader(stages.domain.get(), nullptr, 0);
-	context->HSSetConstantBuffers(0, 1, &buffer);
-	context->DSSetConstantBuffers(0, 1, &buffer);
-	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
-	curveBound = true;
+	state->BeginTessellation(stages.hull.get(), stages.domain.get(), curveBuffer->CB());
 }
 
 void SoftBody::EndDraw()
 {
 	curvePending = false;
+	globals::state->EndTessellation();
 	auto* context = globals::d3d::context;
-	if (curveBound) {
-		context->HSSetShader(nullptr, nullptr, 0);
-		context->DSSetShader(nullptr, nullptr, 0);
-		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-		curveBound = false;
-	}
 	if (bound) {
 		ID3D11ShaderResourceView* views[kKinds] = {};
 		ID3D11Buffer* shape = nullptr;
