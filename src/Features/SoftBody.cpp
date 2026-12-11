@@ -16,7 +16,6 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SoftBody::Settings,
 	PressureBlanch,
-	StretchSheen,
 	Curved,
 	CurvePixelsPerSegment,
 	CurveStrength)
@@ -135,10 +134,6 @@ void SoftBody::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("pressure_blanch_tooltip"), "How pale skin turns where something presses into it. Needs a plugin that publishes contact data."));
 	}
-	ImGui::SliderFloat(T(TKEY("stretch_sheen"), "Stretched Skin Sheen"), &settings.StretchSheen, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("stretch_sheen_tooltip"), "Stretched skin turns glossier and compressed skin duller by this much. Needs a plugin that publishes contact data."));
-	}
 }
 
 void SoftBody::DrawDebugSection()
@@ -191,7 +186,6 @@ SoftBody::CommonBufferData SoftBody::GetCommonBufferData() const
 {
 	return {
 		std::clamp(settings.PressureBlanch, 0.0f, 1.0f),
-		std::clamp(settings.StretchSheen, 0.0f, 1.0f),
 		static_cast<uint>(debugView)
 	};
 }

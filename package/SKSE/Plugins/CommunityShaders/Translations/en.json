@@ -4620,8 +4620,6 @@
     "feature.soft_body.pressure_blanch_tooltip": "How pale skin turns where something presses into it. Needs a plugin that publishes contact data.",
     "feature.soft_body.status_active": "Soft body plugin connected. Shapes published: {}",
     "feature.soft_body.status_idle": "No soft body plugin is publishing. This feature is idle.",
-    "feature.soft_body.stretch_sheen": "Stretched Skin Sheen",
-    "feature.soft_body.stretch_sheen_tooltip": "Stretched skin turns glossier and compressed skin duller by this much. Needs a plugin that publishes contact data.",
     "feature.sss.albedo_handling": "Albedo Handling",
     "feature.sss.base_profile": "Base Profile",
     "feature.sss.blur_radius": "Blur Radius",

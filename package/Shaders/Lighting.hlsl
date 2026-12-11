@@ -2254,7 +2254,14 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #	endif
 
 #	if defined(SOFT_BODY) && defined(SKINNED)
-	SoftBody::ShadeContact(baseColor.xyz, glossiness, input.SoftBodyContact);
+	// Skin as Subsurface Scattering finds it: the face and skin tint techniques keep the skin mask in the
+	// diffuse alpha. Beast races' fur and scales do not blanch.
+	float contactSkin = 0.0;
+#		if defined(SKIN)
+	if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace))
+		contactSkin = saturate(baseColor.a);
+#		endif
+	SoftBody::ShadeContact(baseColor.xyz, input.SoftBodyContact, contactSkin);
 #	endif
 
 #	if defined(BODY_FLUIDS_PS)

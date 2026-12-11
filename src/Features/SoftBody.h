@@ -49,7 +49,6 @@ struct SoftBody : Feature
 	struct Settings
 	{
 		float PressureBlanch = 0.35f;
-		float StretchSheen = 0.25f;
 		bool Curved = true;
 		float CurvePixelsPerSegment = 10.0f;
 		float CurveStrength = 0.75f;
@@ -59,9 +58,8 @@ struct SoftBody : Feature
 	struct alignas(16) CommonBufferData
 	{
 		float PressureBlanch;
-		float StretchSheen;
 		uint DebugView;
-		float pad;
+		float pad[2];
 	};
 	STATIC_ASSERT_ALIGNAS_16(CommonBufferData);
 

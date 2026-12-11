@@ -1,6 +1,8 @@
 #ifndef __SOFT_BODY_HLSLI__
 #define __SOFT_BODY_HLSLI__
 
+#include "Common/Color.hlsli"
+
 // Per-vertex deformation from a provider (include/CSVertexDeformationAPI.h). SOFT_BODY is defined only
 // for the variants the Soft Body feature switches to for the Lighting, Utility and Effect draws of a
 // published shape, with that shape's records bound. Only skinned shapes are published.
@@ -232,9 +234,10 @@ namespace SoftBody
 #	endif  // SOFT_BODY_CURVE
 
 #	if defined(PSHADER)
-	// Shades skin by what the plugin says touches it. contact.xyz as in the vertex stage; w is 1 on a
-	// shape the plugin publishes.
-	void ShadeContact(inout float3 baseColor, inout float glossiness, float4 contact)
+	// Shades skin by what the plugin says presses on it. contact.xyz as in the vertex stage; w is 1 on a
+	// shape the plugin publishes. skin: 0 .. 1, how much of the pixel is skin. The debug views show every
+	// published shape.
+	void ShadeContact(inout float3 baseColor, float4 contact, float skin)
 	{
 		if (contact.w < 0.5)
 			return;
@@ -250,10 +253,8 @@ namespace SoftBody
 			return;
 
 		// Pressing pushes the blood out of skin: paler and less saturated
-		float pale = dot(baseColor, float3(0.2126, 0.7152, 0.0722));
-		baseColor = lerp(baseColor, lerp(baseColor, pale, 0.6) * 1.15, contact.x * SharedData::softBodySettings.PressureBlanch);
-		// Stretched skin is smoother, compressed skin duller
-		glossiness = saturate(glossiness * (1.0 + contact.y * SharedData::softBodySettings.StretchSheen));
+		float pale = Color::RGBToLuminance(baseColor);
+		baseColor = lerp(baseColor, lerp(baseColor, pale, 0.6) * 1.15, contact.x * skin * SharedData::softBodySettings.PressureBlanch);
 	}
 #	endif  // PSHADER
 }

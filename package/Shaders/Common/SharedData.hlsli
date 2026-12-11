@@ -676,9 +676,8 @@ namespace SharedData
 	struct SoftBodySettings
 	{
 		float PressureBlanch;  // 0 .. 1: how pale fully pressed skin turns
-		float StretchSheen;    // 0 .. 1: how much glossier fully stretched skin is
 		uint DebugView;        // 0 off, 1 pressure, 2 stretch, 3 curve weight
-		float pad;
+		float2 pad;
 	};
 
 	struct BodyFluidsSettings
