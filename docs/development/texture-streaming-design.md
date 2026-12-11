@@ -145,7 +145,7 @@ textures at load is present (RaceMenu, Material Swapper Framework). Unnamed text
 In this repository, code that keeps or reads an engine texture's SRV or texels outside the
 normal bind path, and so must either be excluded by texture or made to re-read after a swap:
 `LODShadows.cpp:723` (holds a `com_ptr` to the SRV), `LandscapeSeamsFix.cpp:149`,
-`GrassBucketCulling.cpp:101`, `FurShells.cpp:637`, `UnifiedWater/Flowmap.cpp`,
+`GrassBucketCulling.cpp:101`, `UnifiedWater/Flowmap.cpp`,
 `CSEditor/Weather/PrecipitationWidget.cpp`. TruePBR and Terrain Helper bind through
 `rendererTexture` each draw and need nothing.
 

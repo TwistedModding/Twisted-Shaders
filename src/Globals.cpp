@@ -14,7 +14,6 @@
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
 #include "Features/FootstepParticles.h"
-#include "Features/FurShells.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -139,7 +138,6 @@ namespace globals
 		LODShadows lodShadows{};
 		FootstepParticles footstepParticles{};
 		SnowCover snowCover{};
-		FurShells furShells{};
 
 		namespace llf
 		{

@@ -14,7 +14,6 @@
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
 #include "Features/FootstepParticles.h"
-#include "Features/FurShells.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -311,7 +310,6 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::lodShadows,
 		&globals::features::footstepParticles,
 		&globals::features::snowCover,
-		&globals::features::furShells,
 		// Last, so its PostSetupResources runs after every other feature has read the engine's render targets.
 		&globals::features::vramSaver
 	};

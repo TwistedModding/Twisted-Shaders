@@ -58,7 +58,6 @@ struct CloudRelight;
 struct LODShadows;
 struct FootstepParticles;
 struct SnowCover;
-struct FurShells;
 
 class State;
 class Deferred;
@@ -174,7 +173,6 @@ namespace globals
 		extern LODShadows lodShadows;
 		extern FootstepParticles footstepParticles;
 		extern SnowCover snowCover;
-		extern FurShells furShells;
 
 	}
 

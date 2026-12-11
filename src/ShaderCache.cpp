@@ -885,12 +885,6 @@ namespace SIE
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::LandscapeSeams)) != 0) {
 				defines[lastIndex++] = { "LANDSCAPE_SEAMS", nullptr };
 			}
-			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::FurShells)) != 0) {
-				defines[lastIndex++] = { "FUR_SHELLS", nullptr };
-				if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::FurShellsDepth)) != 0) {
-					defines[lastIndex++] = { "FUR_SHELLS_DEPTH", nullptr };
-				}
-			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody)) != 0) {
 				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
 			}
