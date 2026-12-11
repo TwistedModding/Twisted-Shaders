@@ -130,11 +130,26 @@ public:
 	/**
 	 * @brief Begins a named GPU/CPU timing pass within the current frame.
 	 * @param name Pass identifier (e.g. "Feature::PassName"). Implicitly calls BeginFrame if needed.
+	 * @note Passes nest: the enclosing pass stops timing until the inner one ends, so neither row includes the other.
 	 */
 	void BeginPass(std::string_view name);
 
 	/** @brief Ends the current timing pass and records the CPU/GPU timestamps. */
 	void EndPass();
+
+	/** @brief Times a pass for the lifetime of the object. */
+	class ScopedPass
+	{
+	public:
+		ScopedPass(Profiler& a_profiler, std::string_view a_name) :
+			profiler(a_profiler) { profiler.BeginPass(a_name); }
+		~ScopedPass() { profiler.EndPass(); }
+		ScopedPass(const ScopedPass&) = delete;
+		ScopedPass& operator=(const ScopedPass&) = delete;
+
+	private:
+		Profiler& profiler;
+	};
 
 	/**
 	 * @brief Records a zero sample for a pass skipped on purpose this frame, so its row reads 0 instead of its last cost.
@@ -210,6 +225,11 @@ public:
 	}
 
 private:
+	/** @brief Starts a timer for the named pass, if the frame has one left. */
+	void OpenTimer(std::string_view name);
+	/** @brief Records the open timer, if any. */
+	void CloseTimer();
+
 	/** @brief Pass names marked skipped for one frame. The string slots are reused, so marking allocates only on first use. */
 	struct SkipMarks
 	{
@@ -247,6 +267,8 @@ private:
 	bool initialized = false;
 	bool frameActive = false;
 	bool passOpen = false;
+	// Names of the passes begun and not yet ended, innermost last
+	std::vector<std::string> passStack;
 	// Ring was full at BeginFrame; the whole frame is unprofiled.
 	bool frameSkipped = false;
 	static double QpcTicksToMs();

@@ -4,6 +4,7 @@
 
 #include "../I18n/I18n.h"
 #include "Globals.h"
+#include "Profiler.h"
 #include "ShaderCache.h"
 #include "SoftBodyProviders.h"
 #include "State.h"
@@ -425,6 +426,8 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	EndDraw();
 	if (const uint current = globals::state->frameCount; frame != current) {
 		frame = current;
+		// Runs inside the first draw of the frame, so it is timed apart from whichever pass made that draw
+		const Profiler::ScopedPass timing(*globals::profiler, "SoftBody::Frame");
 		BeginFrame();
 	}
 	if (shapes.empty())
@@ -453,21 +456,28 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	auto& vertices = slot.ranges[kVertices];
 	auto& contacts = slot.ranges[kContacts];
 	auto& surfaces = slot.surface;
-	if (!shape.vertices.empty() && vertices.uploaded != entry->serial) {
+	const bool uploadVertices = !shape.vertices.empty() && vertices.uploaded != entry->serial;
+	const bool uploadContacts = contacts.first && contacts.uploaded != entry->serial;
+	const bool uploadSurfaces = surfaces.first && !surfaces.uploaded;
+	std::optional<Profiler::ScopedPass> uploadTiming;
+	if (uploadVertices || uploadContacts || uploadSurfaces)
+		uploadTiming.emplace(*globals::profiler, "SoftBody::Upload");
+	if (uploadVertices) {
 		Upload(kVertices, *vertices.first, shape.vertexCount, shape.vertices.data());
 		vertices.uploaded = entry->serial;
 	}
-	if (contacts.first && contacts.uploaded != entry->serial) {
+	if (uploadContacts) {
 		contactScratch.assign(shape.vertexCount, 0);
 		for (uint32_t i = 0; i < shape.vertexCount; ++i)
 			std::memcpy(&contactScratch[i], &shape.contacts[i], sizeof(CSVertexDeformationContact));
 		Upload(kContacts, *contacts.first, shape.vertexCount, contactScratch.data());
 		contacts.uploaded = entry->serial;
 	}
-	if (surfaces.first && !surfaces.uploaded) {
+	if (uploadSurfaces) {
 		Upload(kSurfaces, *surfaces.first, shape.vertexCount, shape.surfaces->data());
 		surfaces.uploaded = true;
 	}
+	uploadTiming.reset();
 
 	const bool onCard = shape.vertexView.get() != nullptr;
 	const bool hasVertices = onCard || !shape.vertices.empty();

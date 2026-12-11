@@ -119,21 +119,46 @@ void Profiler::BeginPass(std::string_view name)
 	if (!frameActive)
 		BeginFrame();
 
-	if (frameActive) {
-		auto& frame = frames[writeFrame];
-		if (frame.activeCount < kMaxTimers) {
-			auto& timer = frame.timers[frame.activeCount];
-			timer.name.assign(name);
-			context->End(timer.begin.get());
-			QueryPerformanceCounter(&timer.cpuBegin);
-			passOpen = true;
-		} else {
-			frame.overflowed = true;
-		}
-	}
+	// A pass begun inside another splits it, so each reports only its own time
+	CloseTimer();
+	passStack.emplace_back(name);
+	OpenTimer(name);
 
 	if (beginPerfEvent)
 		beginPerfEvent(name);
+}
+
+void Profiler::OpenTimer(std::string_view name)
+{
+	if (!frameActive)
+		return;
+	auto& frame = frames[writeFrame];
+	if (frame.activeCount < kMaxTimers) {
+		auto& timer = frame.timers[frame.activeCount];
+		timer.name.assign(name);
+		context->End(timer.begin.get());
+		QueryPerformanceCounter(&timer.cpuBegin);
+		passOpen = true;
+	} else {
+		frame.overflowed = true;
+	}
+}
+
+void Profiler::CloseTimer()
+{
+	if (!frameActive)
+		return;
+	auto& frame = frames[writeFrame];
+	if (frame.activeCount < kMaxTimers && std::exchange(passOpen, false)) {
+		auto& timer = frame.timers[frame.activeCount];
+
+		LARGE_INTEGER cpuEnd;
+		QueryPerformanceCounter(&cpuEnd);
+		timer.cpuMs = static_cast<float>(static_cast<double>(cpuEnd.QuadPart - timer.cpuBegin.QuadPart) * cpuTicksToMs);
+
+		context->End(timer.end.get());
+		frame.activeCount++;
+	}
 }
 
 void Profiler::EndPass()
@@ -141,18 +166,12 @@ void Profiler::EndPass()
 	if (!initialized || !context)
 		return;
 
-	if (frameActive) {
-		auto& frame = frames[writeFrame];
-		if (frame.activeCount < kMaxTimers && std::exchange(passOpen, false)) {
-			auto& timer = frame.timers[frame.activeCount];
-
-			LARGE_INTEGER cpuEnd;
-			QueryPerformanceCounter(&cpuEnd);
-			timer.cpuMs = static_cast<float>(static_cast<double>(cpuEnd.QuadPart - timer.cpuBegin.QuadPart) * cpuTicksToMs);
-
-			context->End(timer.end.get());
-			frame.activeCount++;
-		}
+	CloseTimer();
+	if (!passStack.empty()) {
+		passStack.pop_back();
+		// Times of one name add up within a frame, so the outer pass carries on under its own name
+		if (!passStack.empty())
+			OpenTimer(passStack.back());
 	}
 
 	if (endPerfEvent)
@@ -190,6 +209,8 @@ void Profiler::EndFrame()
 	if (!initialized || !context)
 		return;
 
+	// A pass left open must not wrap the next frame's passes
+	passStack.clear();
 	// Marks no frame took belong to a frame that recorded nothing.
 	pendingSkipped.count = 0;
 	frameCounter.fetch_add(1, std::memory_order_relaxed);

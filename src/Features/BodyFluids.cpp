@@ -558,14 +558,6 @@ namespace
 		std::array<ID3D11ShaderResourceView*, kStrandSlots> resources{};
 		ID3D11Buffer* buffer = nullptr;
 	};
-
-	struct FluidGpuPass
-	{
-		explicit FluidGpuPass(std::string_view a_name) { globals::profiler->BeginPass(a_name); }
-		~FluidGpuPass() { globals::profiler->EndPass(); }
-		FluidGpuPass(const FluidGpuPass&) = delete;
-		FluidGpuPass& operator=(const FluidGpuPass&) = delete;
-	};
 }
 
 struct BodyFluids::Hooks
@@ -2427,7 +2419,7 @@ void BodyFluids::CastFlights()
 		const bool searching = shader == landCS;
 		if (!skin || (searching && !flights))
 			continue;
-		const FluidGpuPass timing(searching ? "BodyFluids::LandingAtlas" : "BodyFluids::LandingProbe");
+		const Profiler::ScopedPass timing(*globals::profiler, searching ? "BodyFluids::LandingAtlas" : "BodyFluids::LandingProbe");
 		context->CSSetShader(shader, nullptr, 0);
 		for (auto [film, data] : targets) {
 			data.Count = searching ? flights : records;
@@ -2447,7 +2439,7 @@ void BodyFluids::CastFlights()
 
 	// And everything else, in the frame's depth: whose pixel it meets is in the mask the last frame drew
 	if (ground) {
-		const FluidGpuPass timing("BodyFluids::GroundSweep");
+		const Profiler::ScopedPass timing(*globals::profiler, "BodyFluids::GroundSweep");
 		const auto& frameBuffer = globals::game::frameBufferCached;
 		const auto& resolution = frameBuffer.GetDynamicResolutionParams1();
 		const auto* graphics = globals::game::graphicsState;
@@ -2998,7 +2990,7 @@ void BodyFluids::Prepass()
 	context->PSSetShaderResources(kFilmSlot, 1, &noFilm);
 
 	ID3D11Buffer* buffer = splatBuffer->CB();
-	const FluidGpuPass timing("BodyFluids::FilmSplat");
+	const Profiler::ScopedPass timing(*globals::profiler, "BodyFluids::FilmSplat");
 	context->CSSetShader(splatCS, nullptr, 0);
 	context->CSSetConstantBuffers(0, 1, &buffer);
 	for (auto& film : films) {
@@ -3277,7 +3269,7 @@ void BodyFluids::ReplayIntoAtlas(UINT a_indexCount, UINT a_startIndex, INT a_bas
 	const SavedState saved(context);
 	auto& film = films[replaying];
 	ID3D11RenderTargetView* atlases[2]{ film.atlas->rtv.get(), film.atlasPrevious->rtv.get() };
-	const FluidGpuPass timing("BodyFluids::AtlasReplay");
+	const Profiler::ScopedPass timing(*globals::profiler, "BodyFluids::AtlasReplay");
 	if (film.atlasFrame != frame) {
 		film.previousAtlasCamera = previousCamera;
 		film.atlasInterval = frameDelta;
@@ -3371,7 +3363,7 @@ void BodyFluids::ReplayOwner(UINT a_indexCount, UINT a_startIndex, INT a_baseVer
 	context->PSSetShader(pixelShader, nullptr, 0);
 	context->OMSetBlendState(ownerBlend.get(), factor, UINT_MAX);
 	context->OMSetDepthStencilState(ownerDepthState.get(), 0);
-	const FluidGpuPass timing("BodyFluids::OwnerReplay");
+	const Profiler::ScopedPass timing(*globals::profiler, "BodyFluids::OwnerReplay");
 	Hooks::ID3D11DeviceContext_DrawIndexed::func(context, a_indexCount, a_startIndex, a_baseVertex);
 }
 
@@ -3517,7 +3509,7 @@ void BodyFluids::CompositeTransmission(ID3D11Texture2D* a_scene, ID3D11Unordered
 		return;
 
 	auto* context = globals::d3d::context;
-	const FluidGpuPass timing("BodyFluids::Transmission");
+	const Profiler::ScopedPass timing(*globals::profiler, "BodyFluids::Transmission");
 	const auto [width, height] = transmission.viewport;
 	const D3D11_BOX region{ 0, 0, 0, width, height, 1 };
 	context->CopySubresourceRegion(transmission.sceneCopy->resource.get(), 0, 0, 0, 0, a_scene, 0, &region);
@@ -3654,7 +3646,7 @@ void BodyFluids::DrawStrands(size_t a_film)
 			return;
 		data.SegmentOffset = a_batch.offset;
 		strandBuffer->Update(data);
-		const FluidGpuPass timing("BodyFluids::StrandDraw");
+		const Profiler::ScopedPass timing(*globals::profiler, "BodyFluids::StrandDraw");
 		context->DrawIndexedInstanced(kStrandIndices, a_batch.count, 0, 0, 0);
 		++strandDraws;
 		++tallyDraws;
