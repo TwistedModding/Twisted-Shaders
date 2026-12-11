@@ -570,17 +570,24 @@ void LODShadows::HashGeometry(RE::BSGeometry* a_geometry)
 	}
 }
 
-void LODShadows::Collect(RE::NiAVObject* a_object, bool a_ignoreAppCulling, bool a_loadedObject)
+void LODShadows::Collect(RE::NiAVObject* a_object, GeometrySource a_source)
 {
 	if (!a_object)
 		return;
-	if (!a_ignoreAppCulling && a_object->GetAppCulled())
+	if ((a_source == GeometrySource::LoadedTerrain || a_source == GeometrySource::LoadedObject) && a_object->GetAppCulled())
 		return;
 	if (auto node = a_object->AsNode()) {
 		for (auto& child : node->GetChildren())
-			Collect(child.get(), a_ignoreAppCulling, a_loadedObject);
+			Collect(child.get(), a_source);
 	} else if (auto geometry = a_object->AsGeometry()) {
-		if (a_loadedObject) {
+		if (a_source == GeometrySource::LODTerrain) {
+			// Paper maps hang flat artwork under the terrain LOD root, above the world
+			using enum RE::BSShaderProperty::EShaderPropertyFlag;
+			const auto* property = geometry->GetGeometryRuntimeData().shaderProperty.get();
+			if (!property || property->flags.none(kLODLandscape, kCastShadows))
+				return;
+			terrainAvailable |= property->flags.any(kLODLandscape);
+		} else if (a_source == GeometrySource::LoadedObject) {
 			const auto* property = geometry->GetGeometryRuntimeData().shaderProperty.get();
 			if (!property || !property->material || property->material->GetType() != RE::BSShaderMaterial::Type::kLighting ||
 				!property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kZBufferWrite) ||
@@ -595,8 +602,8 @@ void LODShadows::Collect(RE::NiAVObject* a_object, bool a_ignoreAppCulling, bool
 
 void LODShadows::CollectTerrain()
 {
-	Collect(GetLODLandRoot(), true);
-	terrainAvailable = !visibleGeometry.empty();
+	terrainAvailable = false;
+	Collect(GetLODLandRoot(), GeometrySource::LODTerrain);
 	landBounds = float4{};
 	if (const auto grid = Util::GetExteriorGrid()) {
 		const auto* tes = globals::game::tes;
@@ -606,7 +613,7 @@ void LODShadows::CollectTerrain()
 			for (uint32_t y = 0; y < grid->width; ++y) {
 				if (const auto* land = Util::GetLoadedLand(*grid, x, y))
 					for (auto* mesh : land->loadedData->mesh)
-						Collect(mesh);
+						Collect(mesh, GeometrySource::LoadedTerrain);
 			}
 		}
 	}
@@ -646,7 +653,7 @@ void LODShadows::CollectLoadedObjects(bool a_fullWalk)
 				lodGeometrySeeded = true;
 			}
 			const auto first = visibleGeometry.size();
-			Collect(root, false, true);
+			Collect(root, GeometrySource::LoadedObject);
 			entry.root.reset(root);
 			entry.culled = culled;
 			entry.geometry.assign(visibleGeometry.begin() + first, visibleGeometry.end());
@@ -1254,11 +1261,11 @@ void LODShadows::CollectScene(bool a_refreshLoaded, bool a_fullWalk)
 		sourceHashes[0] = sceneHash;
 		geometryCounts[0] = uint32_t(visibleGeometry.size());
 		sceneHash = kHashSeed;
-		Collect(GetLODObjectRoot(), true);
+		Collect(GetLODObjectRoot(), GeometrySource::DistantObjectOrTree);
 		sourceHashes[1] = sceneHash;
 		geometryCounts[1] = uint32_t(visibleGeometry.size()) - geometryCounts[0];
 		sceneHash = kHashSeed;
-		Collect(GetLODTreeRoot(), true);
+		Collect(GetLODTreeRoot(), GeometrySource::DistantObjectOrTree);
 		sourceHashes[2] = sceneHash;
 		geometryCounts[2] = uint32_t(visibleGeometry.size()) - geometryCounts[0] - geometryCounts[1];
 	}
