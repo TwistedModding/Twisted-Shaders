@@ -138,6 +138,47 @@ namespace SnowCover
 		return distMult * saturate(mult + weatherMult) * smoothstep(SharedData::snowCoverSettings.minAngle, SharedData::snowCoverSettings.maxAngle, worldNormal.z);
 	}
 
+#	if !defined(LANDSCAPE) && !defined(SKINNED)
+	static const float LandscapeCellSize = 4096.0;
+	static const uint NoLandscape = 0;
+	static const uint PBRLandscape = 2;
+	static const uint MixedLandscape = 3;
+	StructuredBuffer<uint> LandscapeMaterials : register(t46);
+
+	/** @brief Whether the terrain under a world position is PBR, so objects and LOD take the snow albedo the terrain shader would use. */
+	bool UsesPBRLandscape(float2 worldPosition, bool nativePBR)
+	{
+		uint mode = SharedData::snowCoverSettings.LandscapeMaterialMode;
+		bool usesPBR = mode == PBRLandscape || (mode == NoLandscape && nativePBR);
+		[branch] if (mode == MixedLandscape)
+		{
+			int width = SharedData::snowCoverSettings.LandscapeGridWidth;
+			int2 cell = clamp(int2(floor(worldPosition / LandscapeCellSize)) - SharedData::snowCoverSettings.LandscapeGridOrigin, 0, width - 1);
+			usesPBR = LandscapeMaterials[cell.y * width + cell.x] != 0;
+		}
+		return usesPBR;
+	}
+#	endif
+
+	float3 SurfaceSnowAlbedo(float3 sampleColor, float3 materialAlbedo, float2 worldPosition)
+	{
+		float3 albedo = materialAlbedo;
+#	if !defined(LANDSCAPE) && !defined(SKINNED)
+#		if defined(TRUE_PBR)
+		[branch] if (!UsesPBRLandscape(worldPosition, true))
+		{
+			albedo = Color::LambertAlbedo(ColorManagement::DiffuseToWorking(TransferFunctions::LinearToGamma22(sampleColor)));
+		}
+#		else
+		[branch] if (UsesPBRLandscape(worldPosition, false))
+		{
+			albedo = Color::LinearToPBRMaterial(Color::LambertAlbedo(ColorManagement::DiffuseToWorking(sampleColor, true)));
+		}
+#		endif
+#	endif
+		return albedo;
+	}
+
 	void ApplySnowFoliageBase(inout float3 color, float3 worldNormal, float3 p, float env_mult, float mult)
 	{
 		[branch] if (mult > 0)
@@ -153,7 +194,8 @@ namespace SnowCover
 			return;
 		float2 uv = frac(SharedData::snowCoverSettings.UVScale * (p.xy + worldNormal.xy) / TextureWorldScale);
 		float3 snowSample = SnowAlbedo.Sample(SampColorSampler, uv).rgb;
-		float3 diffuse = Diffuse(snowSample) * SharedData::snowCoverSettings.MainTint.rgb * Color::PBRLightingScale;
+		// Legacy plants on PBR terrain take the snow albedo the terrain uses, and the reverse
+		float3 diffuse = SurfaceSnowAlbedo(snowSample, Diffuse(snowSample), p.xy) * SharedData::snowCoverSettings.MainTint.rgb * Color::PBRLightingScale;
 		color = lerp(color, diffuse, mult);
 	}
 
@@ -232,47 +274,6 @@ namespace SnowCover
 		alt = alt_mult > main_mult;
 		uv = frac(SharedData::snowCoverSettings.UVScale * (p.xy / TextureWorldScale + worldNormal.xy * disp));
 		return min(1, mult);
-	}
-
-#		if !defined(LANDSCAPE) && !defined(TREE_ANIM) && !defined(SKINNED)
-	static const float LandscapeCellSize = 4096.0;
-	static const uint NoLandscape = 0;
-	static const uint PBRLandscape = 2;
-	static const uint MixedLandscape = 3;
-	StructuredBuffer<uint> LandscapeMaterials : register(t46);
-
-	/** @brief Whether the terrain under a world position is PBR, so objects and LOD take the snow albedo the terrain shader would use. */
-	bool UsesPBRLandscape(float2 worldPosition, bool nativePBR)
-	{
-		uint mode = SharedData::snowCoverSettings.LandscapeMaterialMode;
-		bool usesPBR = mode == PBRLandscape || (mode == NoLandscape && nativePBR);
-		[branch] if (mode == MixedLandscape)
-		{
-			int width = SharedData::snowCoverSettings.LandscapeGridWidth;
-			int2 cell = clamp(int2(floor(worldPosition / LandscapeCellSize)) - SharedData::snowCoverSettings.LandscapeGridOrigin, 0, width - 1);
-			usesPBR = LandscapeMaterials[cell.y * width + cell.x] != 0;
-		}
-		return usesPBR;
-	}
-#		endif
-
-	float3 SurfaceSnowAlbedo(float3 sampleColor, float3 materialAlbedo, float2 worldPosition)
-	{
-		float3 albedo = materialAlbedo;
-#		if !defined(LANDSCAPE) && !defined(TREE_ANIM) && !defined(SKINNED)
-#			if defined(TRUE_PBR)
-		[branch] if (!UsesPBRLandscape(worldPosition, true))
-		{
-			albedo = Color::LambertAlbedo(ColorManagement::DiffuseToWorking(TransferFunctions::LinearToGamma22(sampleColor)));
-		}
-#			else
-		[branch] if (UsesPBRLandscape(worldPosition, false))
-		{
-			albedo = Color::LinearToPBRMaterial(Color::LambertAlbedo(ColorManagement::DiffuseToWorking(sampleColor, true)));
-		}
-#			endif
-#		endif
-		return albedo;
 	}
 
 	/** @brief Samples the main or alternative snow material and returns its tint and specular scale. */
