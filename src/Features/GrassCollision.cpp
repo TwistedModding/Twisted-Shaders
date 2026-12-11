@@ -6,6 +6,7 @@
 #include "Utils/ActorUtils.h"
 #include "Utils/D3D.h"
 #include "Utils/UI.h"
+#include "Wind.h"
 
 #include <unordered_set>
 
@@ -70,7 +71,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MaximumCompression,
 	CompressionHeight,
 	MaximumCompressibleGrassHeight,
-	CompressionRecovery)
+	CompressionRecovery,
+	WindFollowShared,
+	WindStormBoost)
 
 void GrassCollision::DrawSettings()
 {
@@ -100,6 +103,40 @@ void GrassCollision::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("compression_recovery"), "Compression Recovery"), &settings.CompressionRecovery,
 		MIN_COMPRESSION_RECOVERY, MAX_COMPRESSION_RECOVERY, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
 	Util::HoverTip(T(TKEY("compression_recovery_tooltip"), "Lower values keep grass compressed longer after an actor moves away."));
+
+	DrawWindSettings();
+}
+
+void GrassCollision::DrawWindSettings()
+{
+	ImGui::SeparatorText(T(TKEY("wind"), "Wind"));
+	ImGui::TextDisabled("%s", T(TKEY("wind_requires_optimizations"), "Applies to grass drawn by Grass Optimizations."));
+	{
+		const auto& wind = Wind::Get();
+		const float angleDeg = wind.angle * 57.29578f;
+		ImGui::Text("%s", std::vformat(T(TKEY("wind_status"), "Shared wind: angle {:.0f} deg   speed {:.2f}   storminess {:.2f}"),
+							  std::make_format_args(angleDeg, wind.speed, wind.storminess))
+							  .c_str());
+	}
+	ImGui::Checkbox(T(TKEY("wind_follow_shared"), "Follow Shared Wind Direction"), &settings.WindFollowShared);
+	Util::HoverTip(T(TKEY("wind_follow_shared_tooltip"),
+		"Grass leans along the same wind direction as rain, snow and Tree Wind. Off = the engine's fixed grass wind direction."));
+	ImGui::SliderFloat(T(TKEY("wind_storm_boost"), "Storm Sway Boost"), &settings.WindStormBoost, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("wind_storm_boost_tooltip"),
+		"Extra grass sway in a full storm, on top of the weather's own grass wind. 1 = twice as strong at full storminess. 0 = off."));
+}
+
+float2 GrassCollision::GetWindDirection(float2 a_engineDirection) const
+{
+	if (!loaded || !settings.WindFollowShared)
+		return a_engineDirection;
+	const auto& wind = Wind::Get();
+	return { wind.direction.x, wind.direction.y };
+}
+
+float GrassCollision::GetWindSwayScale() const
+{
+	return loaded ? 1.0f + settings.WindStormBoost * Wind::Get().storminess : 1.0f;
 }
 
 void GrassCollision::QueueCollisions()
@@ -348,6 +385,7 @@ void GrassCollision::LoadSettings(json& o_json)
 	sanitize(settings.MaximumCompressibleGrassHeight, defaults.MaximumCompressibleGrassHeight,
 		MIN_MAXIMUM_COMPRESSIBLE_GRASS_HEIGHT, MAX_MAXIMUM_COMPRESSIBLE_GRASS_HEIGHT);
 	sanitize(settings.CompressionRecovery, defaults.CompressionRecovery, MIN_COMPRESSION_RECOVERY, MAX_COMPRESSION_RECOVERY);
+	sanitize(settings.WindStormBoost, defaults.WindStormBoost, 0.0f, 2.0f);
 }
 
 void GrassCollision::SaveSettings(json& o_json)

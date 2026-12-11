@@ -42,8 +42,9 @@ struct LODShadows : Feature
 	void ReflectionsPrepass() override;
 	/** @brief Invalidates depth when a saved game loads. */
 	void GameLoaded() override;
+	bool WantsDrawHook() const override { return true; }
 	/** @brief Binds effect map data and comparison filtering after the engine sets up a draw. */
-	void OnDraw();
+	void OnDraw() override;
 	/** @brief Returns whether complete terrain maps can replace heightmap shadows. */
 	bool ReplacesTerrainShadows() const;
 	/** @brief Returns the comparison sampler for standalone pixel passes. */
