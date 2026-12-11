@@ -958,7 +958,8 @@ void OrderIndependentTransparency::BeginAlphaGroup()
 	closeEnough = settings.Method == Method::OIT_BLENDED ||
 	              settings.DistanceThreshold + 1.f >= Settings::InfDistanceThreshold;
 
-	logger::debug("Beginning OIT alpha group camera pos = {}, camera world position = {}", cameraPos, cameraWorld.translate);
+	logger::debug("Beginning OIT alpha group camera pos = ({}, {}, {}), camera world position = ({}, {}, {})",
+		cameraPos.x, cameraPos.y, cameraPos.z, cameraWorld.translate.x, cameraWorld.translate.y, cameraWorld.translate.z);
 
 	static constexpr bool resetUAVCounter = true;
 
