@@ -248,6 +248,7 @@ void SoftBody::BeginFrame()
 	shapes.erase(std::ranges::unique(shapes, {}, byGeometry).begin(), shapes.end());
 
 	std::array<uint32_t, kDynamicKinds> records{};
+	std::array<std::unordered_map<const void*, uint32_t>, kDynamicKinds> placed;
 	for (auto& entry : shapes) {
 		const auto& shape = *entry.shape;
 		auto& slot = slots[shape.geometry];
@@ -263,11 +264,17 @@ void SoftBody::BeginFrame()
 		}
 		entry.settling = shape.rest && entry.serial != entry.previousSerial && entry.previousSerial != 0 &&
 		                 slot.ranges[kVertices].uploaded == entry.previousSerial && slot.lastDrawn == frame - 1;
-		const bool needsRecords[kDynamicKinds] = { !shape.vertices.empty() || entry.settling, !shape.contacts.empty() };
+		const bool needsRecords[kDynamicKinds] = { shape.vertices || entry.settling, shape.contacts != nullptr };
+		bool shared[kDynamicKinds]{};
 		bool fits = true;
 		for (size_t kind = 0; kind < kDynamicKinds; ++kind) {
 			if (!needsRecords[kind])
 				continue;
+			if (const auto it = placed[kind].find(RecordsOf(shape, kind)); it != placed[kind].end()) {
+				entry.first[kind] = it->second;
+				shared[kind] = true;
+				continue;
+			}
 			if (shape.vertexCount > UINT_MAX / kRecordSizes[kind] - records[kind]) {
 				fits = false;
 				break;
@@ -280,8 +287,11 @@ void SoftBody::BeginFrame()
 		slot.seen = frame;
 		entry.slot = &slot;
 		for (size_t kind = 0; kind < kDynamicKinds; ++kind) {
-			if (needsRecords[kind])
-				records[kind] += shape.vertexCount;
+			if (!needsRecords[kind] || shared[kind])
+				continue;
+			if (const void* data = RecordsOf(shape, kind))
+				placed[kind].emplace(data, records[kind]);
+			records[kind] += shape.vertexCount;
 		}
 	}
 	std::erase_if(slots, [this](const auto& a_slot) {
@@ -308,20 +318,24 @@ void SoftBody::BeginFrame()
 	AllocateSurfaceRanges();
 
 	cardShapes = 0;
-	for (auto& entry : shapes) {
+	std::array<std::unordered_map<const void*, uint32_t>, kDynamicKinds> sources;
+	for (uint32_t index = 0; index < shapes.size(); ++index) {
+		auto& entry = shapes[index];
 		auto& ranges = entry.slot->ranges;
 		for (size_t kind = 0; kind < kDynamicKinds; ++kind) {
 			auto& range = ranges[kind];
 			if (range.first != entry.first[kind] || range.epoch != pools[kind].epoch)
 				range = { entry.first[kind], pools[kind].epoch };
+			const void* data = RecordsOf(*entry.shape, kind);
+			entry.source[kind] = data ? sources[kind].try_emplace(data, index).first->second : index;
 		}
 		auto& vertices = ranges[kVertices];
 		if (entry.settling && !vertices.uploaded) {
 			// A moved REST range still needs the preceding CPU offsets for motion vectors.
 			const auto& oldShapes = findPreviousPublication(entry.provider)->shapes;
 			const auto old = std::ranges::find(oldShapes, entry.shape->geometry, &SoftBodyProviders::Shape::geometry);
-			if (old != oldShapes.end() && old->generation == entry.shape->generation && old->vertices.size() == entry.shape->vertexCount) {
-				Upload(kVertices, *vertices.first, entry.shape->vertexCount, old->vertices.data());
+			if (old != oldShapes.end() && old->generation == entry.shape->generation && old->vertices && old->vertices->size() == entry.shape->vertexCount) {
+				Upload(kVertices, *vertices.first, entry.shape->vertexCount, old->vertices->data());
 				vertices.uploaded = entry.previousSerial;
 			} else {
 				entry.settling = false;
@@ -342,6 +356,11 @@ void SoftBody::BeginFrame()
 
 	publishing = !publications.empty();
 	publishedShapes = static_cast<uint32_t>(shapes.size());
+}
+
+const void* SoftBody::RecordsOf(const SoftBodyProviders::Shape& a_shape, size_t a_kind)
+{
+	return a_kind == kVertices ? static_cast<const void*>(a_shape.vertices.get()) : a_shape.contacts.get();
 }
 
 void SoftBody::AllocateSurfaceRanges()
@@ -447,23 +466,23 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	if (own)
 		slot.skeleton = skeleton;
 
-	auto& vertices = slot.ranges[kVertices];
-	auto& contacts = slot.ranges[kContacts];
+	auto& vertices = shapes[entry->source[kVertices]].slot->ranges[kVertices];
+	auto& contacts = shapes[entry->source[kContacts]].slot->ranges[kContacts];
 	auto& surfaces = slot.surface;
-	const bool uploadVertices = !shape.vertices.empty() && vertices.uploaded != entry->serial;
+	const bool uploadVertices = shape.vertices && vertices.uploaded != entry->serial;
 	const bool uploadContacts = contacts.first && contacts.uploaded != entry->serial;
 	const bool uploadSurfaces = surfaces.first && !surfaces.uploaded;
 	std::optional<Profiler::ScopedPass> uploadTiming;
 	if (uploadVertices || uploadContacts || uploadSurfaces)
 		uploadTiming.emplace(*globals::profiler, "SoftBody::Upload");
 	if (uploadVertices) {
-		Upload(kVertices, *vertices.first, shape.vertexCount, shape.vertices.data());
+		Upload(kVertices, *vertices.first, shape.vertexCount, shape.vertices->data());
 		vertices.uploaded = entry->serial;
 	}
 	if (uploadContacts) {
 		contactScratch.assign(shape.vertexCount, 0);
 		for (uint32_t i = 0; i < shape.vertexCount; ++i)
-			std::memcpy(&contactScratch[i], &shape.contacts[i], sizeof(CSVertexDeformationContact));
+			std::memcpy(&contactScratch[i], &(*shape.contacts)[i], sizeof(CSVertexDeformationContact));
 		Upload(kContacts, *contacts.first, shape.vertexCount, contactScratch.data());
 		contacts.uploaded = entry->serial;
 	}
@@ -472,10 +491,13 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 		surfaces.uploaded = true;
 	}
 	uploadTiming.reset();
+	// A shape drawn from another's records holds them as well: its range is the same
+	slot.ranges[kVertices].uploaded = vertices.uploaded;
+	slot.ranges[kContacts].uploaded = contacts.uploaded;
 
 	const bool onCard = shape.vertexView.get() != nullptr;
-	const bool hasVertices = onCard || !shape.vertices.empty();
-	const bool hasContacts = shape.contactView.get() || !shape.contacts.empty();
+	const bool hasVertices = onCard || shape.vertices;
+	const bool hasContacts = shape.contactView.get() || shape.contacts;
 	const bool hasSurfaces = surfaces.first.has_value();
 	const bool repeated = entry->serial == entry->previousSerial;
 	const bool continued = slot.lastDrawn == frame - 1 || (slot.lastDrawn == frame && !slot.resetMotion);

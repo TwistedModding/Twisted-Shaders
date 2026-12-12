@@ -136,6 +136,8 @@ private:
 		uint64_t previousSerial;
 		Slot* slot = nullptr;
 		std::array<std::optional<uint32_t>, kDynamicKinds> first{};
+		// Index in shapes of the entry whose slot tracks the upload of each kind; another entry when the two share records
+		std::array<uint32_t, kDynamicKinds> source{};
 		bool settling = false;
 	};
 
@@ -166,6 +168,8 @@ private:
 	/** @brief Updates a range of a pool. */
 	void Upload(Kind a_kind, uint32_t a_first, uint32_t a_count, const void* a_records);
 	/** @brief Finds a published shape with the same vertex buffer and skeleton. */
+	/// The CPU records of a kind a shape was published with; shapes of one publication given the same records share them.
+	static const void* RecordsOf(const SoftBodyProviders::Shape& a_shape, size_t a_kind);
 	const FrameShape* FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton);
 	const CurveStages& GetCurveStages(const RE::BSShader& a_shader, uint32_t a_descriptor);
 

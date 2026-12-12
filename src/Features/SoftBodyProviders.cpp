@@ -35,6 +35,24 @@ namespace
 
 	using SurfaceCache = std::unordered_map<const void*, SurfaceEntry>;
 
+	template <class T>
+	using RecordCopies = std::unordered_map<const T*, std::shared_ptr<const std::vector<T>>>;
+
+	struct PublicationCopies
+	{
+		RecordCopies<CSVertexDeformationVertex> vertices;
+		RecordCopies<CSVertexDeformationContact> contacts;
+	};
+
+	template <class T>
+	std::shared_ptr<const std::vector<T>> CopyRecords(RecordCopies<T>& a_copies, const T* a_records, uint32_t a_count)
+	{
+		auto& copy = a_copies[a_records];
+		if (!copy || copy->size() != a_count)
+			copy = std::make_shared<const std::vector<T>>(a_records, a_records + a_count);
+		return copy;
+	}
+
 	struct Provider
 	{
 		CSVertexDeformationRenderFrame callback = nullptr;
@@ -133,7 +151,7 @@ namespace
 		}
 	};
 
-	CSVertexDeformationResult CopyShape(const CSVertexDeformationShape& a_input, Shape& a_shape, PublicationViews& a_views)
+	CSVertexDeformationResult CopyShape(const CSVertexDeformationShape& a_input, Shape& a_shape, PublicationViews& a_views, PublicationCopies& a_copies)
 	{
 		const bool rest = (a_input.flags & CS_VERTEX_DEFORMATION_SHAPE_REST) != 0;
 		const uint32_t count = a_input.vertex_count;
@@ -161,9 +179,9 @@ namespace
 				return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
 		}
 		if (a_input.vertices)
-			a_shape.vertices.assign(a_input.vertices, a_input.vertices + count);
+			a_shape.vertices = CopyRecords(a_copies.vertices, a_input.vertices, count);
 		if (a_input.contacts)
-			a_shape.contacts.assign(a_input.contacts, a_input.contacts + count);
+			a_shape.contacts = CopyRecords(a_copies.contacts, a_input.contacts, count);
 		return CS_VERTEX_DEFORMATION_OK;
 	}
 
@@ -228,6 +246,7 @@ namespace
 		publication->serial = a_frame->serial;
 		publication->shapes.reserve(a_frame->shape_count);
 		PublicationViews views{ device.get(), previousViews.get(), {} };
+		PublicationCopies copies;
 		std::unordered_set<const void*> seen;
 		size_t surfaceCount = 0;
 		size_t reusedSurfaces = 0;
@@ -238,7 +257,7 @@ namespace
 			if (!seen.insert(input.geometry).second)
 				continue;
 			auto& shape = publication->shapes.emplace_back();
-			const auto result = CopyShape(input, shape, views);
+			const auto result = CopyShape(input, shape, views, copies);
 			if (result != CS_VERTEX_DEFORMATION_OK)
 				return result;
 			if (input.surfaces) {

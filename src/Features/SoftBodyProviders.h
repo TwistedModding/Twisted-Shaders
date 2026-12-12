@@ -10,6 +10,8 @@
 namespace SoftBodyProviders
 {
 	using SurfaceRecords = std::vector<CSVertexDeformationSurface>;
+	using VertexRecords = std::vector<CSVertexDeformationVertex>;
+	using ContactRecords = std::vector<CSVertexDeformationContact>;
 
 	struct Shape
 	{
@@ -20,8 +22,9 @@ namespace SoftBodyProviders
 		uint32_t firstVertex = 0;
 		uint32_t firstContact = 0;
 		bool rest = false;
-		std::vector<CSVertexDeformationVertex> vertices;
-		std::vector<CSVertexDeformationContact> contacts;
+		// Shapes of one publication given the same records, such as layers drawn over a body, share one copy.
+		std::shared_ptr<const VertexRecords> vertices;
+		std::shared_ptr<const ContactRecords> contacts;
 		std::shared_ptr<const SurfaceRecords> surfaces;
 		winrt::com_ptr<ID3D11ShaderResourceView> vertexView;
 		winrt::com_ptr<ID3D11ShaderResourceView> contactView;
