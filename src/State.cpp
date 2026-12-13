@@ -1386,7 +1386,6 @@ void State::CheckTypedUAVLoadSupport()
 	static const FormatEntry kFormats[] = {
 		{ DXGI_FORMAT_R11G11B10_FLOAT, "R11G11B10_FLOAT", "Dynamic Cubemaps (envCapture/Raw/Position) — non-HDR" },
 		{ DXGI_FORMAT_R16G16B16A16_FLOAT, "R16G16B16A16_FLOAT", "Dynamic Cubemaps (HDR), Skylighting outProbeArray" },
-		{ DXGI_FORMAT_R32G32B32A32_FLOAT, "R32G32B32A32_FLOAT", "Grass Collision (collisionTexture)" },
 		{ DXGI_FORMAT_R16G16_UNORM, "R16G16_UNORM", "Terrain Shadows (RWTexShadowHeights)" },
 		{ DXGI_FORMAT_R8G8B8A8_UNORM, "R8G8B8A8_UNORM", "HDR Display UI brightness (uiTexture)" },
 		{ DXGI_FORMAT_R8_UINT, "R8_UINT", "Skylighting accumulation frames (outAccumFramesArray)" },
@@ -1417,7 +1416,7 @@ void State::CheckTypedUAVLoadSupport()
 		logger::warn(
 			"[TypedUAVLoad] One or more required formats lack typed-UAV-load support on this GPU. "
 			"Affected features will read undefined data and may produce visual artifacts. "
-			"Consider disabling: Dynamic Cubemaps, Grass Collision, Terrain Shadows, Skylighting, HDR Display.");
+			"Consider disabling: Dynamic Cubemaps, Terrain Shadows, Skylighting, HDR Display.");
 	}
 }
 
