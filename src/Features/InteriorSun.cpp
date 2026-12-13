@@ -3,7 +3,6 @@
 #include "State.h"
 #include "Utils/VersionedRelocation.h"
 
-
 #define I18N_KEY_PREFIX "feature.interior_sun."
 
 #include <numbers>

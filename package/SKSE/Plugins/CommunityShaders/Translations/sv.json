@@ -865,7 +865,7 @@
     "feature.category.materials": "Material",
     "feature.category.other": "Övrigt",
     "feature.category.post_processing": "Efterbearbetning",
-    "feature.category.sky": "Himmel",
+    "feature.category.sky": "Himmel & atmosfär",
     "feature.category.utility": "Verktyg",
     "feature.category.water": "Vatten",
     "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight är inaktiverat medan Physical Sky är aktiverat.",

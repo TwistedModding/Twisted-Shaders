@@ -819,7 +819,6 @@ Texture2D<float4> TexSkyTail : register(t66);
 		return cloudTransmittance.xxx;
 	}
 
-	/// Cloud transmittance for directional lighting; 1 where the cell gives no sunlight, so the sky keeps its cloud shading
 	float3 GetDirlightTransmittance(float3 worldPosAbs, SamplerState samp, bool useFarField = false)
 	{
 		if (!SharedData::physSkyData.directionalLightEnabled)

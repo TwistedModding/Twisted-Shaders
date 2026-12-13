@@ -407,7 +407,6 @@ bool SkySync::Update(const RE::Sky* sky)
 		return std::exchange(immediateTransitionReady, false);
 	}
 	active = !cell || !cell->IsInteriorCell() || cell->cellFlags.all(static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows));
-	// Physical Sky forced into an interior still needs sun and moon directions for the sky itself
 	if (!active && !interiorCelestialsRequested.load(std::memory_order_relaxed))
 		return false;
 
@@ -669,6 +668,9 @@ void SkySync::ProcessSun(const RE::Sky* sky, const RE::NiPoint3& sunDir, float s
 	if (!sun->root || !sun->sunGlareNode || !sun->sunBase)
 		return;
 	// Vanilla's direction is replaced too: Sun::Update mirrors its night arc above the horizon, where a lowered effective horizon would reveal the disc
+	dirs[static_cast<int>(Caster::Sun)] = sunDir;
+	if (!sun->root || !sun->sunGlareNode || !sun->sunBase)
+		return;
 	SetSunPosition(sun, sunDir, GetSunDistance(sky));
 	FadeSunAtHorizon(sky, sunHeight);
 

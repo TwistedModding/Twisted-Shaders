@@ -863,7 +863,7 @@
     "feature.category.materials": "マテリアル",
     "feature.category.other": "その他",
     "feature.category.post_processing": "ポストプロセス",
-    "feature.category.sky": "空",
+    "feature.category.sky": "空と大気",
     "feature.category.utility": "ユーティリティ",
     "feature.category.water": "水",
     "feature.cloud_relight.managed_by_physical_sky": "Physical Sky が有効な間は Cloud Relight が無効になります。",

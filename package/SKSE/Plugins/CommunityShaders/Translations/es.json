@@ -865,7 +865,7 @@
     "feature.category.materials": "Materiales",
     "feature.category.other": "Otro",
     "feature.category.post_processing": "Post-Procesado",
-    "feature.category.sky": "Cielo",
+    "feature.category.sky": "Cielo y atmósfera",
     "feature.category.utility": "Utilidad",
     "feature.category.water": "Agua",
     "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight se desactiva mientras Physical Sky estÃ¡ activado.",

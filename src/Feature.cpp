@@ -58,6 +58,7 @@
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
+#include "Features/WindFeature.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Utils/Format.h"
@@ -299,6 +300,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::treeWind,
 		&globals::features::softBody,
 		&globals::features::bodyFluids,
+		&globals::features::wind,
 		&globals::features::exponentialHeightFog,
 		&globals::features::hdrDisplay,
 		&globals::features::physicalSky,
@@ -329,22 +331,6 @@ namespace
 				filtered.push_back(feature);
 		return filtered;
 	}
-}
-
-void Feature::ApplyPreShadowMapsHooks()
-{
-	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPreShadowMapsHook(); });
-	for (auto* feature : features)
-		if (feature->loaded)
-			feature->PreShadowMaps();
-}
-
-void Feature::ApplyPostShadowMapsHooks()
-{
-	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPostShadowMapsHook(); });
-	for (auto* feature : features)
-		if (feature->loaded)
-			feature->PostShadowMaps();
 }
 
 void Feature::ApplyDrawHooks()

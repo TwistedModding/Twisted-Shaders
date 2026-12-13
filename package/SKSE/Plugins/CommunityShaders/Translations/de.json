@@ -865,7 +865,7 @@
     "feature.category.materials": "Materialien",
     "feature.category.other": "Sonstiges",
     "feature.category.post_processing": "Nachbearbeitung",
-    "feature.category.sky": "Himmel",
+    "feature.category.sky": "Himmel & Atmosphäre",
     "feature.category.utility": "Hilfsmittel",
     "feature.category.water": "Wasser",
     "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight ist deaktiviert, solange Physical Sky aktiviert ist.",
