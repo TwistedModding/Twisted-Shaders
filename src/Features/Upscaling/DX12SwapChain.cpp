@@ -1,6 +1,7 @@
 #include "DX12SwapChain.h"
 
 #include <FidelityFX/api/include/dx12/ffx_api_dx12.hpp>
+#include <algorithm>
 #include <dxgi1_6.h>
 
 #include "../../State.h"
@@ -9,9 +10,15 @@
 #include "../Upscaling.h"
 #include "FidelityFX.h"
 #include "Streamline.h"
+#include "Utils/Logging.h"
 
 void DX12SwapChain::CreateD3D12Device(IDXGIAdapter* a_adapter)
 {
+	// The DLSS-G probe binds Streamline to this device; a second call from the FSR path
+	// must not replace it out from under that binding.
+	if (d3d12Device)
+		return;
+
 	DX::ThrowIfFailed(D3D12CreateDevice(a_adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&d3d12Device)));
 
 	D3D12_COMMAND_QUEUE_DESC queueDesc = {};
@@ -22,20 +29,15 @@ void DX12SwapChain::CreateD3D12Device(IDXGIAdapter* a_adapter)
 
 	DX::ThrowIfFailed(d3d12Device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&commandQueue)));
 
-	for (int i = 0; i < 2; i++) {
+	for (UINT i = 0; i < kMaxBackBuffers; i++) {
 		DX::ThrowIfFailed(d3d12Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&commandAllocators[i])));
 		DX::ThrowIfFailed(d3d12Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, commandAllocators[i].get(), nullptr, IID_PPV_ARGS(&commandLists[i])));
 		commandLists[i]->Close();
 	}
 }
 
-void DX12SwapChain::CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC a_swapChainDesc)
+bool DX12SwapChain::InitSwapChainDesc(const DXGI_SWAP_CHAIN_DESC& a_swapChainDesc)
 {
-	CreateD3D12Device(adapter);
-
-	winrt::com_ptr<IDXGIFactory4> dxgiFactory;
-	DX::ThrowIfFailed(adapter->GetParent(IID_PPV_ARGS(dxgiFactory.put())));
-
 	// Runtime format negotiation for swap chain
 	DXGI_FORMAT attemptedFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
 	DXGI_FORMAT negotiatedFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -66,8 +68,27 @@ void DX12SwapChain::CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC 
 	swapChainDesc.Format = negotiatedFormat;
 	swapChainDesc.SampleDesc.Count = 1;
 	swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-	swapChainDesc.BufferCount = 2;
 	swapChainDesc.SwapEffect = a_swapChainDesc.SwapEffect;
+	return fallbackUsed;
+}
+
+void DX12SwapChain::ApplyHDRColorSpace(bool a_formatFallback)
+{
+	// Only set HDR color space if not falling back to SDR format
+	auto* hdr = globals::features::hdrDisplay.loaded ? &globals::features::hdrDisplay : nullptr;
+	SetColorSpace(hdr && hdr->settings.enableHDR && !a_formatFallback);
+}
+
+void DX12SwapChain::CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC a_swapChainDesc)
+{
+	CreateD3D12Device(adapter);
+
+	winrt::com_ptr<IDXGIFactory4> dxgiFactory;
+	DX::ThrowIfFailed(adapter->GetParent(IID_PPV_ARGS(dxgiFactory.put())));
+
+	const bool fallbackUsed = InitSwapChainDesc(a_swapChainDesc);
+	backBufferCount = 2;
+	swapChainDesc.BufferCount = backBufferCount;
 	swapChainDesc.Flags = a_swapChainDesc.Flags;
 
 	ffx::CreateContextDescFrameGenerationSwapChainForHwndDX12 ffxSwapChainDesc{};
@@ -90,13 +111,59 @@ void DX12SwapChain::CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC 
 
 	frameIndex = swapChain->GetCurrentBackBufferIndex();
 
-	// Set color space based on HDR Display feature state and negotiated format
-	auto* hdr = globals::features::hdrDisplay.loaded ? &globals::features::hdrDisplay : nullptr;
-	bool enableHDR = hdr && hdr->settings.enableHDR;
-	// Only set HDR color space if not falling back to SDR format
-	SetColorSpace(enableHDR && !fallbackUsed);
+	ApplyHDRColorSpace(fallbackUsed);
 
 	fidelityFX.SetupFrameGeneration();
+}
+
+void DX12SwapChain::CreateSwapChainDirect(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC a_swapChainDesc)
+{
+	CreateD3D12Device(adapter);
+
+	IDXGIFactory4* factoryRaw{};
+	DX::ThrowIfFailed(adapter->GetParent(IID_PPV_ARGS(&factoryRaw)));
+
+	// CreateSwapChainForHwnd must go through the SL-upgraded factory (a mandatory manual
+	// hook), or Streamline never recognizes the swap chain as its own.
+	auto& streamlineDX12 = globals::features::upscaling.streamlineDX12;
+	if (streamlineDX12.slUpgradeInterface)
+		streamlineDX12.slUpgradeInterface((void**)&factoryRaw);
+	winrt::com_ptr<IDXGIFactory4> dxgiFactory;
+	dxgiFactory.attach(factoryRaw);
+
+	const bool fallbackUsed = InitSwapChainDesc(a_swapChainDesc);
+	// The SL pacer holds one backbuffer for composition while flipping generated frames; a
+	// two-buffer chain leaves it no slack. Sized from the hardware multiplier, not the live
+	// setting, because this runs before user settings are loaded.
+	backBufferCount = std::clamp<UINT>(streamlineDX12.dlssgMaxFramesToGenerate + 2, 3, kMaxBackBuffers);
+	swapChainDesc.BufferCount = backBufferCount;
+	// No FRAME_LATENCY_WAITABLE_OBJECT: waiting on it serializes presents to one in
+	// flight, which makes the SL pacer drop every interpolated frame.
+	swapChainDesc.Flags = a_swapChainDesc.Flags & ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
+	winrt::com_ptr<IDXGISwapChain1> swapChain1;
+	DX::ThrowIfFailed(dxgiFactory->CreateSwapChainForHwnd(
+		commandQueue.get(),
+		a_swapChainDesc.OutputWindow,
+		&swapChainDesc,
+		nullptr,
+		nullptr,
+		swapChain1.put()));
+
+	DX::ThrowIfFailed(swapChain1->QueryInterface(IID_PPV_ARGS(&swapChain)));
+
+	for (UINT i = 0; i < backBufferCount; i++) {
+		DX::ThrowIfFailed(swapChain->GetBuffer(i, IID_PPV_ARGS(&swapChainBuffers[i])));
+		const std::wstring bufferName = L"DX12SwapChain::DirectBackBuffer[" + std::to_wstring(i) + L"]";
+		swapChainBuffers[i]->SetName(bufferName.c_str());
+	}
+
+	frameIndex = swapChain->GetCurrentBackBufferIndex();
+
+	ApplyHDRColorSpace(fallbackUsed);
+
+	useDLSSG = true;
+	logger::info("[DX12SwapChain] Created direct swap chain for DLSS-G ({}x{}, {} buffers)", swapChainDesc.Width, swapChainDesc.Height, backBufferCount);
 }
 
 void DX12SwapChain::CreateInterop()
@@ -134,6 +201,8 @@ void DX12SwapChain::RecreateWrappedResources(const DXGI_SWAP_CHAIN_DESC1& desc)
 
 	delete swapChainBufferWrapped;
 	delete uiBufferWrapped;
+	for (auto& copy : dlssgInputCopies)
+		RetireDLSSGInputCopy(copy);
 	swapChainBufferWrapped = newSwapChainBuffer.release();
 	uiBufferWrapped = newUiBuffer.release();
 
@@ -172,36 +241,60 @@ HRESULT DX12SwapChain::GetBuffer(UINT buffer, REFIID riid, void** ppSurface)
 	return swapChainBufferWrapped->resource11->QueryInterface(riid, ppSurface);
 }
 
+void DX12SwapChain::RefetchBackBuffers()
+{
+	for (UINT i = 0; i < backBufferCount; i++)
+		swapChain->GetBuffer(i, IID_PPV_ARGS(swapChainBuffers[i].put()));
+}
+
 HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, DXGI_FORMAT format, UINT flags)
 {
 	if (!swapChain)
 		return DXGI_ERROR_INVALID_CALL;
 
-	// DXGI defines zero as "preserve the current buffer count". FidelityFX's
-	// frame-generation swap-chain stores the supplied value verbatim and uses it
-	// as its replacement-buffer count, so forwarding zero leaves it with no valid
-	// source resource at the next Present.
-	const UINT effectiveBufferCount = bufferCount ? bufferCount : swapChainDesc.BufferCount;
-	if (!bufferCount)
-		logger::warn("[FidelityFX] Normalized ResizeBuffers count from 0 to {} to preserve replacement buffers", effectiveBufferCount);
-	if (effectiveBufferCount != 2) {
-		logger::error("[DX12SwapChain] Rejected unsupported resize buffer count {} (CS requires 2)", effectiveBufferCount);
-		return DXGI_ERROR_UNSUPPORTED;
+	// The game never sees these buffers, so the proxy keeps the count it was created with.
+	// Forwarding zero is not an option either: FidelityFX's frame-generation swap chain
+	// stores the value verbatim as its replacement-buffer count.
+	if (bufferCount && bufferCount != backBufferCount)
+		logger::debug("[DX12SwapChain] Keeping {} buffers on resize (requested {})", backBufferCount, bufferCount);
+	const UINT effectiveBufferCount = backBufferCount;
+
+	// Streamline uses the resize arguments verbatim when allocating its proxy textures,
+	// so implicit (zero) dimensions after a focus regain must be resolved here.
+	if (useDLSSG && (!width || !height)) {
+		HWND hwnd{};
+		const HRESULT hr = swapChain->GetHwnd(&hwnd);
+		if (FAILED(hr))
+			return hr;
+		RECT client{};
+		if (!GetClientRect(hwnd, &client))
+			return HRESULT_FROM_WIN32(GetLastError());
+		if (!width)
+			width = static_cast<UINT>(std::max(1L, client.right));
+		if (!height)
+			height = static_cast<UINT>(std::max(1L, client.bottom));
 	}
 
-	// These references are to FidelityFX replacement buffers. They must not keep
+	// These references are to the provider's replacement buffers. They must not keep
 	// the old generation alive across the provider's resize, and must be refreshed
 	// before CS records another copy.
-	swapChainBuffers[0] = nullptr;
-	swapChainBuffers[1] = nullptr;
+	for (UINT i = 0; i < backBufferCount; i++)
+		swapChainBuffers[i] = nullptr;
 	const HRESULT result = swapChain->ResizeBuffers(effectiveBufferCount, width, height, format, flags);
-	if (FAILED(result))
+	if (FAILED(result)) {
+		// The pre-resize buffers are still valid unless the device is gone, in which
+		// case this fails too and Present's copy has nothing to target.
+		RefetchBackBuffers();
 		return result;
+	}
 
 	DXGI_SWAP_CHAIN_DESC1 resizedDesc{};
 	const HRESULT descResult = swapChain->GetDesc1(&resizedDesc);
-	if (FAILED(descResult))
+	if (FAILED(descResult)) {
+		// The resize succeeded; re-fetch the resized buffers so Present is not left with nulls.
+		RefetchBackBuffers();
 		return descResult;
+	}
 
 	const bool wrappedResourcesChanged = resizedDesc.Width != swapChainDesc.Width ||
 	                                     resizedDesc.Height != swapChainDesc.Height ||
@@ -210,8 +303,8 @@ HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, 
 		RecreateWrappedResources(resizedDesc);
 	swapChainDesc = resizedDesc;
 
-	DX::ThrowIfFailed(swapChain->GetBuffer(0, IID_PPV_ARGS(swapChainBuffers[0].put())));
-	DX::ThrowIfFailed(swapChain->GetBuffer(1, IID_PPV_ARGS(swapChainBuffers[1].put())));
+	for (UINT i = 0; i < backBufferCount; i++)
+		DX::ThrowIfFailed(swapChain->GetBuffer(i, IID_PPV_ARGS(swapChainBuffers[i].put())));
 	frameIndex = swapChain->GetCurrentBackBufferIndex();
 	return S_OK;
 }
@@ -256,6 +349,7 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 		DX::ThrowIfFailed(d3d12Fence->SetEventOnCompletion(frameFenceValues[frameIndex], nullptr));
 	DX::ThrowIfFailed(commandAllocators[frameIndex]->Reset());
 	DX::ThrowIfFailed(commandLists[frameIndex]->Reset(commandAllocators[frameIndex].get(), nullptr));
+	ReleaseRetiredDLSSGInputCopies();
 
 	// Copy shared texture to swap chain buffer
 	{
@@ -280,17 +374,50 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 		}
 	}
 
-	upscaling.fidelityFX.Present(upscaling.ShouldUseFrameGenerationThisFrame(), isHDR);
+	if (useDLSSG) {
+		auto& streamlineDX12 = upscaling.streamlineDX12;
+		streamlineDX12.EnsureFrameToken();
+		// The full per-frame PCL marker sequence is structural for interpolation
+		// (eSimulationStart is emitted at the Reflex sleep site).
+		streamlineDX12.EmitPCLMarker(sl::PCLMarker::eSimulationEnd);
+		streamlineDX12.EmitPCLMarker(sl::PCLMarker::eRenderSubmitStart);
+		// Without valid per-frame constants DLSS-G would interpolate against stale camera data.
+		bool dlssgEnabled = false;
+		if (streamlineDX12.CheckFrameConstants(streamlineDX12.viewport)) {
+			if (const auto inputs = CopyDLSSGInputs(commandLists[frameIndex].get())) {
+				streamlineDX12.TagDX12Resources(commandLists[frameIndex].get(),
+					(*inputs)[kDLSSGDepth], (*inputs)[kDLSSGMotionVectors], (*inputs)[kDLSSGHUDLessColor], (*inputs)[kDLSSGUIColorAndAlpha],
+					swapChainDesc.Width, swapChainDesc.Height);
+				dlssgEnabled = upscaling.ShouldUseFrameGenerationThisFrame();
+			}
+		}
+		streamlineDX12.ConfigureDLSSG(dlssgEnabled);
+	} else {
+		upscaling.fidelityFX.Present(upscaling.ShouldUseFrameGenerationThisFrame(), isHDR);
+	}
 
 	DX::ThrowIfFailed(commandLists[frameIndex]->Close());
 
+	if (useDLSSG)
+		upscaling.streamlineDX12.QueueWaitForDLSSGInputs(commandQueue.get());
+
 	ID3D12CommandList* commandListsToExecute[] = { commandLists[frameIndex].get() };
 	commandQueue->ExecuteCommandLists(1, commandListsToExecute);
+
+	if (useDLSSG) {
+		upscaling.streamlineDX12.EmitPCLMarker(sl::PCLMarker::eRenderSubmitEnd);
+		upscaling.streamlineDX12.EmitPCLMarker(sl::PCLMarker::ePresentStart);
+	}
 
 	// Present the frame
 	DX::ThrowIfFailed(swapChain->Present(SyncInterval, Flags));
 	if (presenting)
 		lastPresentWasLoadingScreen = loadingScreen;
+
+	if (useDLSSG) {
+		upscaling.streamlineDX12.EmitPCLMarker(sl::PCLMarker::ePresentEnd);
+		upscaling.streamlineDX12.TrackDLSSGInputFence();
+	}
 
 	// Wait for D3D12 to finish
 	fenceValue++;
@@ -527,6 +654,98 @@ void DX12SwapChain::SetColorSpace(bool enableHDR)
 		swapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
 		logger::info("[DX12SwapChain] Set color space to SDR (sRGB)");
 	}
+}
+
+void DX12SwapChain::RetireDLSSGInputCopy(winrt::com_ptr<ID3D12Resource>& a_copy)
+{
+	if (!a_copy)
+		return;
+	const auto& streamline = globals::features::upscaling.streamlineDX12;
+	retiredDLSSGInputCopies.push_back({ std::move(a_copy), *std::max_element(std::begin(frameFenceValues), std::end(frameFenceValues)),
+		streamline.dlssgInputFence.GetFence(), streamline.dlssgInputFence.GetTarget(), streamline.dlssgInputTargetsTracked, streamline.dlssgInputTargetStale });
+}
+
+void DX12SwapChain::ReleaseRetiredDLSSGInputCopies()
+{
+	if (retiredDLSSGInputCopies.empty() || !d3d12Fence)
+		return;
+	const uint64_t presentDone = d3d12Fence->GetCompletedValue();
+	const auto& streamline = globals::features::upscaling.streamlineDX12;
+	auto* inputFence = streamline.dlssgInputFence.GetFence();
+	const uint64_t dlssgDone = inputFence ? inputFence->GetCompletedValue() : 0;
+	// Latch the first target tracked after a stale retirement; waiting on the newest one never ends while DLSS-G lags.
+	for (auto& retired : retiredDLSSGInputCopies) {
+		if (retired.dlssgTargetStale && inputFence && streamline.dlssgInputTargetsTracked > retired.dlssgTargetsTracked) {
+			retired.dlssgFence = inputFence;
+			retired.dlssgFenceValue = streamline.dlssgInputFence.GetTarget();
+			retired.dlssgTargetStale = false;
+		}
+	}
+	std::erase_if(retiredDLSSGInputCopies, [&](const RetiredDLSSGInputCopy& a_retired) {
+		if (presentDone < a_retired.presentFenceValue)
+			return false;
+		if (!streamline.dlssgResourcesRetained)
+			return true;
+		if (!a_retired.dlssgFence || a_retired.dlssgFence != inputFence)
+			return true;
+		return dlssgDone >= a_retired.dlssgFenceValue;
+	});
+}
+
+std::optional<std::array<ID3D12Resource*, DX12SwapChain::kDLSSGInputCount>> DX12SwapChain::CopyDLSSGInputs(ID3D12GraphicsCommandList* a_commandList)
+{
+	static constexpr const wchar_t* kCopyNames[kDLSSGInputCount] = {
+		L"DX12SwapChain::DLSSGDepthCopy",
+		L"DX12SwapChain::DLSSGMotionVectorCopy",
+		L"DX12SwapChain::DLSSGHUDLessColorCopy",
+		L"DX12SwapChain::DLSSGUIColorAndAlphaCopy",
+	};
+	const WrappedResource* sources[kDLSSGInputCount] = { depthBufferShared12, motionVectorBufferShared12, swapChainBufferWrapped, uiBufferWrapped };
+
+	std::array<ID3D12Resource*, kDLSSGInputCount> copies{};
+	std::array<D3D12_RESOURCE_BARRIER, kDLSSGInputCount * 2> toCopy{};
+	std::array<D3D12_RESOURCE_BARRIER, kDLSSGInputCount * 2> toCommon{};
+	uint32_t barrierCount = 0;
+	for (uint32_t i = 0; i < kDLSSGInputCount; ++i) {
+		auto* source = sources[i] ? sources[i]->resource.get() : nullptr;
+		if (!source)
+			continue;
+		auto sourceDesc = source->GetDesc();
+		auto& copy = dlssgInputCopies[i];
+		if (copy) {
+			const auto copyDesc = copy->GetDesc();
+			if (copyDesc.Width != sourceDesc.Width || copyDesc.Height != sourceDesc.Height || copyDesc.Format != sourceDesc.Format)
+				RetireDLSSGInputCopy(copy);
+		}
+		if (!copy) {
+			sourceDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+			sourceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+			sourceDesc.Alignment = 0;
+			const CD3DX12_HEAP_PROPERTIES heap(D3D12_HEAP_TYPE_DEFAULT);
+			if (FAILED(d3d12Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &sourceDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(copy.put())))) {
+				static Util::OnceFlag errorLogged;
+				if (errorLogged.First())
+					logger::error("[DX12SwapChain] Could not allocate a DLSS-G input copy; frame generation is skipped this frame");
+				return std::nullopt;
+			}
+			copy->SetName(kCopyNames[i]);
+		}
+		copies[i] = copy.get();
+		toCopy[barrierCount] = CD3DX12_RESOURCE_BARRIER::Transition(source, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		toCommon[barrierCount++] = CD3DX12_RESOURCE_BARRIER::Transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+		toCopy[barrierCount] = CD3DX12_RESOURCE_BARRIER::Transition(copies[i], D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+		toCommon[barrierCount++] = CD3DX12_RESOURCE_BARRIER::Transition(copies[i], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+	}
+	if (!barrierCount)
+		return copies;
+
+	a_commandList->ResourceBarrier(barrierCount, toCopy.data());
+	for (uint32_t i = 0; i < kDLSSGInputCount; ++i) {
+		if (copies[i])
+			a_commandList->CopyResource(copies[i], sources[i]->resource.get());
+	}
+	a_commandList->ResourceBarrier(barrierCount, toCommon.data());
+	return copies;
 }
 
 DX12SwapChain::BlurResources DX12SwapChain::GetBlurResources() const

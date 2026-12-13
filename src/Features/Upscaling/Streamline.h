@@ -2,6 +2,7 @@
 
 #include "../../Buffer.h"
 #include "../../State.h"
+#include "DLSSGInputFence.h"
 
 #include <cstdint>
 #include <d3d11_4.h>
@@ -14,27 +15,61 @@
 #include <sl.h>
 #include <sl_consts.h>
 #include <sl_dlss.h>
+#include <sl_dlss_g.h>
 #include <sl_matrix_helpers.h>
 #include <sl_reflex.h>
 #include <sl_version.h>
 #pragma warning(pop)
 
-/** @brief Manages NVIDIA Streamline integration for DLSS upscaling and Reflex latency reduction. */
+/**
+ * @brief Manages one NVIDIA Streamline instance. The D3D11 instance runs DLSS upscaling and Reflex;
+ * the D3D12 instance runs DLSS-G frame generation and Reflex on the frame-generation swap chain.
+ */
 class Streamline
 {
 public:
-	static constexpr const wchar_t* PluginDir = L"Data\\Shaders\\Upscaling\\Streamline";
-
 	Streamline() = default;
 
 	/** @brief Returns the short identifier used for logging. */
 	inline std::string GetShortName() { return "Streamline"; }
+
+	static constexpr UINT kNvidiaVendorId = 0x10DE;
+
+	// Configure before calling LoadInterposer(). The DX12 instance uses its own plugin
+	// directory and interposer so the two SDK states stay independent in one process.
+	sl::RenderAPI renderAPI = sl::RenderAPI::eD3D11;
+	std::wstring pluginDir = L"Data\\Shaders\\Upscaling\\Streamline";
+	std::wstring interposerDllName = L"sl.interposer.dll";
+	std::string instanceTag = "DX11";
 
 	bool enabledAtBoot = false;
 	bool initialized = false;
 	bool triedInitialization = false;
 
 	bool featureDLSS = false;
+	bool featureDLSSG = false;
+	bool dlssgResourcesRetained = false;
+	// Upper bound for DLSSGOptions::numFramesToGenerate, queried once via slDLSSGGetState
+	// after PostDevice binds the DLSS-G functions (DX12 instance only). 1 = 2x-only.
+	uint32_t dlssgMaxFramesToGenerate = 1;
+	// DLSSGState::bIsDynamicMFGSupported, queried alongside dlssgMaxFramesToGenerate.
+	bool dlssgDynamicSupported = false;
+	static constexpr REL::Version kDLSSGPresetCMinimumVersion{ 310, 9, 16, 0 };  ///< First nvngx_dlssg.dll that accepts Preset C.
+	bool dlssgPresetCKnownUnsupported = false;                                   ///< pluginDir's nvngx_dlssg.dll was read and is older than kDLSSGPresetCMinimumVersion (DX12 instance only).
+
+	/** @brief False only when the installed DLL is known to predate Preset C, so an unreadable DLL never discards a saved preset. */
+	bool PresetCSupported() const { return !dlssgPresetCKnownUnsupported; }
+	// Last slDLSSGGetState results, cached so readers do not steal the since-last-query
+	// frame counter from the present path.
+	sl::DLSSGStatus lastDLSSGStatus = sl::DLSSGStatus::eOk;
+	uint32_t lastDLSSGFramesPresented = 0;
+	uint32_t dlssgFramesPresentedSinceConfigure = 0;  ///< Frames TrackDLSSGInputFence's query consumed; ConfigureDLSSG adds them back so its count still spans the whole frame.
+	sl::DLSSGMode lastSentDLSSGMode = sl::DLSSGMode::eOff;
+	uint32_t lastSentDLSSGFrames = 0;
+	float lastSentDLSSGTargetFPS = -1.0f;
+	DLSSGInputFenceTracker<ID3D12Fence> dlssgInputFence;  ///< DLSS-G input fence and the value of the last present (DX12 instance only).
+	uint64_t dlssgInputTargetsTracked = 0;                ///< Successful TrackDLSSGInputFence calls; tells a later target from an older one.
+	bool dlssgInputTargetStale = false;                   ///< The last present's state query failed, so dlssgInputFence holds an older present's target.
 	bool featureReflex = false;
 	bool featurePCL = false;
 	bool reflexSupportedOnCurrentAdapter = false;
@@ -53,6 +88,7 @@ public:
 	PFun_slAllocateResources* slAllocateResources{};
 	PFun_slFreeResources* slFreeResources{};
 	PFun_slSetTag* slSetTag{};
+	PFun_slSetTagForFrame* slSetTagForFrame{};
 	PFun_slGetFeatureRequirements* slGetFeatureRequirements{};
 	PFun_slGetFeatureVersion* slGetFeatureVersion{};
 	PFun_slUpgradeInterface* slUpgradeInterface{};
@@ -62,10 +98,14 @@ public:
 	PFun_slGetNewFrameToken* slGetNewFrameToken{};
 	PFun_slSetD3DDevice* slSetD3DDevice{};
 
-	// DLSS specific functions
+	// DLSS specific functions (DX11 instance)
 	PFun_slDLSSGetOptimalSettings* slDLSSGetOptimalSettings{};
 	PFun_slDLSSGetState* slDLSSGetState{};
 	PFun_slDLSSSetOptions* slDLSSSetOptions{};
+
+	// DLSS-G specific functions (DX12 instance)
+	PFun_slDLSSGGetState* slDLSSGGetState{};
+	PFun_slDLSSGSetOptions* slDLSSGSetOptions{};
 
 	// Reflex specific functions
 	PFun_slReflexGetState* slReflexGetState{};
@@ -118,8 +158,56 @@ public:
 	 */
 	void CheckFeatures(IDXGIAdapter* a_adapter);
 
-	/** @brief Binds DLSS and Reflex feature functions after the D3D device is created. */
+	/** @brief Binds a D3D12 device to this Streamline instance (DX12 instance only). */
+	void SetD3DDevice12(ID3D12Device* a_device);
+
+	/**
+	 * @brief Resets the driver-profile DRS key that silently disables DLSS-G for this
+	 * executable (status stays eOk with zero interpolated frames when it is set). Must
+	 * run at plugin load: the driver latches the profile early in process life, so a
+	 * reset after device creation only takes effect on the next launch.
+	 */
+	static void EnsureDriverProfileAllowsDLSSG();
+
+	/** @brief Reads the driver's "Smooth Motion" DRS setting (see NvApiDrs::kKeySmoothMotionEnable) for this executable; not a Streamline feature. */
+	static bool IsSmoothMotionEnabledForProfile();
+
+	/**
+	 * @brief Writes a change of the selected DLSS-G preset (DLSSGPreset::Preset) to the driver
+	 * profile's DLSS-FG preset key; nvngx_dlssg.dll reads it when frame generation starts, so it
+	 * applies on the next launch. Preset C is not written unless a_presetCSupported.
+	 * @return False when the driver profile could not be written; nothing to write counts as success.
+	 */
+	static bool ApplyDLSSGPresetToDriverProfile(uint32_t a_previousPreset, uint32_t a_preset, bool a_presetCSupported);
+
+	/** @brief Binds DLSS, DLSS-G and Reflex feature functions after the D3D device is created. */
 	void PostDevice();
+
+	/** @brief Resolves one feature function pointer, logging on failure. */
+	bool BindFeatureFunction(sl::Feature a_feature, const char* a_functionName, void*& a_function);
+	/** @brief Requests a feature be marked loaded, logging on failure. */
+	void RequestFeatureLoad(sl::Feature a_feature, const char* a_featureName);
+	/** @brief Binds Reflex/PCL functions and updates their availability flags. */
+	void BindReflexAndPCL();
+
+	/** @brief Configures DLSS-G and retains its resources across temporary pauses (DX12 instance only). */
+	void ConfigureDLSSG(bool enabled);
+	/**
+	 * @brief Emits a PCL latency marker for the current frame token. The marker's frame
+	 * index is how DLSS-G's pacer matches presents to constants, so it is structural for FG.
+	 */
+	void EmitPCLMarker(sl::PCLMarker a_marker);
+	/** @brief Records the input fence value DLSS-G signals once it has consumed the frame just presented. */
+	void TrackDLSSGInputFence();
+	/**
+	 * @brief Makes a_queue wait, on the GPU, until DLSS-G has read the inputs of the last present.
+	 * Submit before work that overwrites DLSS-G's input copies; skipped when DLSS-G is not behind.
+	 */
+	void QueueWaitForDLSSGInputs(ID3D12CommandQueue* a_queue);
+	/** @brief Tags this frame's DLSS-G inputs on the DX12 instance's viewport. */
+	void TagDX12Resources(ID3D12GraphicsCommandList* cmdList,
+		ID3D12Resource* depth, ID3D12Resource* mvec, ID3D12Resource* hudLessColor,
+		ID3D12Resource* uiColorAndAlpha, uint32_t width, uint32_t height);
 
 	/** @brief Acquires a new frame token from Streamline for the current frame. */
 	bool EnsureFrameToken();

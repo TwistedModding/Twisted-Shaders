@@ -40,6 +40,13 @@ public:
 
 	float2 jitter = { 0, 0 };
 
+	enum class FrameGenMethod
+	{
+		kNone,
+		kFSR,
+		kDLSSG
+	};
+
 	enum class UpscaleMethod
 	{
 		kNONE,
@@ -57,7 +64,14 @@ public:
 		uint frameGenerationMode = 1;
 		uint frameGenerationForceEnable = 0;
 		bool frameGenerationAllowInMenus = false;
-		uint streamlineLogLevel = 0;  // 0=Off, 1=Default, 2=Verbose
+		bool enableDLSSFrameGen = false;
+		// Generated frames per real frame (1=2x). Clamped at apply time to the
+		// hardware-reported DLSSGState::numFramesToGenerateMax.
+		uint dlssgFramesToGenerate = 1;
+		bool dlssgDynamic = false;
+		float dlssgDynamicTargetFPS = 0.0f;  // 0 = display refresh rate
+		uint dlssgPreset = 0;                // DLSSGPreset::Preset: 0=Default, 1=A, 2=B, 3=C
+		uint streamlineLogLevel = 0;         // 0=Off, 1=Default, 2=Verbose
 		float sharpnessFSR = 0.0f;
 		bool sharpnessEnabledDLSS = false;
 		float sharpnessDLSS = 0.0f;
@@ -68,6 +82,8 @@ public:
 		bool reflexUseFPSLimit = false;
 		float reflexFPSLimit = 60.0f;
 	};
+
+	static constexpr float kDLSSGDynamicTargetFPSMax = 360.0f;
 
 	Settings settings;
 
@@ -92,6 +108,9 @@ public:
 	bool lowRefreshRate = false;
 	bool fidelityFXMissing = false;
 	bool d3d12SwapChainActive = false;
+	bool isNvidiaAdapter = false;                    ///< Set at device creation; DLSS-G controls are hidden on other vendors.
+	bool smoothMotionBlocksFrameGeneration = false;  ///< NVIDIA Smooth Motion was on for the Skyrim profile at device creation.
+	bool dlssgPresetSyncEnabled = false;             ///< Latched at DataLoaded so the launch-time settings load never writes the driver profile.
 	// Set by Main_PostProcessing when frame-generation inputs were copied; cleared after Present.
 	bool frameGenerationPrepared = false;
 
@@ -128,6 +147,11 @@ public:
 	virtual void SetupResources() override;
 
 	UpscaleMethod GetUpscaleMethod() const;
+	FrameGenMethod GetFrameGenMethod() const;
+	bool UsesDLSSGFrameGen() const;
+
+	/** @brief Real plus generated frames per rendered frame for the active frame-generation backend, used for pacing and reporting. */
+	uint GetFrameGenerationMultiplier() const;
 
 	void CheckResources(UpscaleMethod a_upscalemethod);
 	void CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod);
@@ -166,8 +190,9 @@ public:
 	virtual void ClearShaderCache() override;
 
 	// Static instances instead of singletons
-	static inline Streamline streamline;
-	static inline FidelityFX fidelityFX;  ///< Only for frame generation
+	static inline Streamline streamline;      ///< DX11 instance: DLSS + Reflex + PCL
+	static inline Streamline streamlineDX12;  ///< DX12 instance: DLSS-G frame generation
+	static inline FidelityFX fidelityFX;      ///< AMD FSR frame generation
 	static inline DX12SwapChain dx12SwapChain;
 	static inline RCAS rcas;  ///< Standalone RCAS sharpening for DLSS
 
@@ -226,6 +251,7 @@ public:
 	void SetProxyD3D11Device(ID3D11Device* device);
 	void SetProxyD3D11DeviceContext(ID3D11DeviceContext* context);
 	void CreateProxySwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC swapChainDesc);
+	void CreateProxySwapChainDirect(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC swapChainDesc);
 	void CreateProxyInterop();
 	IDXGISwapChain* GetProxySwapChain();
 
@@ -235,6 +261,10 @@ public:
 	BlurResources GetBlurResources() const;
 
 private:
+	void DrawDLSSGSettings();
+	/** @brief Writes a change of settings.dlssgPreset from a_previousPreset to the driver profile (never during the launch-time settings load), restoring a_previousPreset if the write fails. */
+	void SyncDLSSGPresetDriverProfile(uint a_previousPreset);
+
 	struct Main_UpdateJitter
 	{
 		static void thunk(RE::BSGraphics::State* a_state);

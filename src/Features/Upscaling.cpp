@@ -7,6 +7,7 @@
 #include "RenderDoc.h"
 #include "ScreenshotFeature.h"
 #include "State.h"
+#include "Upscaling/DLSSGPreset.h"
 #include "Upscaling/DX12SwapChain.h"
 #include "Upscaling/FidelityFX.h"
 #include "Upscaling/Streamline.h"
@@ -34,6 +35,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	frameGenerationMode,
 	frameGenerationForceEnable,
 	frameGenerationAllowInMenus,
+	enableDLSSFrameGen,
+	dlssgFramesToGenerate,
+	dlssgDynamic,
+	dlssgDynamicTargetFPS,
+	dlssgPreset,
 	streamlineLogLevel,
 	sharpnessFSR,
 	sharpnessEnabledDLSS,
@@ -109,6 +115,16 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 			shouldProxy = false;
 	}
 
+	upscaling.isNvidiaAdapter = adapterDesc.VendorId == Streamline::kNvidiaVendorId;
+
+	// The proxy path creates extra D3D11/D3D12 devices and swap chains beyond what the
+	// game itself creates; alongside Smooth Motion that is redundant and has crashed.
+	if (shouldProxy && upscaling.isNvidiaAdapter && Streamline::IsSmoothMotionEnabledForProfile()) {
+		logger::warn("[Frame Generation] NVIDIA Smooth Motion is enabled; disabling frame generation to avoid crashing alongside it");
+		upscaling.smoothMotionBlocksFrameGeneration = true;
+		shouldProxy = false;
+	}
+
 	upscaling.lowRefreshRate = refreshRate < 120;
 	upscaling.isWindowed = pSwapChainDesc->Windowed;
 
@@ -117,7 +133,38 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 	if (shouldProxy) {
 		logger::info("[Frame Generation] Frame Generation enabled, using D3D12 proxy");
 
-		if (upscaling.HasFrameGenModule()) {
+		// DLSS-G availability is only trustworthy once a real D3D12 device is bound to
+		// the Streamline instance, so create and bind it before probing. NVIDIA only:
+		// on other vendors the probe would still SL-proxy the device the FSR path runs on.
+		bool dlssgAvailable = false;
+		if (upscaling.streamlineDX12.initialized && upscaling.isNvidiaAdapter) {
+			auto& sc = upscaling.dx12SwapChain;
+			sc.CreateD3D12Device(pAdapter);
+
+			upscaling.streamlineDX12.SetD3DDevice12(sc.d3d12Device.get());
+			upscaling.streamlineDX12.CheckFeatures(pAdapter);
+			upscaling.streamlineDX12.PostDevice();
+
+			dlssgAvailable = upscaling.streamlineDX12.featureDLSSG && upscaling.settings.enableDLSSFrameGen;
+
+			// Upgrading only when DLSS-G will run keeps the FSR path on a clean device;
+			// an SL-upgraded device corrupts FSR frame generation and crashes on first Present.
+			if (dlssgAvailable && upscaling.streamlineDX12.slUpgradeInterface) {
+				// Upgrade in place so the queue and swap chain created next are visible to SL.
+				upscaling.streamlineDX12.slUpgradeInterface((void**)&sc.d3d12Device);
+
+				sc.commandQueue = nullptr;
+				D3D12_COMMAND_QUEUE_DESC queueDesc = {};
+				queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+				queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+				queueDesc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+				queueDesc.NodeMask = 0;
+				DX::ThrowIfFailed(sc.d3d12Device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(sc.commandQueue.put())));
+				sc.commandQueue->SetName(L"DX12SwapChain::CommandQueue");
+			}
+		}
+
+		if (dlssgAvailable || upscaling.HasFrameGenModule()) {
 			DX::ThrowIfFailed(D3D11CreateDevice(
 				pAdapter,
 				DriverType,
@@ -132,7 +179,16 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 
 			upscaling.SetProxyD3D11Device(*ppDevice);
 			upscaling.SetProxyD3D11DeviceContext(*ppImmediateContext);
-			upscaling.CreateProxySwapChain(pAdapter, *pSwapChainDesc);
+
+			if (dlssgAvailable) {
+				logger::info("[Frame Generation] DLSS-G available, creating direct swap chain");
+				upscaling.CreateProxySwapChainDirect(pAdapter, *pSwapChainDesc);
+				if (upscaling.streamlineDX12.slUpgradeInterface)
+					upscaling.streamlineDX12.slUpgradeInterface((void**)&upscaling.dx12SwapChain.swapChain);
+			} else {
+				upscaling.CreateProxySwapChain(pAdapter, *pSwapChainDesc);
+			}
+
 			upscaling.CreateProxyInterop();
 
 			*ppSwapChain = upscaling.GetProxySwapChain();
@@ -155,7 +211,7 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 
 			return S_OK;
 		} else {
-			logger::warn("[Frame Generation] FidelityFX DLLs are not loaded, skipping proxy");
+			logger::warn("[Frame Generation] No frame generation module available, skipping proxy");
 			upscaling.fidelityFXMissing = true;
 		}
 	}
@@ -312,9 +368,13 @@ void Upscaling::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("frame_generation"), "Frame Generation"));
 	ImGui::Text("%s", T(TKEY("frame_generation_desc"),
 						  "Frame Generation interpolates real frames with generated ones for a smoother experience"));
-	ImGui::Text("%s", T(TKEY("frame_generation_tech"),
-						  "Uses AMD FSR Frame Generation technology"));
-	if (HasFrameGenModule())
+	if (isNvidiaAdapter)
+		ImGui::Text("%s", T(TKEY("frame_generation_tech_dlssg"),
+							  "Uses AMD FSR Frame Generation, or NVIDIA DLSS-G when selected below"));
+	else
+		ImGui::Text("%s", T(TKEY("frame_generation_tech"),
+							  "Uses AMD FSR Frame Generation technology"));
+	if (fidelityFX.featureFSR3FG)
 		ImGui::Text("%s", T(TKEY("frame_generation_available"),
 							  "AMD FSR Frame Generation is available."));
 	ImGui::Text("%s", T(TKEY("frame_generation_proxy_note"),
@@ -342,6 +402,12 @@ void Upscaling::DrawSettings()
 		onlyRequiresRestart = false;
 	}
 
+	if (smoothMotionBlocksFrameGeneration) {
+		Util::Text::WrappedWarning("%s", T(TKEY("fg_warn_smooth_motion"), "NVIDIA Smooth Motion is enabled for Skyrim in the driver profile, so frame generation is off this session."));
+
+		onlyRequiresRestart = false;
+	}
+
 	if (onlyRequiresRestart && settings.frameGenerationMode && !frameGenerationDx12PathActive)
 		Util::Text::Warning("Warning: Requires restart");
 
@@ -352,15 +418,16 @@ void Upscaling::DrawSettings()
 	if (ImGui::Checkbox(T(TKEY("frame_generation"), "Frame Generation"), &fgEnabled))
 		settings.frameGenerationMode = fgEnabled ? 1 : 0;
 
-	if (!frameGenerationDx12PathActive)
-		ImGui::BeginDisabled();
+	if (isNvidiaAdapter)
+		DrawDLSSGSettings();
 
-	bool flEnabled = settings.frameLimitMode != 0;
-	if (ImGui::Checkbox(T(TKEY("frame_limit_vrr"), "Frame Limit (Variable Refresh Rate)"), &flEnabled))
-		settings.frameLimitMode = flEnabled ? 1 : 0;
-
-	if (!frameGenerationDx12PathActive)
-		ImGui::EndDisabled();
+	{
+		// DLSS-G paces presentation itself, so the host frame limiter stands down.
+		Util::DisableGuard frameLimitDisabled(!frameGenerationDx12PathActive || UsesDLSSGFrameGen());
+		bool flEnabled = settings.frameLimitMode != 0;
+		if (ImGui::Checkbox(T(TKEY("frame_limit_vrr"), "Frame Limit (Variable Refresh Rate)"), &flEnabled))
+			settings.frameLimitMode = flEnabled ? 1 : 0;
+	}
 
 	ImGui::TextWrapped(T(TKEY("force_frame_generation_hint"), "Allows frame generation to function on low refresh rate monitors. Detected: %.2f Hz"), refreshRate);
 	bool fgForce = settings.frameGenerationForceEnable != 0;
@@ -373,12 +440,18 @@ void Upscaling::DrawSettings()
 		ImGui::TextUnformatted(T(TKEY("frame_generation_in_menus_tooltip_2"), "May feel smoother, but increases menu input latency."));
 	}
 
-	if (streamline.reflexSupportedOnCurrentAdapter) {
+	if (streamline.reflexSupportedOnCurrentAdapter || streamlineDX12.reflexSupportedOnCurrentAdapter) {
 		ImGui::SeparatorText(T(TKEY("nvidia_reflex"), "NVIDIA Reflex"));
-		const bool reflexBlockedByFrameGeneration = frameGenerationDx12PathActive;
-		const bool reflexAvailable = streamline.initialized && streamline.featureReflex;
+		// With DLSS-G the DX12 instance drives Reflex; FSR frame generation runs without it.
+		const bool usingDX12Reflex = UsesDLSSGFrameGen();
+		auto& activeReflex = usingDX12Reflex ? streamlineDX12 : streamline;
+		const bool reflexBlockedByFrameGeneration = frameGenerationDx12PathActive && !usingDX12Reflex;
+		const bool reflexAvailable = activeReflex.initialized && activeReflex.featureReflex;
 		const bool reflexControlsAvailable = reflexAvailable && !reflexBlockedByFrameGeneration;
-		const bool markerOptimizationAvailable = reflexControlsAvailable && streamline.featurePCL;
+		const bool markerOptimizationAvailable = reflexControlsAvailable && activeReflex.featurePCL;
+		if (usingDX12Reflex) {
+			ImGui::TextWrapped("%s", T(TKEY("reflex_via_dx12"), "Reflex is running via DX12 (DLSS Frame Generation active)."));
+		}
 		if (reflexBlockedByFrameGeneration) {
 			ImGui::TextDisabled("%s", T(TKEY("reflex_blocked_by_fg"), "Reflex is unavailable while the DX12 frame-generation swapchain is active."));
 		}
@@ -450,6 +523,80 @@ void Upscaling::DrawSettings()
 	}
 }
 
+void Upscaling::DrawDLSSGSettings()
+{
+	ImGui::Indent();
+	{
+		Util::DisableGuard disabled(settings.frameGenerationMode == 0);
+		ImGui::Checkbox(T(TKEY("prefer_fsr_frame_gen"), "Use NVIDIA DLSS-G"), &settings.enableDLSSFrameGen);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("prefer_fsr_frame_gen_tooltip"),
+								  "Selects NVIDIA DLSS-G instead of AMD FSR on supported hardware.\n"
+								  "Leave off to use AMD FSR."));
+		}
+
+		{
+			Util::DisableGuard presetDisabled(!settings.enableDLSSFrameGen);
+			const char* dlssgPresets[DLSSGPreset::kCount] = {
+				T(TKEY("dlssg_preset_default"), "Default"),
+				T(TKEY("dlssg_preset_a"), "Preset A"),
+				T(TKEY("dlssg_preset_b"), "Preset B"),
+				T(TKEY("dlssg_preset_c"), "Preset C")
+			};
+			const uint previousPreset = settings.dlssgPreset;
+			const int presetCount = static_cast<int>(DLSSGPreset::AvailableCount(streamlineDX12.PresetCSupported()));
+			if (ImGui::Combo(T(TKEY("dlssg_preset"), "DLSS-G Preset"), (int*)&settings.dlssgPreset, dlssgPresets, presetCount))
+				SyncDLSSGPresetDriverProfile(previousPreset);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("dlssg_preset_tooltip"),
+									  "Choose which DLSS-G frame generation model to use.\n"
+									  "Default leaves the choice to the driver and the NVIDIA App.\n"
+									  "Preset C needs DLSS-G 310.9.16 or newer.\n"
+									  "Saved to the driver profile for Skyrim, replacing an NVIDIA App DLSS-G model override."));
+			}
+		}
+
+		const auto fgMethod = GetFrameGenMethod();
+		if (fgMethod == FrameGenMethod::kDLSSG) {
+			ImGui::TextUnformatted(T(TKEY("frame_generation_dlssg_active"), "Method: NVIDIA DLSS-G"));
+			const bool dynamicActive = settings.dlssgDynamic && streamlineDX12.dlssgDynamicSupported;
+			{
+				Util::DisableGuard multiplierDisabled(dynamicActive);
+				int multiplier = static_cast<int>(settings.dlssgFramesToGenerate) + 1;
+				int maxMultiplier = static_cast<int>(streamlineDX12.dlssgMaxFramesToGenerate) + 1;
+				if (ImGui::SliderInt(T(TKEY("dlssg_frame_multiplier"), "DLSS-G Frame Multiplier"), &multiplier, 2, maxMultiplier, "%dx", ImGuiSliderFlags_AlwaysClamp))
+					settings.dlssgFramesToGenerate = static_cast<uint>(multiplier - 1);
+			}
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("%s", T(TKEY("dlssg_frame_multiplier_tooltip"), "How many total frames are shown per rendered frame. Higher values generate more frames."));
+
+			{
+				Util::DisableGuard dynamicDisabled(!streamlineDX12.dlssgDynamicSupported);
+				ImGui::Checkbox(T(TKEY("dlssg_dynamic"), "Dynamic Multi-Frame Generation"), &settings.dlssgDynamic);
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::Text("%s", T(TKEY("dlssg_dynamic_tooltip"),
+										  "NVIDIA Dynamic Multi-Frame Generation changes the multiplier each frame to hold the target frame rate.\n"
+										  "The DLSS-G Frame Multiplier is ignored while this is on.\n"
+										  "With VSync on, it targets the display refresh rate and ignores Target Frame Rate."));
+			}
+			if (!streamlineDX12.dlssgDynamicSupported)
+				ImGui::TextDisabled("%s", T(TKEY("dlssg_dynamic_unsupported"), "Dynamic Multi-Frame Generation is not supported by this GPU, driver or DLSS-G DLL."));
+			else if (settings.dlssgDynamic) {
+				ImGui::SliderFloat(T(TKEY("dlssg_dynamic_target_fps"), "Target Frame Rate"), &settings.dlssgDynamicTargetFPS, 0.0f, kDLSSGDynamicTargetFPSMax,
+					settings.dlssgDynamicTargetFPS <= 0.0f ? T(TKEY("dlssg_dynamic_target_fps_display"), "Display refresh rate") : "%.0f FPS",
+					ImGuiSliderFlags_AlwaysClamp);
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::Text("%s", T(TKEY("dlssg_dynamic_target_fps_tooltip"), "The output frame rate Dynamic Multi-Frame Generation aims for. 0 uses the display refresh rate."));
+			}
+		} else if (fgMethod == FrameGenMethod::kFSR) {
+			ImGui::TextUnformatted(T(TKEY("frame_generation_fsr_active"), "Method: AMD FSR"));
+			if (settings.enableDLSSFrameGen && !streamlineDX12.featureDLSSG)
+				Util::Text::WrappedWarning("%s", T(TKEY("fg_dlssg_unavailable"), "DLSS-G is unavailable this session; AMD FSR is in use."));
+		}
+	}
+	ImGui::Unindent();
+}
+
 void Upscaling::DrawDebugSection()
 {
 	Util::DebugSection section;
@@ -473,7 +620,7 @@ void Upscaling::DrawDebugSection()
 
 	ImGui::Separator();
 	Util::DrawDllVersionTable(T(TKEY("amd_dlls_title"), "AMD FidelityFX DLLs (click to open folder)"), FidelityFX::PluginDir, FidelityFX::dllVersions, "ffx_dll_versions");
-	Util::DrawDllVersionTable(T(TKEY("nvidia_dlls_title"), "NVIDIA Streamline DLLs (click to open folder)"), Streamline::PluginDir, Streamline::dllVersions, "sl_dll_versions");
+	Util::DrawDllVersionTable(T(TKEY("nvidia_dlls_title"), "NVIDIA Streamline DLLs (click to open folder)"), streamline.pluginDir.c_str(), Streamline::dllVersions, "sl_dll_versions");
 }
 
 void Upscaling::SaveSettings(json& o_json)
@@ -490,6 +637,7 @@ void Upscaling::SaveSettings(json& o_json)
 
 void Upscaling::LoadSettings(json& o_json)
 {
+	const uint previousDLSSGPreset = settings.dlssgPreset;
 	settings = o_json;
 
 	// Sanitize loaded settings to ensure enum indices are valid
@@ -509,6 +657,20 @@ void Upscaling::LoadSettings(json& o_json)
 	if (settings.presetDLSS > 4) {
 		logger::warn("[Upscaling] Loaded presetDLSS {} out of range, resetting to 0 (Default)", settings.presetDLSS);
 		settings.presetDLSS = 0;
+	}
+	if (settings.dlssgPreset >= DLSSGPreset::AvailableCount(streamlineDX12.PresetCSupported())) {
+		logger::warn("[Upscaling] Loaded dlssgPreset {} out of range, resetting to 0 (Default)", settings.dlssgPreset);
+		settings.dlssgPreset = 0;
+	}
+	SyncDLSSGPresetDriverProfile(previousDLSSGPreset);
+	if (!std::isfinite(settings.dlssgDynamicTargetFPS) || settings.dlssgDynamicTargetFPS < 0.0f || settings.dlssgDynamicTargetFPS > kDLSSGDynamicTargetFPSMax) {
+		const float clamped = std::isfinite(settings.dlssgDynamicTargetFPS) ? std::clamp(settings.dlssgDynamicTargetFPS, 0.0f, kDLSSGDynamicTargetFPSMax) : 0.0f;
+		logger::warn("[Upscaling] Loaded dlssgDynamicTargetFPS {} out of range, clamping to {}", settings.dlssgDynamicTargetFPS, clamped);
+		settings.dlssgDynamicTargetFPS = clamped;
+	}
+	if (settings.streamlineLogLevel > 2) {  // Off, Default, Verbose
+		logger::warn("[Upscaling] Loaded streamlineLogLevel {} out of range, clamping to 2", settings.streamlineLogLevel);
+		settings.streamlineLogLevel = 2;
 	}
 	if (settings.qualityMode > 4) {
 		logger::warn("[Upscaling] Loaded qualityMode {} out of range, clamping to 4 (Ultra Performance)", settings.qualityMode);
@@ -541,11 +703,23 @@ void Upscaling::LoadSettings(json& o_json)
 
 void Upscaling::RestoreDefaultSettings()
 {
+	const uint previousDLSSGPreset = settings.dlssgPreset;
 	settings = {};
+	SyncDLSSGPresetDriverProfile(previousDLSSGPreset);
+}
+
+void Upscaling::SyncDLSSGPresetDriverProfile(uint a_previousPreset)
+{
+	if (REL::Module::IsVR() || !dlssgPresetSyncEnabled)
+		return;
+	if (!Streamline::ApplyDLSSGPresetToDriverProfile(a_previousPreset, settings.dlssgPreset, streamlineDX12.PresetCSupported()))
+		settings.dlssgPreset = a_previousPreset;
 }
 
 void Upscaling::DataLoaded()
 {
+	dlssgPresetSyncEnabled = true;
+
 	// Fix screenshots fix from Engine Fixes
 	Util::DisableVanillaTAA();
 
@@ -1230,6 +1404,11 @@ void Upscaling::TimerSleepQPC(int64_t targetQPC, int64_t frequency)
 
 void Upscaling::FrameLimiter()
 {
+	// The SL pacer owns presentation when DLSS-G is active; host-side blocking here
+	// starves its flip queue and every interpolated frame gets dropped.
+	if (UsesDLSSGFrameGen())
+		return;
+
 	if (d3d12SwapChainActive) {
 		// Use frame latency waitable object if available for better frame pacing
 		HANDLE waitableObject = GetFrameLatencyWaitableObject();
@@ -1241,8 +1420,7 @@ void Upscaling::FrameLimiter()
 
 		if (settings.frameLimitMode) {
 			static constexpr int64_t kNanosecondsPerSecond = 1000000000LL;
-			static constexpr double kFrameGenerationRateScale = 0.5;
-			const double frameRateScale = ShouldUseFrameGenerationThisFrame() ? kFrameGenerationRateScale : 1.0;
+			const double frameRateScale = ShouldUseFrameGenerationThisFrame() ? 1.0 / static_cast<double>(GetFrameGenerationMultiplier()) : 1.0;
 			int64_t targetFrameTimeNS = int64_t(static_cast<double>(kNanosecondsPerSecond) / (refreshRate * frameRateScale));
 			int64_t targetFrameTicks = (targetFrameTimeNS * qpf.QuadPart) / kNanosecondsPerSecond;
 
@@ -1329,7 +1507,11 @@ bool Upscaling::IsFrameGenerationDx12PathActive() const
 
 bool Upscaling::IsFrameGenerationActive() const
 {
-	return IsFrameGenerationDx12PathActive() && settings.frameGenerationMode && fidelityFX.isFrameGenActive;
+	if (!IsFrameGenerationDx12PathActive() || !settings.frameGenerationMode)
+		return false;
+	if (dx12SwapChain.useDLSSG)
+		return streamlineDX12.featureDLSSG && streamlineDX12.lastDLSSGStatus == sl::DLSSGStatus::eOk;
+	return fidelityFX.isFrameGenActive;
 }
 
 bool Upscaling::ShouldPrepareFrameGeneration() const
@@ -1364,8 +1546,19 @@ void Upscaling::LoadUpscalingSDKs()
 {
 	// Initialize upscaling SDK components during plugin startup
 	// This ensures all SDKs are available before any D3D device creation
-	streamline.LoadInterposer();
-	fidelityFX.LoadFFX();  // Only for frame generation now
+	streamline.LoadInterposer();  // DX11: DLSS + Reflex + PCL
+
+	streamlineDX12.renderAPI = sl::RenderAPI::eD3D12;
+	streamlineDX12.pluginDir = L"Data\\Shaders\\Upscaling\\StreamlineDX12";
+	streamlineDX12.interposerDllName = L"sl.interposer.dll";
+	streamlineDX12.instanceTag = "DX12";
+	streamlineDX12.LoadInterposer();
+	if (settings.dlssgPreset >= DLSSGPreset::AvailableCount(streamlineDX12.PresetCSupported())) {
+		logger::warn("[Upscaling] dlssgPreset {} needs nvngx_dlssg.dll 310.9.16 or newer, resetting to 0 (Default)", settings.dlssgPreset);
+		settings.dlssgPreset = 0;
+	}
+
+	fidelityFX.LoadFFX();  // AMD FSR frame generation
 }
 
 HANDLE Upscaling::GetFrameLatencyWaitableObject() const
@@ -1402,7 +1595,30 @@ void Upscaling::PostBackendDevice()
 // Module availability methods
 bool Upscaling::HasFrameGenModule() const
 {
-	return fidelityFX.featureFSR3FG;
+	return fidelityFX.featureFSR3FG || (streamlineDX12.featureDLSSG && settings.enableDLSSFrameGen);
+}
+
+Upscaling::FrameGenMethod Upscaling::GetFrameGenMethod() const
+{
+	if (!d3d12SwapChainActive)
+		return FrameGenMethod::kNone;
+	if (dx12SwapChain.useDLSSG)
+		return FrameGenMethod::kDLSSG;
+	return FrameGenMethod::kFSR;
+}
+
+bool Upscaling::UsesDLSSGFrameGen() const
+{
+	return d3d12SwapChainActive && dx12SwapChain.useDLSSG;
+}
+
+uint Upscaling::GetFrameGenerationMultiplier() const
+{
+	if (!UsesDLSSGFrameGen())
+		return 2;
+	// Clamped like Streamline::ConfigureDLSSG so a stale setting cannot desync pacing from the real multiplier.
+	const uint32_t clamped = std::clamp<uint32_t>(settings.dlssgFramesToGenerate, 0, streamlineDX12.dlssgMaxFramesToGenerate);
+	return clamped + 1;
 }
 
 // Proxy interface methods
@@ -1419,6 +1635,11 @@ void Upscaling::SetProxyD3D11DeviceContext(ID3D11DeviceContext* context)
 void Upscaling::CreateProxySwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC swapChainDesc)
 {
 	dx12SwapChain.CreateSwapChain(adapter, swapChainDesc);
+}
+
+void Upscaling::CreateProxySwapChainDirect(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC swapChainDesc)
+{
+	dx12SwapChain.CreateSwapChainDirect(adapter, swapChainDesc);
 }
 
 void Upscaling::CreateProxyInterop()

@@ -586,7 +586,14 @@ void PerformanceOverlay::DrawFPS()
 
 	// Show Post-FG frametime graph if enabled
 	if (this->settings.ShowPostFGFrameTimeGraph && this->state.isFrameGenerationActive) {
-		Util::Text::Warning("%s", T(TKEY("post_fg_calculated"), "Post-FG: Calculated timing (2x Pre-FG)"));
+		// Keyed on the FG method only, so the row does not pop in and out and resize the window.
+		if (globals::features::upscaling.UsesDLSSGFrameGen())
+			Util::Text::Info("%s", T(TKEY("post_fg_derived"), "Post-FG: Derived from reported flip count"));
+		else
+			Util::Text::Warning("%s", T(TKEY("post_fg_calculated"), "Post-FG: Calculated timing (2x Pre-FG)"));
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("fsr_dlss_timing_tooltip"), "AMD FSR Frame Generation timing is calculated assuming 2x Pre-FG.\nNVIDIA DLSS Frame Generation timing is derived from the driver's reported flip count per real frame."));
+		}
 		this->DrawPostFGFrameTimeGraph();
 	}
 }
@@ -2157,9 +2164,16 @@ void PerformanceOverlay::UpdateGraphValues()
 	state.smoothedMinFrameTime = state.smoothedMinFrameTime + Settings::kSmoothingFactor * (graphMin - state.smoothedMinFrameTime);
 	state.smoothedMaxFrameTime = state.smoothedMaxFrameTime + Settings::kSmoothingFactor * (graphMax - state.smoothedMaxFrameTime);
 
+	float frameGenerationMultiplier = 1.0f;
 	if (state.isFrameGenerationActive) {
-		state.postFGFrameTimeMs = state.frameTimeMs / Settings::kFrameGenerationMultiplier;
-		state.postFGFps = state.fps * Settings::kFrameGenerationMultiplier;
+		auto& upscaling = globals::features::upscaling;
+		// With DLSS-G, host present timing mirrors pre-FG (the SL pacer inserts generated frames
+		// after Present); the reported flip count is the only host-visible post-FG signal.
+		frameGenerationMultiplier = upscaling.UsesDLSSGFrameGen() ?
+		                                static_cast<float>(std::max(1u, upscaling.streamlineDX12.lastDLSSGFramesPresented)) :
+		                                static_cast<float>(upscaling.GetFrameGenerationMultiplier());
+		state.postFGFrameTimeMs = state.frameTimeMs / frameGenerationMultiplier;
+		state.postFGFps = state.fps * frameGenerationMultiplier;
 
 		// Update post-FG frametime history
 		if (sampleGraph)
@@ -2175,8 +2189,8 @@ void PerformanceOverlay::UpdateGraphValues()
 		state.smoothFrameTimeMs = state.frameTimeMs;
 	}
 	if (state.isFrameGenerationActive) {
-		state.postFGSmoothFrameTimeMs = state.smoothFrameTimeMs / Settings::kFrameGenerationMultiplier;
-		state.postFGSmoothFps = state.smoothFps * Settings::kFrameGenerationMultiplier;
+		state.postFGSmoothFrameTimeMs = state.smoothFrameTimeMs / frameGenerationMultiplier;
+		state.postFGSmoothFps = state.smoothFps * frameGenerationMultiplier;
 	}
 
 	// Avg and 1% low sort the whole window, so they refresh on the interval instead
