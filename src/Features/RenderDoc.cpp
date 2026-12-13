@@ -914,8 +914,8 @@ std::string RenderDoc::BuildAutomaticCaptureComments(const std::string& userComm
 	comments += std::format("Skyrim {} {}\n", runtimeName, gameVersion);
 
 	// Plugin version
-	auto pluginVersion = Util::GetFormattedVersion(Plugin::VERSION);
-	if (Plugin::BUILD_DESCRIBE != std::format("v{}", pluginVersion))
+	std::string pluginVersion{ Plugin::RELEASE_VERSION };
+	if (!Plugin::IS_RELEASE_BUILD)
 		pluginVersion += " " + Util::GetBuildLabel();
 	comments += std::format("{} {}\n", Plugin::DISPLAY_NAME, pluginVersion);
 

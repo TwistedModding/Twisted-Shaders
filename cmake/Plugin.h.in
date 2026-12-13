@@ -23,9 +23,17 @@ namespace Plugin
 	/// Log file base name; differs from NAME, which must stay the SKSE plugin identity.
 	inline constexpr auto LOG_NAME = "@PLUGIN_LOG_NAME@"sv;
 
-	/// Full git describe string, e.g. "v1.4.11", "v1.4.11-3-gabcdef1", "v1.4.11-3-gabcdef1-dirty".
-	/// Matches "v{VERSION}" exactly on a clean tagged release build.
+	/// Twisted Shaders release version shown to users; VERSION is the Community Shaders base.
+	inline constexpr auto RELEASE_VERSION = "@PLUGIN_RELEASE_VERSION@"sv;
+
+	/// Git tag of this release.
+	inline constexpr auto RELEASE_TAG = "ts-v@PLUGIN_RELEASE_VERSION@"sv;
+
+	/// Full git describe string against release tags, e.g. "ts-v1.0.0", "ts-v1.0.0-3-gabcdef1-dirty".
 	inline constexpr auto BUILD_DESCRIBE = "@GIT_DESCRIBE@"sv;
+
+	/// True for a clean build of the commit RELEASE_TAG points to.
+	inline constexpr bool IS_RELEASE_BUILD = BUILD_DESCRIBE == RELEASE_TAG;
 
 	/// Build branch, "*" for local (non-CI) builds; empty when detached.
 	inline constexpr auto BUILD_BRANCH = "@GIT_BRANCH@"sv;

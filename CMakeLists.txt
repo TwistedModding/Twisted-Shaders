@@ -33,6 +33,9 @@ endif()
 # Brand shown to users. PROJECT_NAME stays the SKSE plugin identity, DLL and data folder name.
 set(PLUGIN_DISPLAY_NAME "Twisted Shaders")
 set(PLUGIN_LOG_NAME "TwistedShaders")
+# Twisted Shaders release version, tagged ts-v<version>. PROJECT_VERSION stays the Community Shaders
+# base it is built on: the SKSE plugin version, config upgrades, shader caches and preset checks use it.
+set(PLUGIN_RELEASE_VERSION "1.0.0")
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
@@ -83,7 +86,7 @@ message("\tNsight Perf: ${NVPERF_SUPPORT}")
 find_package(Git QUIET)
 if(GIT_FOUND)
     execute_process(
-        COMMAND ${GIT_EXECUTABLE} describe --tags --dirty --always
+        COMMAND ${GIT_EXECUTABLE} describe --tags --match "ts-v*" --dirty --always
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         OUTPUT_VARIABLE GIT_DESCRIBE
         OUTPUT_STRIP_TRAILING_WHITESPACE

@@ -1,0 +1,126 @@
+name: "Twisted: Upload Release to Nexus"
+
+# Uploads the TwistedShaders-<version>.7z attached to a ts-v<version> GitHub release as a new
+# version of the Twisted Shaders main file on Nexus. tools/twisted-release.ps1 publishes those
+# releases. Needs the NEXUS_API_KEY secret; the main file must already exist on the mod page.
+
+on:
+    release:
+        types: [published]
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: "Release tag to upload (ts-v<version>)"
+                required: true
+            dry_run:
+                description: "Only report what would be uploaded"
+                type: boolean
+                default: true
+
+permissions:
+    contents: read
+
+concurrency:
+    group: twisted-nexus-upload
+    cancel-in-progress: false
+
+env:
+    NEXUS_GAME: skyrimspecialedition
+    NEXUS_MOD_ID: "199664"
+    NEXUS_FILE_NAME: Twisted Shaders
+
+jobs:
+    upload:
+        if: >-
+            github.repository == 'TwistedModding/Twisted-Shaders' &&
+            startsWith(github.event_name == 'release' && github.event.release.tag_name || inputs.tag, 'ts-v') &&
+            !(github.event_name == 'release' && github.event.release.prerelease)
+        runs-on: ubuntu-latest
+        env:
+            TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+            DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+            GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            API_KEY: ${{ secrets.NEXUS_API_KEY }}
+        steps:
+            - name: Download release archive
+              id: asset
+              run: |
+                  VERSION="${TAG#ts-v}"
+                  gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "TwistedShaders-${VERSION}.7z" --dir upload
+                  gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body,url > release.json
+                  echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+                  echo "file=upload/TwistedShaders-${VERSION}.7z" >> "$GITHUB_OUTPUT"
+
+            - name: Resolve Nexus IDs and changelog
+              id: nexus
+              env:
+                  VERSION: ${{ steps.asset.outputs.version }}
+              run: |
+                  if [ -z "$API_KEY" ]; then
+                    echo "::error::The NEXUS_API_KEY secret is not set."
+                    exit 1
+                  fi
+                  python3 << 'PYEOF'
+                  import json, os, re, urllib.request
+
+                  def get_json(path):
+                      req = urllib.request.Request(f'https://api.nexusmods.com/v3/{path}', headers={
+                          'apikey': os.environ['API_KEY'],
+                          'User-Agent': 'twisted-shaders-ci/1.0',
+                          'Accept': 'application/json',
+                      })
+                      with urllib.request.urlopen(req, timeout=30) as resp:
+                          return json.load(resp)
+
+                  mod_id = get_json(f"games/{os.environ['NEXUS_GAME']}/mods/{os.environ['NEXUS_MOD_ID']}")['data']['id']
+                  active = [f for f in get_json(f'mods/{mod_id}/files')['data']['mod_files'] if f.get('is_active')]
+                  named = [f for f in active if f.get('name', '').casefold() == os.environ['NEXUS_FILE_NAME'].casefold()]
+                  match = named or (active if len(active) == 1 else [])
+                  if len(match) != 1:
+                      names = ', '.join(repr(f.get('name')) for f in active) or 'none'
+                      raise SystemExit(f"::error::Need one active Nexus file named {os.environ['NEXUS_FILE_NAME']!r} or a single active file (active: {names}). Upload the first version by hand.")
+                  file_id = match[0]['id']
+
+                  versions = get_json(f'mod-files/{file_id}/versions')['data']['versions']
+                  exists = any(v.get('version') == os.environ['VERSION'] for v in versions if v.get('category') not in ('archived', 'removed'))
+
+                  # Nexus renders the changelog as plain text.
+                  with open('release.json') as f:
+                      release = json.load(f)
+                  body = (release.get('body') or '').replace('\r\n', '\n')
+                  body = re.sub(r'^#+ ', '', body, flags=re.M).replace('**', '').replace('`', '')
+                  body = re.sub(r'\n{3,}', '\n\n', body).strip()
+                  tail = f"\n\nFull release notes: {release['url']}"
+                  changelog = (body[:65535 - len(tail)] + tail) if body else tail.strip()
+
+                  with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+                      out.write(f'mod_id={mod_id}\nfile_id={file_id}\nexists={str(exists).lower()}\n')
+                      out.write(f'changelog<<NEXUS_CHANGELOG_EOF\n{changelog}\nNEXUS_CHANGELOG_EOF\n')
+                      out.write(f"description=Full changelog: {release['url']}\n")
+                  print(f'Nexus mod {mod_id}, file {file_id}; version {os.environ["VERSION"]} already uploaded: {exists}')
+                  PYEOF
+
+            - name: Report
+              run: |
+                  {
+                    echo "### Twisted Shaders $TAG"
+                    echo "- Archive: \`${{ steps.asset.outputs.file }}\` ($(du -h '${{ steps.asset.outputs.file }}' | cut -f1))"
+                    echo "- Nexus mod ${NEXUS_MOD_ID}, file id ${{ steps.nexus.outputs.file_id }}"
+                    echo "- Already on Nexus: ${{ steps.nexus.outputs.exists }}"
+                    echo "- Dry run: $DRY_RUN"
+                  } >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Upload to Nexus
+              if: env.DRY_RUN != 'true' && steps.nexus.outputs.exists != 'true'
+              uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+              with:
+                  api_key: ${{ secrets.NEXUS_API_KEY }}
+                  mod_id: ${{ steps.nexus.outputs.mod_id }}
+                  file_id: ${{ steps.nexus.outputs.file_id }}
+                  filename: ${{ steps.asset.outputs.file }}
+                  version: ${{ steps.asset.outputs.version }}
+                  display_name: ${{ env.NEXUS_FILE_NAME }}
+                  description: ${{ steps.nexus.outputs.description }}
+                  changelog: ${{ steps.nexus.outputs.changelog }}
+                  category: main
+                  update_mod_version: true

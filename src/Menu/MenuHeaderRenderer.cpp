@@ -165,13 +165,12 @@ float MenuHeaderRenderer::RenderNavButtons(bool docked, ImVec2 min, float size, 
 
 std::string MenuHeaderRenderer::GetTitleText()
 {
-	return std::format("{} {}", Plugin::DISPLAY_NAME, Util::GetFormattedVersion(Plugin::VERSION));
+	return std::format("{} {}", Plugin::DISPLAY_NAME, Plugin::RELEASE_VERSION);
 }
 
 std::string MenuHeaderRenderer::GetBuildTagText()
 {
-	const auto expectedTag = std::format("v{}", Util::GetFormattedVersion(Plugin::VERSION));
-	return Plugin::BUILD_DESCRIBE != expectedTag ? Util::GetBuildLabel() : std::string();
+	return Plugin::IS_RELEASE_BUILD ? std::string() : Util::GetBuildLabel();
 }
 
 std::string MenuHeaderRenderer::GetGameVersionText()

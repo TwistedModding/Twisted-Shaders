@@ -51,8 +51,9 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 #endif
 	InitializeLog();
 	SKSE::Init(a_skse);
-	logger::info("{} {} | branch: {} | describe: {} | hash: {}{}",
+	logger::info("{} {} (Community Shaders {}) | branch: {} | describe: {} | hash: {}{}",
 		Plugin::DISPLAY_NAME,
+		Plugin::RELEASE_VERSION,
 		Util::GetFormattedVersion(Plugin::VERSION),
 		Plugin::BUILD_BRANCH.empty() ? "(detached)" : Plugin::BUILD_BRANCH,
 		Plugin::BUILD_DESCRIBE,
