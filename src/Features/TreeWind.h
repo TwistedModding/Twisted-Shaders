@@ -94,7 +94,7 @@ public:
 	/** @brief Advances the wind clock and uploads the on and off buffers, once per frame. */
 	virtual void Reset() override;
 
-	/** @brief Binds the wind buffer, and the bend data for a tree LOD draw, for the current Lighting or Utility draw. Called from State::Draw. */
+	/** @brief Binds the wind buffer, and the bend data for a tree LOD draw, for the current Lighting, Utility or DistantTree draw when they differ from what is bound. Called from State::Draw for draws only. */
 	void SetShaderResources(ID3D11DeviceContext* a_context);
 
 	void ApplyPreset(Preset a_preset);
@@ -112,6 +112,10 @@ private:
 	TreeShapes::BendWeights bendWeights;
 	// Bend data of the tree LOD shape being drawn, nullptr for every other draw
 	ID3D11ShaderResourceView* drawBendWeights = nullptr;
+	// What Tree Wind last bound at VS b3 and t120 this frame: nothing else binds those slots, so a draw that
+	// needs the same buffer skips the call. Cleared every frame in Reset, so each frame binds afresh.
+	ID3D11Buffer* boundWindCB = nullptr;
+	ID3D11ShaderResourceView* boundBendWeights = nullptr;
 	bool swayActive = false;                        // set once per frame in Reset: sway on and no map menu open
 	bool canStreamWeights = false;                  // the device is free-threaded, so bend data may be built off the render thread
 	std::atomic_bool prepareModdedCrowns{ false };  // read by the object LOD block constructor hook: build tree-mod crowns as blocks stream in

@@ -78,6 +78,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	WindFlutterStrength,
 	WindFlutterSpeed,
 	WindStormRipple,
+	WindStormWaveSpeed,
+	WindStormWaveVariation,
 	WindGustFront,
 	WindFrontSpeed)
 
@@ -148,6 +150,10 @@ void GrassCollision::DrawWindSettings()
 	Util::HoverTip(T(TKEY("wind_flutter_speed_tooltip"), "How fast the grass shakes, in shakes per second."));
 	ImGui::SliderFloat(T(TKEY("wind_storm_ripple"), "Storm Ripple"), &settings.WindStormRipple, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("wind_storm_ripple_tooltip"), "How much of the rolling ripple is left in a full storm. 1 = unchanged. Lower = storms are mostly gusts and flutter."));
+	ImGui::SliderFloat(T(TKEY("wind_storm_wave_speed"), "Storm Wave Speed"), &settings.WindStormWaveSpeed, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("wind_storm_wave_speed_tooltip"), "How much faster the grass waves move in a full storm. 0 = vanilla speed, 1 = twice as fast, 2 = three times as fast."));
+	ImGui::SliderFloat(T(TKEY("wind_storm_wave_variation"), "Storm Wave Variation"), &settings.WindStormWaveVariation, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("wind_storm_wave_variation_tooltip"), "How irregular storm waves are: random length and height instead of a steady wave. 0 = steady."));
 	ImGui::Checkbox(T(TKEY("wind_gust_front"), "Gust Front"), &settings.WindGustFront);
 	Util::HoverTip(T(TKEY("wind_gust_front_tooltip"), "A gust sweeps across the land along the wind, reaching grass downwind later. Off = a gust reaches all grass at the same moment."));
 	ImGui::SliderFloat(T(TKEY("wind_front_speed"), "Front Speed"), &settings.WindFrontSpeed, kMinFrontSpeed, 4000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
@@ -183,6 +189,10 @@ void GrassCollision::UpdateWindConstants(const RE::NiPoint3& eyePosition)
 	params.flutter = std::clamp(settings.WindFlutterStrength, 0.0f, 2.0f) * (1.0f + 0.25f * std::clamp(wind.rain, 0.0f, 1.0f)) / peak;
 
 	params.rippleScale = std::lerp(1.0f, std::clamp(settings.WindStormRipple, 0.0f, 1.0f), storm);
+
+	// With both storm wave sliders at 0 the storm waves equal the normal ones, so the shader skips them.
+	params.stormWave = settings.WindStormWaveSpeed > 0.0f || settings.WindStormWaveVariation > 0.0f ? storm : 0.0f;
+	params.stormVariation = std::clamp(settings.WindStormWaveVariation, 0.0f, 1.0f);
 
 	// Gust front: the shader looks each instance's gust up in this table, shifted by how far downwind it is.
 	const bool front = settings.WindGustFront;
@@ -229,6 +239,32 @@ void GrassCollision::BindWindConstants(ID3D11DeviceContext* context) const
 
 	ID3D11Buffer* buffer = windCB->CB();
 	context->CSSetConstantBuffers(2, 1, &buffer);
+}
+
+void GrassCollision::AdvanceStormTime(float a_step)
+{
+	// Storm waves run faster: extra wave time grows by the wave's own time step times speed gain times storminess.
+	// The cap only catches pauses and loads (a normal step is well under 1, even at low frame rates).
+	const double step = std::clamp(static_cast<double>(a_step), 0.0, 2.0);
+	stormTimeExtraPrev = stormTimeExtra;
+	stormTimeExtra += step * std::clamp(settings.WindStormWaveSpeed, 0.0f, 2.0f) * std::clamp(Wind::Get().storminess, 0.0f, 1.0f);
+	if (!std::isfinite(stormTimeExtra))
+		stormTimeExtra = stormTimeExtraPrev = 0.0;
+}
+
+float2 GrassCollision::GetStormTimers(float a_timeBase, float a_prevTimeBase, float a_wavePeriod) const
+{
+	// The timer is wrapped into [-100 pi, 100 pi), the range where D3D guarantees sin/cos precision; the instance's local position term in
+	// StormWindScalar adds on top, as in vanilla's own wave. The waves repeat every 200 pi, so the shift is invisible.
+	const auto wrap = [&](float a_base, double a_extra) {
+		double t = std::fmod((static_cast<double>(a_base) + a_extra) * static_cast<double>(a_wavePeriod), kStormTimerWrap);
+		if (t < 0.0)
+			t += kStormTimerWrap;
+		if (t >= 0.5 * kStormTimerWrap)
+			t -= kStormTimerWrap;
+		return static_cast<float>(t);
+	};
+	return { wrap(a_timeBase, stormTimeExtra), wrap(a_prevTimeBase, stormTimeExtraPrev) };
 }
 
 void GrassCollision::QueueCollisions()
@@ -482,6 +518,8 @@ void GrassCollision::LoadSettings(json& o_json)
 	sanitize(settings.WindFlutterStrength, defaults.WindFlutterStrength, 0.0f, 2.0f);
 	sanitize(settings.WindFlutterSpeed, defaults.WindFlutterSpeed, 2.0f, 15.0f);
 	sanitize(settings.WindStormRipple, defaults.WindStormRipple, 0.0f, 1.0f);
+	sanitize(settings.WindStormWaveSpeed, defaults.WindStormWaveSpeed, 0.0f, 2.0f);
+	sanitize(settings.WindStormWaveVariation, defaults.WindStormWaveVariation, 0.0f, 1.0f);
 	sanitize(settings.WindFrontSpeed, defaults.WindFrontSpeed, kMinFrontSpeed, 4000.0f);
 }
 
