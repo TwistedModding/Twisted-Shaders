@@ -35,7 +35,7 @@ set(PLUGIN_DISPLAY_NAME "Twisted Shaders")
 set(PLUGIN_LOG_NAME "TwistedShaders")
 # Twisted Shaders release version, tagged ts-v<version>. PROJECT_VERSION stays the Community Shaders
 # base it is built on: the SKSE plugin version, config upgrades, shader caches and preset checks use it.
-set(PLUGIN_RELEASE_VERSION "1.0.0")
+set(PLUGIN_RELEASE_VERSION "1.0.1")
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
