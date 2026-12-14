@@ -87,7 +87,7 @@ jobs:
                   # Nexus renders the changelog as plain text.
                   with open('release.json') as f:
                       release = json.load(f)
-                  body = (release.get('body') or '').replace('\r\n', '\n')
+                  body = (release.get('body') or '').lstrip('\ufeff').replace('\r\n', '\n')
                   body = re.sub(r'^#+ ', '', body, flags=re.M).replace('**', '').replace('`', '')
                   body = re.sub(r'\n{3,}', '\n\n', body).strip()
                   tail = f"\n\nFull release notes: {release['url']}"

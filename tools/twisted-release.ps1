@@ -98,7 +98,7 @@ if (-not $NotesFile) {
 		$notes += 'First Twisted Shaders release.'
 	}
 	$NotesFile = Join-Path $root "dist\TwistedShaders-$Version-notes.md"
-	$notes | Set-Content -Path $NotesFile -Encoding utf8
+	[IO.File]::WriteAllLines($NotesFile, [string[]]$notes)
 }
 
 Invoke-Git push $Remote "${branch}:$branch" "${branch}:master"
