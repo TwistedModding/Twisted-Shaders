@@ -98,6 +98,11 @@ jobs:
                   echo "base=$base" >> "$GITHUB_OUTPUT"
                   echo "label=$label" >> "$GITHUB_OUTPUT"
                   echo "### ${{ matrix.target }}: ${{ matrix.branch }} ($(git rev-parse --short HEAD)) + ${{ matrix.repository }}@$label" >> "$GITHUB_STEP_SUMMARY"
+                  # A merge cannot take the branch back to an older release: the patch would then not match it
+                  if git log --format=%an "$base..HEAD" | grep -qv '^TwistedModding$'; then
+                      echo "::error::${{ matrix.branch }} holds ${{ matrix.repository }} commits newer than $label; rebuild it on $label"
+                      exit 1
+                  fi
                   if ! git -c user.name=ci -c user.email=ci@localhost merge --no-ff --no-edit "$base"; then
                       echo "::error::$label no longer merges into ${{ matrix.branch }}"
                       { echo "Conflicts:"; git diff --name-only --diff-filter=U | sed 's/^/- /'; } | tee -a "$GITHUB_STEP_SUMMARY"
