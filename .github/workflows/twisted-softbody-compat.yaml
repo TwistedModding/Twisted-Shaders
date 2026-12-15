@@ -63,7 +63,8 @@ jobs:
                       ref: latest-release
                       fit: --record-slot 90
                       allow: ""
-                      nexus-file: Soft Body for Open Shaders
+                      nexus-match: openshaders
+                      nexus-name: OpenShaders v{version} SoftBody Patch
                       fork-name: Open Shaders
                       shader-runs: --define VR --no-curve;--define FUR_SHELLS
                     - target: bottled
@@ -73,7 +74,8 @@ jobs:
                       fallback: Bottle-Compendium
                       fit: --record-slot 90
                       allow: lighting:WorldMap
-                      nexus-file: Soft Body for Bottled Shaders
+                      nexus-match: bottledshaders
+                      nexus-name: BottledShaders {version} SoftBody Patch
                       fork-name: Bottled Shaders
                       shader-runs: --define FUR_SHELLS
         steps:
@@ -203,11 +205,12 @@ jobs:
               shell: bash
               env:
                   API_KEY: ${{ secrets.NEXUS_API_KEY }}
-                  FILE_NAME: ${{ matrix.nexus-file }}
+                  MATCH: ${{ matrix.nexus-match }}
+                  NAME: ${{ matrix.nexus-name }}
                   VERSION: ${{ steps.merge.outputs.version }}
               run: |
                   python - << 'PYEOF'
-                  import json, os, urllib.request
+                  import json, os, re, urllib.request
 
                   def get_json(path):
                       request = urllib.request.Request(f'https://api.nexusmods.com/v3/{path}', headers={
@@ -216,17 +219,25 @@ jobs:
                           return json.load(response)
 
                   mod_id = get_json(f"games/{os.environ['NEXUS_GAME']}/mods/{os.environ['NEXUS_MOD_ID']}")['data']['id']
+                  # Files are named after the fork release they install over, e.g. "OpenShaders v2.27.0 SoftBody Patch"
+                  def key(name):
+                      return re.sub(r'[^a-z0-9.]', '', name.casefold())
+
+                  version = os.environ['VERSION']
                   files = [f for f in get_json(f'mods/{mod_id}/files')['data']['mod_files']
-                           if f.get('is_active') and f.get('name', '').casefold() == os.environ['FILE_NAME'].casefold()]
+                           if f.get('is_active') and key(f.get('name', '')).startswith(os.environ['MATCH']) and 'softbodypatch' in key(f.get('name', ''))]
                   file_id, exists = '', False
                   if len(files) != 1:
-                      print(f"::notice::No single active file named {os.environ['FILE_NAME']!r} on mod {mod_id}; upload its first version by hand")
+                      names = ', '.join(repr(f.get('name')) for f in files) or 'none'
+                      print(f"::notice::Need one active '{os.environ['MATCH']} ... SoftBody Patch' file on mod {mod_id} (found: {names}); upload its first version by hand")
                   else:
                       file_id = files[0]['id']
-                      versions = get_json(f'mod-files/{file_id}/versions')['data']['versions']
-                      exists = any(v.get('version') == os.environ['VERSION'] for v in versions if v.get('category') not in ('archived', 'removed'))
+                      versions = [v for v in get_json(f'mod-files/{file_id}/versions')['data']['versions'] if v.get('category') not in ('archived', 'removed')]
+                      exists = version in key(files[0].get('name', '')) or any(
+                          v.get('version') == version or version in key(v.get('name') or '') for v in versions)
                   with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
                       out.write(f'mod_id={mod_id}\nfile_id={file_id}\nexists={str(exists).lower()}\n')
+                      out.write(f"name={os.environ['NAME'].replace('{version}', version)}\n")
                   print(f"mod {mod_id}, file {file_id or 'missing'}, version {os.environ['VERSION']} already uploaded: {exists}")
                   PYEOF
 
@@ -248,7 +259,7 @@ jobs:
                   file_id: ${{ steps.nexus.outputs.file_id }}
                   filename: ${{ steps.archive.outputs.file }}
                   version: ${{ steps.merge.outputs.version }}
-                  display_name: ${{ matrix.nexus-file }}
+                  display_name: ${{ steps.nexus.outputs.name }}
                   description: "Soft Body patch for ${{ matrix.fork-name }} ${{ steps.merge.outputs.version }}. Install over that exact release as a separate mod that overwrites it, then delete the shader cache. Unofficial: not supported by the ${{ matrix.fork-name }} authors. Source: https://github.com/${{ github.repository }}/tree/${{ matrix.branch }}"
                   category: optional
                   update_mod_version: false
