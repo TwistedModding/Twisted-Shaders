@@ -260,6 +260,6 @@ jobs:
                   filename: ${{ steps.archive.outputs.file }}
                   version: ${{ steps.merge.outputs.version }}
                   display_name: ${{ steps.nexus.outputs.name }}
-                  description: "Soft Body patch for ${{ matrix.fork-name }} ${{ steps.merge.outputs.version }}. Install over that exact release as a separate mod that overwrites it, then delete the shader cache. Unofficial: not supported by the ${{ matrix.fork-name }} authors. Source: https://github.com/${{ github.repository }}/tree/${{ matrix.branch }}"
+                  description: "Soft Body patch for ${{ matrix.fork-name }} ${{ steps.merge.outputs.version }}. Install over that exact release as a separate mod that overwrites it, then delete the shader cache. Unofficial: not supported by the ${{ matrix.fork-name }} authors."
                   category: optional
                   update_mod_version: false
