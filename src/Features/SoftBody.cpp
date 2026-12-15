@@ -36,6 +36,8 @@ namespace
 	constexpr float kMinPixelsPerSegment = 4.0f;
 	constexpr float kMaxPixelsPerSegment = 40.0f;
 	constexpr float kMaxSegments = 16.0f;
+	// Layer draws past this many in a frame go untimed, so they cannot use up the profiler's timers
+	constexpr uint32_t kTimedLayerDraws = 32;
 
 	// A shadow map is cut finer than the screen: what its flat pieces miss of the curve must stay inside the shadow bias
 	constexpr float kShadowSegmentScale = 0.5f;
@@ -147,7 +149,7 @@ void SoftBody::DrawDebugSection()
 	ImGui::Text(T(TKEY("debug_card"), "Shapes drawn from the plugin's graphics card buffers: %u of %u."), cardShapes, publishedShapes);
 	ImGui::Text(T(TKEY("debug_shared"), "Draws of layers over a published shape: %u."), sharedDrawsLastFrame);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("debug_shared_tooltip"), "A layer another mod draws over a shape, such as a body overlay, uses the shape's vertices and is deformed with it. Zero with an overlay on screen means the overlay has vertices of its own and stays undeformed."));
+		ImGui::Text("%s", T(TKEY("debug_shared_tooltip"), "A layer another mod draws over a shape, such as a body overlay, is drawn with that shape's deformation: the plugin names it as a layer, or with an older plugin it shares the shape's vertices. The profiler times these draws as SoftBody::Layers. Zero with an overlay on screen means the overlay is drawn as the game draws it."));
 	}
 
 	const char* views[] = {
@@ -201,6 +203,7 @@ void SoftBody::BeginFrame()
 {
 	curveShaders.Publish();
 	shapes.clear();
+	layers.clear();
 	byVertexBuffer.clear();
 	sharedDrawsLastFrame = std::exchange(sharedDraws, 0);
 	curveStrength = settings.Curved && settings.CurveStrength > 0.0f ? std::min(settings.CurveStrength, 1.0f) : 0.0f;
@@ -236,7 +239,7 @@ void SoftBody::BeginFrame()
 		const auto* prior = findPreviousPublication(publication->provider);
 		const uint64_t previousSerial = prior ? prior->serial : 0;
 		for (const auto& shape : publication->shapes)
-			shapes.push_back({ &shape, publication->provider, publication->serial, previousSerial });
+			shapes.push_back({ &shape, publication->provider, publication->serial, previousSerial, publication->namesLayers });
 	}
 
 	const auto byGeometry = [](const FrameShape& a_shape) { return a_shape.shape->geometry; };
@@ -246,6 +249,13 @@ void SoftBody::BeginFrame()
 		return std::less<const void*>{}(byGeometry(a_left), byGeometry(a_right));
 	});
 	shapes.erase(std::ranges::unique(shapes, {}, byGeometry).begin(), shapes.end());
+	// Layers hold no records: each is drawn with the entry of the shape it lies on
+	std::vector<const SoftBodyProviders::Shape*> layerShapes;
+	for (const auto& entry : shapes) {
+		if (entry.shape->layerOf)
+			layerShapes.push_back(entry.shape);
+	}
+	std::erase_if(shapes, [](const FrameShape& a_entry) { return a_entry.shape->layerOf != nullptr; });
 
 	std::array<uint32_t, kDynamicKinds> records{};
 	std::array<std::unordered_map<const void*, uint32_t>, kDynamicKinds> placed;
@@ -342,7 +352,7 @@ void SoftBody::BeginFrame()
 			}
 		}
 
-		if (entry.shape->vertexBuffer)
+		if (entry.shape->vertexBuffer && !entry.namesLayers)
 			byVertexBuffer.push_back(&entry);
 		cardShapes += entry.shape->vertexView.get() != nullptr;
 	}
@@ -354,8 +364,14 @@ void SoftBody::BeginFrame()
 		return std::less<const void*>{}(a_left->shape->geometry, a_right->shape->geometry);
 	});
 
+	for (const auto* layer : layerShapes) {
+		const auto base = std::ranges::lower_bound(shapes, layer->layerOf, std::less<const void*>{}, byGeometry);
+		if (base != shapes.end() && base->shape->geometry == layer->layerOf && base->shape->vertexCount == layer->vertexCount)
+			layers.push_back({ layer->geometry, &*base });
+	}
+
 	publishing = !publications.empty();
-	publishedShapes = static_cast<uint32_t>(shapes.size());
+	publishedShapes = static_cast<uint32_t>(shapes.size() + layers.size());
 }
 
 const void* SoftBody::RecordsOf(const SoftBodyProviders::Shape& a_shape, size_t a_kind)
@@ -457,9 +473,13 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	const auto it = std::ranges::lower_bound(shapes, geometry, std::less<const void*>{},
 		[](const FrameShape& a_entry) { return a_entry.shape->geometry; });
 	const bool own = it != shapes.end() && it->shape->geometry == geometry;
-	const auto* entry = own ? &*it : FindShared(skin, skeleton);
+	const auto* entry = own ? &*it : FindLayer(geometry);
+	if (!entry && !own)
+		entry = FindShared(skin, skeleton);
 	if (!entry)
 		return;
+	if (!own)
+		++sharedDraws;
 
 	const auto& shape = *entry->shape;
 	auto& slot = *entry->slot;
@@ -557,6 +577,9 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	pixelVariant = pixelShader != nullptr;
 	bound = true;
 	curvePending = curveStrength > 0.0f && hasSurfaces;
+	// Spans the draw until EndDraw: what a layer costs on top of the shape it lies on
+	if (!own && sharedDraws <= kTimedLayerDraws)
+		layerTiming.emplace(*globals::profiler, "SoftBody::Layers");
 }
 
 const SoftBody::FrameShape* SoftBody::FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton)
@@ -569,12 +592,16 @@ const SoftBody::FrameShape* SoftBody::FindShared(const RE::NiSkinInstance* a_ski
 	const auto vertexBuffer = [](const FrameShape* a_entry) { return a_entry->shape->vertexBuffer; };
 	for (auto it = std::ranges::lower_bound(byVertexBuffer, buffer, std::less<const void*>{}, vertexBuffer);
 		it != byVertexBuffer.end() && vertexBuffer(*it) == buffer; ++it) {
-		if ((*it)->slot->skeleton == a_skeleton) {
-			++sharedDraws;
+		if ((*it)->slot->skeleton == a_skeleton)
 			return *it;
-		}
 	}
 	return nullptr;
+}
+
+const SoftBody::FrameShape* SoftBody::FindLayer(const void* a_geometry) const
+{
+	const auto it = std::ranges::lower_bound(layers, a_geometry, std::less<const void*>{}, &Layer::geometry);
+	return it != layers.end() && it->geometry == a_geometry ? it->base : nullptr;
 }
 
 const SoftBody::CurveStages& SoftBody::GetCurveStages(const RE::BSShader& a_shader, uint32_t a_descriptor)
@@ -661,6 +688,7 @@ void SoftBody::EndDraw()
 		}
 		variant = 0;
 	}
+	layerTiming.reset();
 }
 
 #undef I18N_KEY_PREFIX

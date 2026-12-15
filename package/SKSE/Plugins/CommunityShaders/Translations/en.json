@@ -4632,7 +4632,7 @@
     "feature.soft_body.debug_card": "Shapes drawn from the plugin's graphics card buffers: %u of %u.",
     "feature.soft_body.debug_hint": "Paints the plugin's per-vertex data onto the shapes it publishes. A shape nothing touches is one flat colour in the pressure and stretch views.",
     "feature.soft_body.debug_shared": "Draws of layers over a published shape: %u.",
-    "feature.soft_body.debug_shared_tooltip": "A layer another mod draws over a shape, such as a body overlay, uses the shape's vertices and is deformed with it. Zero with an overlay on screen means the overlay has vertices of its own and stays undeformed.",
+    "feature.soft_body.debug_shared_tooltip": "A layer another mod draws over a shape, such as a body overlay, is drawn with that shape's deformation: the plugin names it as a layer, or with an older plugin it shares the shape's vertices. The profiler times these draws as SoftBody::Layers. Zero with an overlay on screen means the overlay is drawn as the game draws it.",
     "feature.soft_body.debug_view": "Show",
     "feature.soft_body.debug_view_curve": "Curve weight",
     "feature.soft_body.debug_view_off": "Off",

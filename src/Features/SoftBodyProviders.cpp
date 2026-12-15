@@ -155,6 +155,15 @@ namespace
 	{
 		const bool rest = (a_input.flags & CS_VERTEX_DEFORMATION_SHAPE_REST) != 0;
 		const uint32_t count = a_input.vertex_count;
+		if (a_input.layer_of) {
+			if (!count || a_input.layer_of == a_input.geometry)
+				return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
+			a_shape.geometry = a_input.geometry;
+			a_shape.vertexBuffer = a_input.vertex_buffer;
+			a_shape.layerOf = a_input.layer_of;
+			a_shape.vertexCount = count;
+			return CS_VERTEX_DEFORMATION_OK;
+		}
 		if (!count || count > UINT32_MAX / sizeof(CSVertexDeformationVertex) ||
 			(!a_input.gpu_vertices && (a_input.gpu_contacts || a_input.first_vertex)) || (!a_input.gpu_contacts && a_input.first_contact) ||
 			(a_input.gpu_vertices && (a_input.vertices || a_input.contacts)) ||
@@ -183,6 +192,20 @@ namespace
 		if (a_input.contacts)
 			a_shape.contacts = CopyRecords(a_copies.contacts, a_input.contacts, count);
 		return CS_VERTEX_DEFORMATION_OK;
+	}
+
+	// Each layer names a shape of its own in the same publication, with the same vertex count
+	bool LayersResolve(const Publication& a_publication)
+	{
+		std::unordered_map<const void*, const Shape*> byGeometry;
+		for (const auto& shape : a_publication.shapes)
+			byGeometry.emplace(shape.geometry, &shape);
+		return std::ranges::all_of(a_publication.shapes, [&](const Shape& a_shape) {
+			if (!a_shape.layerOf)
+				return true;
+			const auto base = byGeometry.find(a_shape.layerOf);
+			return base != byGeometry.end() && !base->second->layerOf && base->second->vertexCount == a_shape.vertexCount;
+		});
 	}
 
 	bool ReuseSurface(Shape& a_shape, const SurfaceCache* a_previous)
@@ -221,6 +244,10 @@ namespace
 	try {
 		if (!a_frame || a_frame->struct_size < sizeof(*a_frame) || !a_frame->serial || (a_frame->shape_count && !a_frame->shapes))
 			return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
+		// Shapes of the first layout end before layer_of
+		const uint32_t stride = a_frame->shape_count ? a_frame->shapes->struct_size : CS_VERTEX_DEFORMATION_SHAPE_SIZE_1;
+		if (stride != CS_VERTEX_DEFORMATION_SHAPE_SIZE_1 && stride != sizeof(CSVertexDeformationShape))
+			return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
 
 		std::shared_ptr<Provider> provider;
 		std::shared_ptr<const BufferViews> previousViews;
@@ -244,6 +271,7 @@ namespace
 		auto publication = std::make_shared<Publication>();
 		publication->provider = a_provider;
 		publication->serial = a_frame->serial;
+		publication->namesLayers = stride == sizeof(CSVertexDeformationShape);
 		publication->shapes.reserve(a_frame->shape_count);
 		PublicationViews views{ device.get(), previousViews.get(), {} };
 		PublicationCopies copies;
@@ -251,8 +279,9 @@ namespace
 		size_t surfaceCount = 0;
 		size_t reusedSurfaces = 0;
 		for (uint32_t i = 0; i < a_frame->shape_count; ++i) {
-			const auto& input = a_frame->shapes[i];
-			if (input.struct_size != sizeof(input) || !input.geometry || (input.flags & ~CS_VERTEX_DEFORMATION_SHAPE_REST))
+			CSVertexDeformationShape input{};
+			std::memcpy(&input, reinterpret_cast<const std::byte*>(a_frame->shapes) + static_cast<size_t>(i) * stride, stride);
+			if (input.struct_size != stride || !input.geometry || (input.flags & ~CS_VERTEX_DEFORMATION_SHAPE_REST))
 				return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
 			if (!seen.insert(input.geometry).second)
 				continue;
@@ -260,7 +289,7 @@ namespace
 			const auto result = CopyShape(input, shape, views, copies);
 			if (result != CS_VERTEX_DEFORMATION_OK)
 				return result;
-			if (input.surfaces) {
+			if (input.surfaces && !shape.layerOf) {
 				++surfaceCount;
 				if (ReuseSurface(shape, previousSurfaces.get()))
 					++reusedSurfaces;
@@ -268,6 +297,9 @@ namespace
 					shape.surfaces = std::make_shared<const SurfaceRecords>(input.surfaces, input.surfaces + shape.vertexCount);
 			}
 		}
+		if (!LayersResolve(*publication))
+			return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
+
 		std::shared_ptr<const BufferViews> publishedViews;
 		if (!views.current.empty())
 			publishedViews = std::make_shared<BufferViews>(std::move(views.current));
@@ -311,7 +343,7 @@ namespace
 		if (it == registry.providers.end() || it->second->retiring)
 			return CS_VERTEX_DEFORMATION_UNKNOWN_PROVIDER;
 		*a_status = {
-			sizeof(*a_status), registry.ready, registry.ready && registry.gpuSupported, 0,
+			sizeof(*a_status), registry.ready, registry.ready && registry.gpuSupported, CS_VERTEX_DEFORMATION_CAPABILITY_LAYERS,
 			it->second->published, it->second->sampled
 		};
 		return CS_VERTEX_DEFORMATION_OK;

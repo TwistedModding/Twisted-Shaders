@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Profiler.h"
 #include "Utils/AsyncShaderSet.h"
 #include "Utils/BufferRangeAllocator.h"
 
@@ -134,11 +135,19 @@ private:
 		uint64_t provider;
 		uint64_t serial;
 		uint64_t previousSerial;
+		bool namesLayers;
 		Slot* slot = nullptr;
 		std::array<std::optional<uint32_t>, kDynamicKinds> first{};
 		// Index in shapes of the entry whose slot tracks the upload of each kind; another entry when the two share records
 		std::array<uint32_t, kDynamicKinds> source{};
 		bool settling = false;
+	};
+
+	// A shape published as a layer of another, drawn with that shape's entry
+	struct Layer
+	{
+		const void* geometry;
+		const FrameShape* base;
 	};
 
 	// Hull and domain shader for one vertex shader variant; each null until its compile lands, or for good when it failed
@@ -171,10 +180,12 @@ private:
 	/// The CPU records of a kind a shape was published with; shapes of one publication given the same records share them.
 	static const void* RecordsOf(const SoftBodyProviders::Shape& a_shape, size_t a_kind);
 	const FrameShape* FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton);
+	const FrameShape* FindLayer(const void* a_geometry) const;
 	const CurveStages& GetCurveStages(const RE::BSShader& a_shader, uint32_t a_descriptor);
 
 	std::vector<std::shared_ptr<const SoftBodyProviders::Publication>> publications;
 	std::vector<FrameShape> shapes;
+	std::vector<Layer> layers;  // by geometry
 	std::unordered_map<const void*, Slot> slots;
 	std::vector<const FrameShape*> byVertexBuffer;
 	std::vector<uint32_t> contactScratch;
@@ -184,6 +195,7 @@ private:
 	uint32_t cardShapes = 0;
 	uint32_t sharedDraws = 0;
 	uint32_t sharedDrawsLastFrame = 0;
+	std::optional<Profiler::ScopedPass> layerTiming;
 	uint frame = UINT_MAX;
 	bool bound = false;
 	uint32_t variant = 0;       // descriptor bit of the SOFT_BODY variants bound for this draw, 0 when none are

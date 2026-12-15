@@ -9,6 +9,7 @@
 #ifndef CS_VERTEX_DEFORMATION_API_H
 #define CS_VERTEX_DEFORMATION_API_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef _MSC_VER
@@ -27,6 +28,12 @@ typedef struct ID3D11DeviceContext ID3D11DeviceContext;
 #define CS_VERTEX_DEFORMATION_VERSION 1u
 #define CS_VERTEX_DEFORMATION_SHAPE_REST 0x1u
 #define CS_VERTEX_DEFORMATION_ROTATION_ONE 32767
+/* A bit of CSVertexDeformationStatus.capabilities: the renderer reads CSVertexDeformationShape.layer_of
+ * and accepts shapes of sizeof(CSVertexDeformationShape). */
+#define CS_VERTEX_DEFORMATION_CAPABILITY_LAYERS 0x1u
+/* The size of CSVertexDeformationShape without layer_of, the only size a renderer without
+ * CS_VERTEX_DEFORMATION_CAPABILITY_LAYERS accepts. */
+#define CS_VERTEX_DEFORMATION_SHAPE_SIZE_1 80u
 
 typedef uint64_t CSVertexDeformationProvider;
 typedef uint32_t CSVertexDeformationResult;
@@ -97,6 +104,12 @@ typedef struct CSVertexDeformationShape {
 	ID3D11Buffer* gpu_contacts;
 	uint32_t first_vertex;
 	uint32_t first_contact;
+	/* Optional: the geometry of another shape of the same frame that this shape is a layer of, a shape
+	 * stored where that one is, vertex for vertex, with the same vertex_count. A layer is drawn with that
+	 * shape's records and deformation in every draw of it, so it lies where that shape is drawn; its own
+	 * flags, generation, records and surfaces are not read. That shape cannot itself be a layer. Null for
+	 * a shape of its own. */
+	const void* layer_of;
 } CSVertexDeformationShape;
 
 /* Use either vertices with optional contacts, or gpu_vertices with optional gpu_contacts.
@@ -117,14 +130,21 @@ typedef struct CSVertexDeformationStatus {
 	uint32_t renderer_ready;
 	/* A ready Skyrim device supports GPU input. Buffer and submission-thread checks still apply. */
 	uint32_t gpu_available;
-	uint32_t reserved;
+	/* CS_VERTEX_DEFORMATION_CAPABILITY_ bits; zero from a renderer that has none. */
+	uint32_t capabilities;
 	uint64_t published_serial;
 	/* Latest serial taken into a render-frame snapshot. This is a CPU acknowledgement. */
 	uint64_t sampled_serial;
 } CSVertexDeformationStatus;
 
 /* Initialize struct_size to sizeof the corresponding version 1 type on every input and on
- * the output status. Zero reserved fields.
+ * the output status. Zero reserved fields. Every shape of a frame has the same struct_size, the stride
+ * of its shapes array: CS_VERTEX_DEFORMATION_SHAPE_SIZE_1, or sizeof(CSVertexDeformationShape) while
+ * get_status reports CS_VERTEX_DEFORMATION_CAPABILITY_LAYERS.
+ * A skinned shape that is not published but shares a published shape's vertex buffer and skeleton, such
+ * as a layer another mod draws over it, is drawn with that shape's deformation when its frame's shapes
+ * are CS_VERTEX_DEFORMATION_SHAPE_SIZE_1. With the full size a frame names its layers, and such a shape
+ * is drawn as the game draws it.
  * The API can be called from any thread. Registering is allowed before renderer startup.
  * unregister_provider waits for an in-progress callback and cannot be called from a callback.
  * A callback must never wait for any unregister operation. After removal, another unregister
@@ -169,10 +189,12 @@ const CSVertexDeformationAPI* CS_VERTEX_DEFORMATION_CALL CS_GetVertexDeformation
 static_assert(sizeof(CSVertexDeformationVertex) == 32);
 static_assert(sizeof(CSVertexDeformationContact) == 2);
 static_assert(sizeof(CSVertexDeformationSurface) == 4);
+static_assert(offsetof(CSVertexDeformationShape, layer_of) == CS_VERTEX_DEFORMATION_SHAPE_SIZE_1);
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(CSVertexDeformationVertex) == 32, "CSVertexDeformationVertex");
 _Static_assert(sizeof(CSVertexDeformationContact) == 2, "CSVertexDeformationContact");
 _Static_assert(sizeof(CSVertexDeformationSurface) == 4, "CSVertexDeformationSurface");
+_Static_assert(offsetof(CSVertexDeformationShape, layer_of) == CS_VERTEX_DEFORMATION_SHAPE_SIZE_1, "CSVertexDeformationShape");
 #endif
 
 #endif

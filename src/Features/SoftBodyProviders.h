@@ -17,6 +17,8 @@ namespace SoftBodyProviders
 	{
 		const void* geometry = nullptr;
 		const void* vertexBuffer = nullptr;
+		// The geometry of the shape of the same publication this one is a layer of; a layer holds no records
+		const void* layerOf = nullptr;
 		uint32_t generation = 0;
 		uint32_t vertexCount = 0;
 		uint32_t firstVertex = 0;
@@ -34,6 +36,8 @@ namespace SoftBodyProviders
 	{
 		uint64_t provider = 0;
 		uint64_t serial = 0;
+		// Published at the full shape size: the provider names its layers, and a shape it did not publish is not one
+		bool namesLayers = false;
 		std::vector<Shape> shapes;
 	};
 
