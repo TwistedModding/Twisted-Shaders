@@ -477,6 +477,7 @@ public:
 	};
 
 	bool inWorld = false;
+	bool worldRenderedThisFrame = false;  // Main_RenderWorld ran this frame; Reset() clears it after Present
 	bool activeReflections = false;
 	// Latched by Main_RenderWorld until Reset() after Present, so Present can tell whether a scene rendered this frame.
 	bool worldRenderedThisFrame = false;

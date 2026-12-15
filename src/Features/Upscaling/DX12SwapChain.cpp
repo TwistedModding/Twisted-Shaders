@@ -312,15 +312,15 @@ HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, 
 HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 {
 	auto& upscaling = globals::features::upscaling;
-	const auto* state = globals::state;
+	auto* ui = globals::game::ui;
 	const bool presenting = !(Flags & DXGI_PRESENT_TEST);
-	const bool worldRendered = state->worldRenderedThisFrame;
-	const bool loadingScreen = presenting && !worldRendered && state->isLoadingMenuOpen;
-	if (presenting && lastPresentWasLoadingScreen && worldRendered) {
-		// The departing world can reach the swap chain after the loading screen, before the first frame of the black fade
-		auto* ui = globals::game::ui;
-		const auto fader = ui ? ui->GetMenu<RE::FaderMenu>() : nullptr;
+	const bool worldRendered = globals::state->worldRenderedThisFrame;
+	const bool loadingScreen = presenting && !worldRendered && ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
+	if (presenting && lastPresentWasLoadingScreen && worldRendered && ui) {
+		const auto fader = ui->GetMenu<RE::FaderMenu>();
 		if (fader && fader->GetRuntimeData().isActive) {
+			// The departing world can reach the proxy before the destination's black fade is drawn,
+			// so clear that frame and keep frame generation from interpolating towards it.
 			constexpr float black[4]{ 0.0f, 0.0f, 0.0f, 1.0f };
 			d3d11Context->ClearRenderTargetView(swapChainBufferWrapped->rtv, black);
 			upscaling.frameGenerationPrepared = false;
