@@ -40,6 +40,10 @@ struct ParticleSim : Feature
 		Firefly,
 		Pollen,
 		Gnat,
+		Butterfly,
+		Moth,
+		Dragonfly,
+		Bird,
 		Count
 	};
 
@@ -74,26 +78,30 @@ struct ParticleSim : Feature
 		bool UseWetnessEffects = true;
 		bool UseSnowCover = true;
 		float MaxDistance = 3500.0f;
-		float DustIntensity = 1.0f;
-		float SnowIntensity = 1.0f;
-		float SplashIntensity = 1.0f;
-		float WadeIntensity = 1.0f;
-		float BreathIntensity = 1.0f;
-		float SnowDriftIntensity = 1.0f;
-		float LeafIntensity = 1.0f;
+		float DustIntensity = 0.6f;
+		float SnowIntensity = 0.6f;
+		float SplashIntensity = 0.6f;
+		float WadeIntensity = 0.8f;
+		float BreathIntensity = 0.6f;
+		float SnowDriftIntensity = 0.5f;
+		float LeafIntensity = 0.6f;
 		float LeafSize = 1.0f;
 		float LeafGroundTime = 10.0f;
 		bool LeavesReact = true;
 		bool LeavesInWind = true;
-		float FallingLeafIntensity = 1.0f;
-		float SeedPuffIntensity = 1.0f;
+		float FallingLeafIntensity = 0.5f;
+		float SeedPuffIntensity = 0.4f;
 		float AmbientDistance = 900.0f;
-		float FireflyIntensity = 1.0f;
+		float FireflyIntensity = 0.5f;
 		float FireflyBrightness = 1.0f;
 		bool FirefliesWarmMonthsOnly = false;
 		float ForceIntensity = 1.0f;
-		float PollenIntensity = 1.0f;
-		float InsectIntensity = 1.0f;
+		float PollenIntensity = 0.4f;
+		float InsectIntensity = 0.5f;
+		float ButterflyIntensity = 0.5f;
+		float MothIntensity = 0.5f;
+		float DragonflyIntensity = 0.5f;
+		float BirdIntensity = 0.5f;
 		bool BloodInWater = true;
 		bool UndeadBleed = false;
 		float ParticleSize = 1.0f;
@@ -325,6 +333,10 @@ private:
 		uint32_t pollenLastSecond = 0;
 		uint32_t gnatsThisSecond = 0;
 		uint32_t gnatsLastSecond = 0;
+		uint32_t wingedThisSecond = 0;
+		uint32_t wingedLastSecond = 0;
+		uint32_t mothLights = 0;
+		uint32_t birdFlocks = 0;
 		uint32_t driftThisSecond = 0;
 		uint32_t driftLastSecond = 0;
 		float driftWind = 0.0f;
@@ -419,6 +431,20 @@ private:
 	float pollenBudget = 0.0f;
 	float driftBudget = 0.0f;
 	float gnatBudget = 0.0f;
+	float butterflyBudget = 0.0f;
+	float mothBudget = 0.0f;
+	float dragonflyBudget = 0.0f;
+	std::vector<RE::NiPoint3> mothLights;
+	struct MothLightTrack
+	{
+		RE::NiPoint3 anchor;
+		float since = 0.0f;
+		float seen = 0.0f;
+	};
+	std::unordered_map<const RE::NiLight*, MothLightTrack> mothLightTracks;
+	void BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_windStrength);
+	float birdBudget = 0.0f;
+	void BuildBirdEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
 	std::vector<SpawnEvent> frameEvents;
 	std::unordered_map<RE::FormID, WadeTravel> wadeTravel;
 	std::unordered_map<RE::FormID, ActorBreath> actorBreath;

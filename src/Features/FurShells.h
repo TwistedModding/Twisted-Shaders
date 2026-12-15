@@ -87,6 +87,7 @@ private:
 		uint32_t technique = 0;
 		bool alphaTest = false;
 		uint32_t renderFlags = 0;
+		uint32_t cullMode = 0;
 	};
 
 	struct ShellData
@@ -161,6 +162,7 @@ private:
 	winrt::com_ptr<ID3D11Texture2D> depthCopy;
 	winrt::com_ptr<ID3D11ShaderResourceView> depthCopyView;
 	bool depthCopyFailed = false;
+	uint32_t depthCopyIdleFrames = 0;
 	bool deferralClosed = false;
 	bool replaying = false;
 	bool rootTest = false;

@@ -90,7 +90,8 @@ namespace SharedData
 	struct CubemapCreatorSettings
 	{
 		uint Enabled;
-		float3 pad0;
+		uint EnabledSSR;
+		uint2 pad0;
 
 		float4 CubemapColor;
 	};
@@ -122,7 +123,7 @@ namespace SharedData
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		float pad1;
+		uint pad1;
 	};
 
 	struct WetnessEffectsSettings
@@ -529,7 +530,6 @@ namespace SharedData
 		uint3 pad;
 	};
 
-
 	struct SkinData
 	{
 		float4 skinParams;
@@ -621,7 +621,7 @@ namespace SharedData
 		float2 pad0;
 	};
 
-	struct HorizonFixSettings
+	struct ExtendedHorizonSettings
 	{
 		float farWaterDistance;
 		float3 pad;
@@ -881,7 +881,7 @@ namespace SharedData
 		VanillaFresnelSettings vanillaFresnelSettings;
 		SnowCoverSettings snowCoverSettings;
 		VolumetricLightingSettings volumetricLightingSettings;
-		HorizonFixSettings horizonFixSettings;
+		ExtendedHorizonSettings extendedHorizonSettings;
 		HairBacklightingSettings hairBacklightingSettings;
 		RainRefractionSettings rainRefractionSettings;
 		NightEyeSettings nightEyeSettings;

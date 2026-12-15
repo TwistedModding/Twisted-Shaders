@@ -43,11 +43,14 @@ cbuffer RCVoxels : register(b2)
 	uint HitSlice;      // recordHits: slice of the sides this frame
 	uint HitWrite;      // recordHits: 0 counts, 1 writes
 	float3 SunDirection;  // toward the sun, as the sun pass traced it
-	uint _padSunDirection;
+	uint FixedCones;      // dev flag tmp::fixedCones: every cell's gather cones along the same six lines
 	uint3 RegionMin;    // voxelize: lowest brick the stages write, 0 on a full build
 	uint InstanceBase;  // voxelize: index of this upload's first instance in the instance tables
 	uint3 RegionMax;    // voxelize: brick past the highest the stages write, GridDims on a full build
 	uint RegionBuild;   // voxelize: 1 when only the region is built again (a door moved)
+	float4 SunWindowRows[12];  // world to light space of the near, far and distant sun cascades, row vectors
+	uint SunWindows;           // bit per cascade with an Interior Sun window entry map
+	uint3 SunWindowPad;
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;

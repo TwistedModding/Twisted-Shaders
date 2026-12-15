@@ -48,6 +48,7 @@
 #include "PostProcessingMode.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
+#include "ShaderTools/LegacyGraphicsCompatibility.h"
 #include "TruePBR.h"
 #include "Utils/FileSystem.h"
 #include "Utils/SettingsCatalog.h"
@@ -456,7 +457,10 @@ void State::Debug()
 
 	if (currentShader && updateShader && AnnotateDraws()) {
 		BeginPerfEvent(std::format("Draw: CS {}::{:x}::{}", magic_enum::enum_name(currentShader->shaderType.get()), permutationData.PixelShaderDescriptor, currentShader->fxpFilename));
-		SetPerfMarker(std::format("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, permutationData.PixelShaderDescriptor)));
+		auto definesDescriptor = permutationData.PixelShaderDescriptor;
+		if (currentShader->shaderType.get() == RE::BSShader::Type::Utility && LegacyGraphicsCompatibility::IsLegacyVersion())
+			definesDescriptor = LegacyGraphicsCompatibility::NormalizeLegacyUtilityDescriptor(definesDescriptor);
+		SetPerfMarker(std::format("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, definesDescriptor)));
 		EndPerfEvent();
 	}
 }
@@ -795,7 +799,8 @@ void State::Load(bool a_allowReload)
 	MigrateRenamedFeatures(userSettings);
 
 	// Before the layering below, so a newly applied default pack's Baseline and boot toggles take effect this launch.
-	const auto defaultPackBootToggles = UnifiedPresetCatalog::GetSingleton().ApplyDefaultPackIfNew();
+	auto packBootToggles = UnifiedPresetCatalog::GetSingleton().ApplyDefaultPackIfNew();
+	UnifiedPresetCatalog::GetSingleton().AutoEnableNewBaselines(defaultSettings, packBootToggles);
 
 	// Step 3: Layer each feature's settings; the user's edits win over Baseline packs
 	BaselineManager::GetSingleton()->DiscoverFiles();
@@ -842,8 +847,8 @@ void State::Load(bool a_allowReload)
 		}
 
 		json& disabledFeaturesJson = settings["Disable at Boot"];
-		if (defaultPackBootToggles)
-			disabledFeaturesJson.update(*defaultPackBootToggles);
+		if (packBootToggles)
+			disabledFeaturesJson.update(*packBootToggles);
 		logger::info("Loading 'Disable at Boot' settings");
 
 		// Load runs again on config switches; stale entries would otherwise outlive the config that set them.
@@ -894,7 +899,7 @@ void State::Load(bool a_allowReload)
 		if (settings["Version"].is_string() && settings["Version"].get<std::string>() != Plugin::VERSION.string()) {
 			logger::info("Found older config for version {}; upgrading to {}", (std::string)settings["Version"], Plugin::VERSION.string());
 			Save();
-		} else if (defaultPackBootToggles) {
+		} else if (packBootToggles) {
 			// Unsaved, the pack's boot toggles would fall back to the feature defaults next launch.
 			Save();
 		}
@@ -941,6 +946,7 @@ void State::SaveCoreToJson(json& settings)
 	advanced["Dump Shaders"] = shaderCache->IsDump();
 	advanced["Log Level"] = logLevel;
 	advanced["Developer Mode"] = enableDeveloperMode;
+	advanced["Shader Debug Info"] = enableShaderDebugInfo;
 	advanced["Shader Defines"] = GetDefinesString();
 	advanced["Compiler Threads"] = shaderCache->compilationThreadCount;
 	advanced["Background Compiler Threads"] = shaderCache->backgroundCompilationThreadCount;
@@ -1093,6 +1099,8 @@ void State::LoadFromJson(nlohmann::json& settings)
 			logLevel = magic_enum::enum_cast<spdlog::level::level_enum>(advanced["Log Level"].get<int>()).value_or(spdlog::level::info);
 		if (advanced.contains("Developer Mode") && advanced["Developer Mode"].is_boolean())
 			enableDeveloperMode = advanced["Developer Mode"];
+		if (advanced.contains("Shader Debug Info") && advanced["Shader Debug Info"].is_boolean())
+			enableShaderDebugInfo = advanced["Shader Debug Info"];
 		if (advanced.contains("Shader Defines") && advanced["Shader Defines"].is_string())
 			SetDefines(advanced["Shader Defines"]);
 		if (advanced.contains("Compiler Threads") && advanced["Compiler Threads"].is_number_integer())
@@ -1640,7 +1648,6 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::SoftLighting |
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::RimLighting |
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BackLighting);
-
 				}
 
 				if (a_pixelDescriptor & (uint32_t)SIE::ShaderCache::LightingShaderFlags::AdditionalAlphaMask) {

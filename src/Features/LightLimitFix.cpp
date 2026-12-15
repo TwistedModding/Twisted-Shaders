@@ -146,7 +146,7 @@ void LightLimitFix::DrawSettings()
 	if (settings.EnableContactShadows) {
 		ImGui::SliderInt(T(TKEY("contact_shadow_max_steps"), "Max Steps"), (int*)&settings.ContactShadowMaxSteps, 1, 32, "%d", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("contact_shadow_max_steps_tooltip"), "Samples per light for surfaces near the camera, packed toward the shaded point. Above four, rays that never approach an occluder are rejected early."));
+			ImGui::Text("%s", T(TKEY("contact_shadow_max_steps_tooltip"), "Samples per light for surfaces near the camera, packed toward the shaded point. Short rays use fewer, one per pixel they cross."));
 		}
 
 		ImGui::SliderFloat(T(TKEY("contact_shadow_max_distance"), "Max Distance"), &settings.ContactShadowMaxDistance, 64.0f, 8192.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
@@ -171,7 +171,7 @@ void LightLimitFix::DrawSettings()
 		if (ImGui::Combo(T(TKEY("contact_shadow_edge_quality"), "Edge Quality"), &edgeQualityIndex, edgeQualityOptions, 3))
 			settings.ContactShadowSubSamples = edgeQualityIndex == 0 ? 1u : (edgeQualityIndex == 1 ? 2u : 4u);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("contact_shadow_edge_quality_tooltip"), "Rays traced per pixel, each starting from a different sub-pixel position. Edge pixels get partial coverage instead of being fully lit or fully shadowed, which removes the stair-stepped edges on faces and other close-up surfaces. 4x costs four times the contact shadow march, which only runs where a ray can hit something."));
+			ImGui::Text("%s", T(TKEY("contact_shadow_edge_quality_tooltip"), "Rays traced per pixel, each starting from a different sub-pixel position. Edge pixels get partial coverage instead of being fully lit or fully shadowed, which removes the stair-stepped edges on faces and other close-up surfaces. 4x traces two rays per pixel and the other two only where those disagree, so it costs between two and four times the contact shadow march, which only runs where a ray can hit something."));
 		}
 	}
 
@@ -1908,14 +1908,26 @@ void LightLimitFix::CopyLocalShadowMaps()
 	if (!depthStencil.texture || !depthStencil.depthSRV)
 		return;
 
+	auto& runtimeData = shadowSceneNode->GetRuntimeData();
+	auto* sunLight = static_cast<RE::BSShadowLight*>(runtimeData.sunShadowDirLight);
+
+	// With no shadow lights in the scene there is nothing to cache, so the slices are not held.
+	const bool anyCaster = std::ranges::any_of(runtimeData.activeShadowLights, [&](const auto& a_entry) { return a_entry.get() && a_entry.get() != sunLight; });
+	const uint32_t renderFrame = globals::state->frameCount;
+	if (anyCaster) {
+		localShadowLastCasterFrame = renderFrame;
+	} else if (!localShadowCache || renderFrame - localShadowLastCasterFrame > LOCAL_SHADOW_IDLE_RELEASE_FRAMES) {
+		if (localShadowCache)
+			ReleaseLocalShadowResources();
+		return;
+	}
+
 	EnsureLocalShadowResources(REX::W32::AsReal(depthStencil.texture));
 	if (!localShadowCache || !localShadowBuffer || (!localShadowDirectCopy && (!localShadowCopyCS || !localShadowCopyCB)))
 		return;
 
 	auto context = globals::d3d::context;
 	const uint32_t frame = localShadowFrame;
-	auto& runtimeData = shadowSceneNode->GetRuntimeData();
-	auto* sunLight = static_cast<RE::BSShadowLight*>(runtimeData.sunShadowDirLight);
 	const uint32_t scale = std::max(localShadowEngineResolution / localShadowCacheResolution, 1u);
 	assert(std::has_single_bit(scale));
 	const uint32_t threadsPerTexel = std::min(scale, LOCAL_SHADOW_COPY_GROUP_SIZE);

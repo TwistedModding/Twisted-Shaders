@@ -117,6 +117,7 @@ public:
 	static constexpr uint32_t MAX_LOCAL_SHADOW_SLOTS = 64;
 	/** @brief Frames to wait before retrying a cache allocation that failed. */
 	static constexpr uint32_t LOCAL_SHADOW_ALLOC_RETRY_FRAMES = 600;
+	static constexpr uint32_t LOCAL_SHADOW_IDLE_RELEASE_FRAMES = 600;
 	static constexpr uint32_t LOCAL_SHADOW_SWEEP_INTERVAL = 30;
 	static constexpr uint32_t LOCAL_SHADOW_EVICT_AGE = 120;
 	static constexpr uint32_t LOCAL_SHADOW_REJECT_MAX_FRAMES = 120;
@@ -273,7 +274,7 @@ public:
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		float pad1;
+		uint pad1;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
@@ -408,6 +409,7 @@ public:
 	uint32_t localShadowEngineSlices = 0;
 	bool localShadowDirectCopy = false;
 	uint32_t localShadowAllocFailedFrame = 0;
+	uint32_t localShadowLastCasterFrame = 0;
 	RE::Setting* poissonRadiusScaleSetting = nullptr;
 	bool poissonRadiusScaleLookedUp = false;
 
@@ -659,9 +661,9 @@ private:
 	static constexpr float ScaledUnitsSq = Scale * MetresToUnitsSq;
 	static constexpr float FadeZoneBase = 4.5f * Scale * MetresToUnits;
 
-	static constexpr float SourceRadiusScale = 0.015f;
-	static constexpr float MinSourceRadius = 1.5f;
-	static constexpr float MaxSourceRadius = 30.0f;
+	static constexpr float SourceRadiusScale = 0.05f;
+	static constexpr float MinSourceRadius = 4.0f;
+	static constexpr float MaxSourceRadius = 64.0f;
 	static constexpr float MaxLightSourceSize = 4.0f;
 
 	float GetSourceRadius(float a_lightRadius) const;

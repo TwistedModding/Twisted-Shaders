@@ -55,6 +55,7 @@ namespace
 	constexpr uint32_t DepthTextureSlot = 123;
 	constexpr uint32_t PerPassSlot = 13;
 	constexpr uint32_t ResolvesPerFrame = 16;
+	constexpr uint32_t DepthCopyIdleReleaseFrames = 600;
 	constexpr size_t MaxEntries = 8192;
 	constexpr size_t MaxMissingShells = 65536;
 	constexpr uint32_t MaxOverrideSize = 65536;
@@ -501,6 +502,13 @@ void FurShells::Reset()
 	passCount = 0;
 	lastDiffuse = nullptr;
 	lastLookup = {};
+	if (depthCopy && ++depthCopyIdleFrames > DepthCopyIdleReleaseFrames) {
+		ID3D11ShaderResourceView* none = nullptr;
+		globals::d3d::context->PSSetShaderResources(DepthTextureSlot, 1, &none);
+		depthCopy = nullptr;
+		depthCopyView = nullptr;
+		rootTest = false;
+	}
 	if (!entries.empty() && globals::state->IsMainOrLoadingMenuOpen())
 		entries.clear();
 	deferredPasses.clear();
@@ -961,7 +969,7 @@ struct FurShells::Hooks
 		static void thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
 		{
 			auto& furShells = globals::features::furShells;
-			furShells.currentPass = { a_pass, a_technique, a_alphaTest, a_renderFlags };
+			furShells.currentPass = { a_pass, a_technique, a_alphaTest, a_renderFlags, globals::game::shadowState->GetRuntimeData().rasterStateCullMode };
 			func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 			furShells.currentPass.pass = nullptr;
 		}
@@ -1003,6 +1011,7 @@ bool FurShells::CopySceneDepth()
 		Util::SetResourceName(depthCopyView.get(), "FurShells::DepthCopy SRV");
 	}
 
+	depthCopyIdleFrames = 0;
 	globals::d3d::context->CopyResource(depthCopy.get(), texture);
 	return true;
 }
@@ -1031,6 +1040,8 @@ void FurShells::RenderDeferredShells()
 	const auto alphaBlendMode = shadowState.alphaBlendMode;
 	const auto alphaBlendWriteMode = shadowState.alphaBlendWriteMode;
 	const auto depthMode = shadowState.depthStencilDepthMode;
+	const auto alphaTestEnabled = shadowState.alphaTestEnabled;
+	const auto cullMode = shadowState.rasterStateCullMode;
 
 	shadowState.alphaBlendMode = 0;
 	shadowState.alphaBlendWriteMode = 1;
@@ -1038,11 +1049,23 @@ void FurShells::RenderDeferredShells()
 	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_BLEND);
 	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_DEPTH_MODE);
 
+	// The engine sets these per batch, outside RenderPassImmediately
+	const auto setBatchState = [&](bool a_alphaTest, uint32_t a_cullMode) {
+		shadowState.alphaTestEnabled = a_alphaTest;
+		shadowState.rasterStateCullMode = a_cullMode;
+		stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_TEST_REF);
+		stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RASTER_CULL_MODE);
+	};
+	const auto replay = [&](const std::vector<DeferredPass>& a_passes) {
+		for (const auto& deferred : a_passes) {
+			setBatchState(deferred.alphaTest, deferred.cullMode);
+			Hooks::BSBatchRenderer_RenderPassImmediately::func(deferred.pass, deferred.technique, deferred.alphaTest, deferred.renderFlags);
+		}
+	};
+
 	replaying = true;
-	for (const auto& deferred : deferredPasses)
-		Hooks::BSBatchRenderer_RenderPassImmediately::func(deferred.pass, deferred.technique, deferred.alphaTest, deferred.renderFlags);
-	for (const auto& deferred : deferredOverlayPasses)
-		Hooks::BSBatchRenderer_RenderPassImmediately::func(deferred.pass, deferred.technique, deferred.alphaTest, deferred.renderFlags);
+	replay(deferredPasses);
+	replay(deferredOverlayPasses);
 	replaying = false;
 	deferredPasses.clear();
 	deferredOverlayPasses.clear();
@@ -1050,6 +1073,7 @@ void FurShells::RenderDeferredShells()
 	shadowState.alphaBlendMode = alphaBlendMode;
 	shadowState.alphaBlendWriteMode = alphaBlendWriteMode;
 	shadowState.depthStencilDepthMode = depthMode;
+	setBatchState(alphaTestEnabled, cullMode);
 	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_BLEND);
 	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_DEPTH_MODE);
 
