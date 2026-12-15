@@ -904,6 +904,13 @@ namespace SharedData
 	};
 #endif
 
+	struct SoftBodySettings
+	{
+		float PressureBlanch;  // 0 .. 1: how pale fully pressed skin turns
+		uint DebugView;        // 0 off, 1 pressure, 2 stretch, 3 curve weight
+		float2 pad;
+	};
+
 	struct ProceduralAuroraSettings
 	{
 		float4 FringeColor;  // xyz: lower edge color, w: lower edge amount
@@ -959,6 +966,7 @@ namespace SharedData
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
 		uint4 unifiedWaterRuntime;
+		SoftBodySettings softBodySettings;
 #if defined(SNOW_COVER) && (defined(PSHADER) || defined(COMPUTESHADER))
 		SnowCoverSettings snowCoverSettings;
 #endif

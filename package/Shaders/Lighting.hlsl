@@ -23,6 +23,10 @@
 #include "Common/Triplanar.hlsli"
 #include "Common/VR.hlsli"
 
+#if defined(SOFT_BODY)
+#	include "SoftBody/SoftBody.hlsli"
+#endif
+
 #if defined(VSHADER)
 #	include "Common/TreeWind.hlsli"
 #endif
@@ -102,7 +106,7 @@ struct VS_INPUT
 };
 #endif
 
-struct VS_OUTPUT
+struct RasterOutput
 {
 	float4 Position: SV_POSITION0;
 #if (defined(PROJECTED_UV) && !defined(SKINNED)) || defined(LANDSCAPE)
@@ -150,7 +154,19 @@ struct VS_OUTPUT
 	float4 FurRoot: TEXCOORD14;
 	float3 FurTouch: TEXCOORD15;
 #endif
+#if defined(SOFT_BODY) && defined(SKINNED)
+	float4 SoftBodyContact: TEXCOORD19;  // pressure, stretch, curve weight; w: 1 on a shape the soft body plugin publishes
+#endif
 };
+
+#if defined(SOFT_BODY) && defined(SKINNED) && !defined(PSHADER)
+struct VS_OUTPUT : RasterOutput
+{
+	SoftBody::CurvePoint SoftBodyCurve;
+};
+#else
+typedef RasterOutput VS_OUTPUT;
+#endif
 #ifdef VSHADER
 
 cbuffer PerTechnique : register(b0)
@@ -243,7 +259,7 @@ float2 GetTreeShiftVector(float4 position, float4 color, float2 animationStrengt
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
 
-#	if defined(TREE_WIND_VS)
+#	if defined(TREE_WIND_VS) || defined(SOFT_BODY_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
@@ -362,6 +378,11 @@ VS_OUTPUT main(VS_INPUT input)
 		float4(mul(previousInputPosition, transpose(previousWorldMatrix)), 1);
 
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
+#		if defined(SOFT_BODY_VS)
+	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	previousWorldPosition.xyz += softBody.PreviousOffset;
+	worldPosition.xyz += softBody.Offset;
+#		endif
 #	else   // !SKINNED
 	precise float4 previousWorldPosition = float4(mul(PreviousWorld[eyeIndex], previousInputPosition), 1);
 	precise float4 worldPosition = float4(mul(World[eyeIndex], inputPosition), 1);
@@ -445,7 +466,11 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 
 #	if defined(SKINNED)
+#		if defined(SOFT_BODY_VS)
+	float3x3 boneRSMatrix = mul(softBody.Rotation, (float3x3)worldMatrix);
+#		else
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, input.BoneWeights);
+#		endif
 #	endif
 
 #	if !defined(MODELSPACENORMALS)
@@ -557,9 +582,62 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.FurTouch = furTouchDebug;
 #	endif
 
+#	if defined(SOFT_BODY_VS)
+	vsout.SoftBodyContact = float4(softBody.Contact, softBody.Published);
+	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, boneRSMatrix, ViewProj[eyeIndex]);
+#	endif
+
 	return vsout;
 }
 #endif  // VSHADER
+
+// No curved triangles in VR: clip and cull distances cannot pass through hull shader control points
+#if defined(SOFT_BODY_CURVE) && !defined(VR)
+#	define SOFT_BODY_CLIP Position
+#	define SOFT_BODY_WORLD WorldPosition
+#	include "SoftBody/Hull.hlsli"
+
+#	if defined(DOMAINSHADER)
+[domain("tri")] RasterOutput main(SoftBody::PatchConstants constants, float3 uvw : SV_DomainLocation, const OutputPatch<VS_OUTPUT, 3> patch) {
+	RasterOutput vsout;
+	SOFT_BODY_BLEND(Position);
+#		ifdef SSPP_ACTOR_COATINGS
+	SOFT_BODY_BLEND(CoatingPosition);
+#		endif
+	SOFT_BODY_BLEND(TexCoord0);
+#		if defined(WORLD_MAP)
+	SOFT_BODY_BLEND(InputPosition);
+#		endif
+	SOFT_BODY_BLEND(TBN0);
+	SOFT_BODY_BLEND(TBN1);
+	SOFT_BODY_BLEND(TBN2);
+#		if defined(EYE)
+	SOFT_BODY_BLEND(EyeNormal);
+#		endif
+	// Keep this blend's mad sequence independent of the precise curve calculation.
+	precise float4 interpolatedWorldPosition = mad(uvw.z, patch[2].WorldPosition, mad(uvw.x, patch[0].WorldPosition, uvw.y * patch[1].WorldPosition));
+	vsout.WorldPosition = interpolatedWorldPosition;
+	SOFT_BODY_BLEND(PreviousWorldPosition);
+	SOFT_BODY_BLEND(Color);
+	SOFT_BODY_BLEND(FogParam);
+	SOFT_BODY_BLEND(ModelPosition);
+#		if defined(FUR_SHELLS)
+	vsout.FurShell = patch[0].FurShell;
+	SOFT_BODY_BLEND(FurRoot);
+	SOFT_BODY_BLEND(FurTouch);
+#		endif
+	SOFT_BODY_BLEND(SoftBodyContact);
+
+	SoftBody::Bulge bulge = SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
+		patch[0].WorldPosition.xyz, patch[1].WorldPosition.xyz, patch[2].WorldPosition.xyz, uvw);
+	vsout.Position += bulge.Clip;
+	vsout.WorldPosition.xyz += bulge.World;
+	vsout.PreviousWorldPosition.xyz += SoftBody::GetPreviousBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
+		patch[0].PreviousWorldPosition.xyz, patch[1].PreviousWorldPosition.xyz, patch[2].PreviousWorldPosition.xyz, uvw);
+	return vsout;
+}
+#	endif
+#endif
 
 typedef VS_OUTPUT PS_INPUT;
 
@@ -2478,6 +2556,17 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			screenSpaceNormal = normalize(FrameBuffer::WorldToView(shiftedNormal, false, eyeIndex));
 		}
 	}
+#	endif
+
+#	if defined(SOFT_BODY) && defined(SKINNED)
+	// Skin as Subsurface Scattering finds it: the face and skin tint techniques keep the skin mask in the
+	// diffuse alpha. Beast races' fur and scales do not blanch.
+	float contactSkin = 0.0;
+#		if defined(SKIN)
+	if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace))
+		contactSkin = saturate(baseColor.a);
+#		endif
+	SoftBody::ShadeContact(baseColor.xyz, input.SoftBodyContact, contactSkin);
 #	endif
 
 	MaterialProperties material = (MaterialProperties)0;

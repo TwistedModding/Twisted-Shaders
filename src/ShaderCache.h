@@ -866,7 +866,9 @@ namespace SIE
 		{
 			Vertex,
 			Pixel,
-			Compute
+			Compute,
+			Hull,
+			Domain
 		};
 
 		/** Receives an owned reference of the requested stage; otherwise follows ComputeShaderReadyCallback. */
@@ -916,6 +918,16 @@ namespace SIE
 		static std::string GetDefinesString(const RE::BSShader& shader, uint32_t descriptor);
 		/** @brief Returns the engine and feature defines for compiling a matching shader technique. */
 		static std::vector<std::pair<const char*, const char*>> GetTechniqueDefines(const RE::BSShader& shader, uint32_t descriptor);
+		/** @brief GetTechniqueDefines with an empty value for valueless defines, as Util::CompileShader takes them. */
+		static std::vector<std::pair<const char*, const char*>> GetDefinePairs(const RE::BSShader& shader, uint32_t descriptor)
+		{
+			auto defines = GetTechniqueDefines(shader, descriptor);
+			for (auto& define : defines) {
+				if (!define.second)
+					define.second = "";
+			}
+			return defines;
+		}
 
 		uint64_t GetCachedHitTasks();
 		uint64_t GetCompletedTasks();
@@ -1128,6 +1140,7 @@ namespace SIE
 			LandscapeSeams = 1 << 5,
 			// Community Shaders end
 			DetailMaps = 1 << 6,
+			SoftBody = 1 << 7,
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,
 			RimLighting = 1 << 11,
@@ -1252,7 +1265,8 @@ namespace SIE
 			SkyObject = 1 << 24,
 			MsnSpuSkinned = 1 << 25,
 			MotionVectorsNormals = 1 << 26,
-			Deferred = 1 << 27
+			Deferred = 1 << 27,
+			SoftBody = 1 << 29,
 		};
 
 		enum class UtilityShaderFlags : uint64_t
@@ -1288,6 +1302,7 @@ namespace SIE
 			LocalMapFogOfWar = 1 << 28,
 			OpaqueEffect = 1 << 29,
 			TruePbr = 1 << 30,
+			SoftBody = 1u << 31,
 		};
 
 		// Shader blocking data for developer mode

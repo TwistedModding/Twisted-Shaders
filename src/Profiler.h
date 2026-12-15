@@ -197,6 +197,24 @@ public:
 	bool BeginPass(std::string_view name, bool fireCallbacks = true);
 	void EndPass(bool fireCallbacks = true);
 
+	/** @brief Times a pass for the lifetime of the object. */
+	class ScopedPass
+	{
+	public:
+		ScopedPass(Profiler& a_profiler, std::string_view a_name) :
+			profiler(a_profiler.BeginPass(a_name) ? &a_profiler : nullptr) {}
+		~ScopedPass()
+		{
+			if (profiler)
+				profiler->EndPass();
+		}
+		ScopedPass(const ScopedPass&) = delete;
+		ScopedPass& operator=(const ScopedPass&) = delete;
+
+	private:
+		Profiler* profiler;
+	};
+
 	/** @brief Records zero for an existing pass deliberately skipped during the active capture. */
 	void MarkPassSkipped(std::string_view name);
 
