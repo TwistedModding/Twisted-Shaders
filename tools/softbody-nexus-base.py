@@ -3,14 +3,16 @@
 Community Shaders builds embed `git rev-parse --short=9 HEAD` in the plugin (Plugin::BUILD_HASH). This
 downloads the newest main file of a Nexus mod, takes CommunityShaders.dll out of it and returns the
 embedded hash that names a commit in --repo (which must already have the fork's branches fetched).
-Downloading through the API needs a premium account; without one it stops with an error.
+It then compares the release's shader files with that commit, since a patch built from the commit only
+fits a release whose shaders are the commit's. Downloading through the API needs a premium account;
+without one it stops with an error.
 
 Usage:
   python tools/softbody-nexus-base.py --mod-id N --repo DIR [--game skyrimspecialedition] [--output FILE]
-  python tools/softbody-nexus-base.py --dll PATH --repo DIR       # resolve a DLL already on disk
+  python tools/softbody-nexus-base.py --package DIR --repo DIR   # an installed or extracted release
 
-Reads the API key from NEXUS_API_KEY. Prints commit, version and file name as key=value lines, and
-appends them to --output (for GITHUB_OUTPUT).
+Reads the API key from NEXUS_API_KEY. Prints commit, version, file name and the number of shader files
+that differ from the commit as key=value lines, and appends them to --output (for GITHUB_OUTPUT).
 """
 
 import argparse
@@ -50,13 +52,43 @@ def download(game, mod_id, file, key, folder):
     return archive
 
 
-def extract_dll(archive, folder):
+def extract(archive, folder):
     seven = shutil.which("7z") or shutil.which("7za") or r"C:\Program Files\7-Zip\7z.exe"
-    subprocess.run([seven, "e", "-y", f"-o{folder}", archive, "CommunityShaders.dll", "-r"], check=True, capture_output=True)
-    dll = os.path.join(folder, "CommunityShaders.dll")
-    if not os.path.exists(dll):
-        sys.exit("no CommunityShaders.dll in the release archive")
-    return dll
+    subprocess.run([seven, "x", "-y", f"-o{folder}", archive], check=True, capture_output=True)
+    return folder
+
+
+def find_root(package):
+    """The folder holding the release's SKSE and Shaders folders, which an archive may nest."""
+    for path, folders, _ in os.walk(package):
+        if "SKSE" in folders and "Shaders" in folders:
+            return path
+    sys.exit(f"no SKSE and Shaders folders in {package}")
+
+
+def shader_differences(root, repo, commit):
+    """Shader files of the release that are missing from the commit or differ from it, line endings aside."""
+    installed = {}
+    listing = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--format=%(objectname) %(path)", commit, "--", "package/Shaders", "features"],
+                             capture_output=True, text=True, check=True).stdout
+    for line in listing.splitlines():
+        blob, path = line.split(" ", 1)
+        installed[re.sub(r"^(package|features/[^/]+)/", "", path)] = blob
+    differences = []
+    for path, _, files in os.walk(os.path.join(root, "Shaders")):
+        for name in files:
+            if not name.endswith((".hlsl", ".hlsli", ".ini")):
+                continue
+            relative = os.path.relpath(os.path.join(path, name), root).replace(os.sep, "/")
+            blob = installed.get(relative)
+            if not blob:
+                differences.append(f"not in the commit: {relative}")
+                continue
+            expected = subprocess.run(["git", "-C", repo, "cat-file", "blob", blob], capture_output=True, check=True).stdout
+            with open(os.path.join(path, name), "rb") as f:
+                if f.read().replace(b"\r\n", b"\n") != expected.replace(b"\r\n", b"\n"):
+                    differences.append(f"differs: {relative}")
+    return differences
 
 
 def embedded_commit(dll, repo):
@@ -77,20 +109,25 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mod-id", type=int)
     parser.add_argument("--game", default="skyrimspecialedition")
-    parser.add_argument("--dll")
+    parser.add_argument("--package")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--output")
     args = parser.parse_args()
 
     values = {}
     with tempfile.TemporaryDirectory() as folder:
-        dll = args.dll
-        if not dll:
+        package = args.package
+        if not package:
             key = os.environ.get("NEXUS_API_KEY") or sys.exit("NEXUS_API_KEY is not set")
             file = newest_main_file(args.game, args.mod_id, key)
             values = {"version": file["version"], "file": file["file_name"]}
-            dll = extract_dll(download(args.game, args.mod_id, file, key, folder), folder)
-        values = {"commit": embedded_commit(dll, args.repo), **values}
+            package = extract(download(args.game, args.mod_id, file, key, folder), os.path.join(folder, "release"))
+        root = find_root(package)
+        commit = embedded_commit(os.path.join(root, "SKSE", "Plugins", "CommunityShaders.dll"), args.repo)
+        differences = shader_differences(root, args.repo, commit)
+        for line in differences:
+            print(line, file=sys.stderr)
+        values = {"commit": commit, **values, "shader_differences": len(differences)}
 
     lines = [f"{name}={value}" for name, value in values.items()]
     print("\n".join(lines))

@@ -18,6 +18,10 @@ on:
                 description: "Upload passing patches to the Soft Body Nexus page"
                 type: boolean
                 default: false
+            nexus_only:
+                description: "Only look up Bottled's Nexus release and compare its shaders with git"
+                type: boolean
+                default: false
 
 permissions:
     contents: read
@@ -33,6 +37,7 @@ jobs:
         outputs:
             commit: ${{ steps.find.outputs.commit }}
             version: ${{ steps.find.outputs.version }}
+            shader-differences: ${{ steps.find.outputs.shader_differences }}
         steps:
             - uses: actions/checkout@v6
               with:
@@ -45,12 +50,14 @@ jobs:
                   NEXUS_API_KEY: ${{ secrets.NEXUS_API_KEY }}
               run: |
                   git fetch --filter=blob:none https://github.com/InTheBottle/Bottled-Shaders.git '+refs/heads/*:refs/remotes/bottled/*'
-                  python tools/softbody-nexus-base.py --mod-id 192816 --repo . --output "$GITHUB_OUTPUT"
+                  python tools/softbody-nexus-base.py --mod-id 192816 --repo . --output "$GITHUB_OUTPUT" 2> differences.txt
+                  { echo "### Bottled Nexus release"; grep -E '^(commit|version|file|shader_differences)=' "$GITHUB_OUTPUT" | sed 's/^/- /'
+                    echo '```'; head -100 differences.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
     check:
         name: ${{ matrix.target }}
         needs: bottled-nexus
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.nexus_only }}
         runs-on: windows-2025
         timeout-minutes: 150
         strategy:
@@ -100,11 +107,11 @@ jobs:
                       ref="refs/tags/$tag"
                       label="$tag"
                   elif [ "$ref" = nexus-release ]; then
-                      if [ -n "${{ needs.bottled-nexus.outputs.commit }}" ]; then
+                      if [ -n "${{ needs.bottled-nexus.outputs.commit }}" ] && [ "${{ needs.bottled-nexus.outputs.shader-differences }}" = 0 ]; then
                           ref="${{ needs.bottled-nexus.outputs.commit }}"
                           label="nexus-${{ needs.bottled-nexus.outputs.version }}"
                       else
-                          echo "::warning::No commit for the newest Nexus release; checking ${{ matrix.fallback }} instead"
+                          echo "::warning::No commit whose shaders match the newest Nexus release; checking ${{ matrix.fallback }} instead"
                           ref="${{ matrix.fallback }}"
                       fi
                   fi
