@@ -113,12 +113,19 @@ jobs:
             - name: Take Soft Body from master
               shell: bash
               run: |
+                  # Blobs come straight from master's commit: the partial clone cannot be relied on to fetch them
+                  paths=(src/Features/SoftBody.cpp src/Features/SoftBody.h src/Features/SoftBodyProviders.cpp
+                         src/Features/SoftBodyProviders.h "features/Soft Body" include/CSVertexDeformationAPI.h
+                         include/CSVertexDeformationRecords.LICENSE src/Utils/BufferRangeAllocator.h
+                         tools/softbody-compat.py tools/softbody-shader-check.py)
                   git fetch --filter=blob:none origin master
-                  git checkout FETCH_HEAD -- src/Features/SoftBody.cpp src/Features/SoftBody.h src/Features/SoftBodyProviders.cpp \
-                      src/Features/SoftBodyProviders.h "features/Soft Body" include/CSVertexDeformationAPI.h \
-                      include/CSVertexDeformationRecords.LICENSE src/Utils/BufferRangeAllocator.h \
-                      tools/softbody-compat.py tools/softbody-shader-check.py
-                  echo "Soft Body from master $(git rev-parse --short FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
+                  sha=$(git rev-parse FETCH_HEAD)
+                  git ls-tree -r --name-only "$sha" -- "${paths[@]}" | while IFS= read -r path; do
+                      mkdir -p "$(dirname "$path")"
+                      curl -fsSL --retry 3 -o "$path" "https://raw.githubusercontent.com/${{ github.repository }}/$sha/${path// /%20}"
+                  done
+                  git add -- "${paths[@]}"
+                  echo "Soft Body from master ${sha:0:10}" >> "$GITHUB_STEP_SUMMARY"
 
             - name: Fit and check descriptor bits and semantics
               shell: bash
