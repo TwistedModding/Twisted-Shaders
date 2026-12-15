@@ -2,8 +2,8 @@ name: "Twisted: Soft Body Compatibility"
 
 # Checks that master's Soft Body still merges, fits and builds on other Community Shaders forks.
 # Each fork has an integration branch here holding the fork with Soft Body hooked in by hand. A job
-# merges the fork's latest release (or its branch, for a fork without releases) into its integration
-# branch, takes Soft Body's own files from master and fits them to the fork, checks descriptor bits
+# merges the fork's latest release into its integration branch (Bottled publishes only on Nexus: the
+# bottled-nexus job finds the commit its newest Nexus file was built from, falling back to its branch), takes Soft Body's own files from master and fits them to the fork, checks descriptor bits
 # and output semantics, compiles the Soft Body shader variants and builds the plugin. The patch (the
 # DLL and the files Soft Body changes, to install over that fork release) is kept as a workflow
 # artifact. Nothing is pushed or published.
@@ -17,8 +17,30 @@ permissions:
     contents: read
 
 jobs:
+    bottled-nexus:
+        name: Bottled Nexus release
+        runs-on: ubuntu-latest
+        outputs:
+            commit: ${{ steps.find.outputs.commit }}
+            version: ${{ steps.find.outputs.version }}
+        steps:
+            - uses: actions/checkout@v6
+              with:
+                  fetch-depth: 1
+                  persist-credentials: false
+            - name: Find the commit of the newest main file
+              id: find
+              continue-on-error: true
+              env:
+                  NEXUS_API_KEY: ${{ secrets.NEXUS_API_KEY }}
+              run: |
+                  git fetch --filter=blob:none https://github.com/InTheBottle/Bottled-Shaders.git '+refs/heads/*:refs/remotes/bottled/*'
+                  python tools/softbody-nexus-base.py --mod-id 192816 --repo . --output "$GITHUB_OUTPUT"
+
     check:
         name: ${{ matrix.target }}
+        needs: bottled-nexus
+        if: ${{ !cancelled() }}
         runs-on: windows-2025
         timeout-minutes: 150
         strategy:
@@ -35,7 +57,8 @@ jobs:
                     - target: bottled
                       branch: softbody/bottled
                       repository: InTheBottle/Bottled-Shaders
-                      ref: Bottle-Compendium
+                      ref: nexus-release
+                      fallback: Bottle-Compendium
                       fit: --record-slot 90
                       allow: lighting:WorldMap
                       shader-runs: --define FUR_SHELLS
@@ -55,14 +78,23 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   ref="${{ matrix.ref }}"
+                  label=""
                   if [ "$ref" = latest-release ]; then
                       tag=$(gh api "repos/${{ matrix.repository }}/releases/latest" --jq .tag_name)
                       ref="refs/tags/$tag"
+                      label="$tag"
+                  elif [ "$ref" = nexus-release ]; then
+                      if [ -n "${{ needs.bottled-nexus.outputs.commit }}" ]; then
+                          ref="${{ needs.bottled-nexus.outputs.commit }}"
+                          label="nexus-${{ needs.bottled-nexus.outputs.version }}"
+                      else
+                          echo "::warning::No commit for the newest Nexus release; checking ${{ matrix.fallback }} instead"
+                          ref="${{ matrix.fallback }}"
+                      fi
                   fi
                   git fetch --filter=blob:none "https://github.com/${{ matrix.repository }}.git" "$ref"
                   base=$(git rev-parse FETCH_HEAD^{commit})
-                  label="${ref#refs/tags/}"
-                  [ "$label" = "$ref" ] && label="${ref}-$(git rev-parse --short "$base")"
+                  [ -n "$label" ] || label="${ref}-$(git rev-parse --short "$base")"
                   echo "base=$base" >> "$GITHUB_OUTPUT"
                   echo "label=$label" >> "$GITHUB_OUTPUT"
                   echo "### ${{ matrix.target }}: ${{ matrix.branch }} ($(git rev-parse --short HEAD)) + ${{ matrix.repository }}@$label" >> "$GITHUB_STEP_SUMMARY"
