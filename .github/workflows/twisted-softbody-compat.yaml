@@ -1,10 +1,12 @@
 name: "Twisted: Soft Body Compatibility"
 
-# Checks that the Soft Body feature still merges, fits and builds on other Community Shaders forks.
-# Each target has an integration branch here holding the fork with Soft Body applied (softbody/core
-# is Soft Body alone on upstream dev). A job merges the fork's latest commits into its branch, checks
-# Soft Body's descriptor bits and output semantics, compiles the Soft Body shader variants and builds
-# the plugin. Nothing is pushed or published.
+# Checks that master's Soft Body still merges, fits and builds on other Community Shaders forks.
+# Each fork has an integration branch here holding the fork with Soft Body hooked in by hand. A job
+# merges the fork's latest release (or its branch, for a fork without releases) into its integration
+# branch, takes Soft Body's own files from master and fits them to the fork, checks descriptor bits
+# and output semantics, compiles the Soft Body shader variants and builds the plugin. The patch (the
+# DLL and the files Soft Body changes, to install over that fork release) is kept as a workflow
+# artifact. Nothing is pushed or published.
 
 on:
     schedule:
@@ -15,25 +17,6 @@ permissions:
     contents: read
 
 jobs:
-    core-current:
-        name: softbody/core matches master
-        runs-on: ubuntu-latest
-        steps:
-            - uses: actions/checkout@v6
-              with:
-                  ref: master
-                  persist-credentials: false
-            - name: Compare Soft Body's own files
-              run: |
-                  git fetch --depth=1 origin softbody/core
-                  paths=(src/Features/SoftBody.cpp src/Features/SoftBody.h src/Features/SoftBodyProviders.cpp
-                         src/Features/SoftBodyProviders.h "features/Soft Body" include/CSVertexDeformationAPI.h
-                         src/Utils/BufferRangeAllocator.h)
-                  if ! git diff --quiet HEAD FETCH_HEAD -- "${paths[@]}"; then
-                      git diff --stat HEAD FETCH_HEAD -- "${paths[@]}"
-                      echo "::warning::softbody/core differs from master's Soft Body files; the fork checks test that copy"
-                  fi
-
     check:
         name: ${{ matrix.target }}
         runs-on: windows-2025
@@ -42,11 +25,20 @@ jobs:
             fail-fast: false
             matrix:
                 include:
-                    - target: cs-dev
-                      branch: softbody/core
-                      repository: community-shaders/skyrim-community-shaders
-                      ref: dev
+                    - target: open-shaders
+                      branch: softbody/open-shaders
+                      repository: alandtse/open-shaders
+                      ref: latest-release
+                      fit: --record-slot 90
                       allow: ""
+                      shader-runs: --define VR --no-curve;--define FUR_SHELLS
+                    - target: bottled
+                      branch: softbody/bottled
+                      repository: InTheBottle/Bottled-Shaders
+                      ref: Bottle-Compendium
+                      fit: --record-slot 90
+                      allow: lighting:WorldMap
+                      shader-runs: --define FUR_SHELLS
         steps:
             - name: Checkout ${{ matrix.branch }}
               uses: actions/checkout@v6
@@ -57,31 +49,59 @@ jobs:
                   persist-credentials: false
 
             - name: Merge ${{ matrix.repository }}@${{ matrix.ref }}
+              id: merge
               shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
               run: |
-                  git fetch --filter=blob:none "https://github.com/${{ matrix.repository }}.git" "${{ matrix.ref }}"
-                  echo "### ${{ matrix.target }}: ${{ matrix.branch }} ($(git rev-parse --short HEAD)) + ${{ matrix.repository }}@${{ matrix.ref }} ($(git rev-parse --short FETCH_HEAD))" >> "$GITHUB_STEP_SUMMARY"
-                  if ! git -c user.name=ci -c user.email=ci@localhost merge --no-ff --no-edit FETCH_HEAD; then
-                      echo "::error::${{ matrix.ref }} no longer merges into ${{ matrix.branch }}"
+                  ref="${{ matrix.ref }}"
+                  if [ "$ref" = latest-release ]; then
+                      tag=$(gh api "repos/${{ matrix.repository }}/releases/latest" --jq .tag_name)
+                      ref="refs/tags/$tag"
+                  fi
+                  git fetch --filter=blob:none "https://github.com/${{ matrix.repository }}.git" "$ref"
+                  base=$(git rev-parse FETCH_HEAD^{commit})
+                  label="${ref#refs/tags/}"
+                  [ "$label" = "$ref" ] && label="${ref}-$(git rev-parse --short "$base")"
+                  echo "base=$base" >> "$GITHUB_OUTPUT"
+                  echo "label=$label" >> "$GITHUB_OUTPUT"
+                  echo "### ${{ matrix.target }}: ${{ matrix.branch }} ($(git rev-parse --short HEAD)) + ${{ matrix.repository }}@$label" >> "$GITHUB_STEP_SUMMARY"
+                  if ! git -c user.name=ci -c user.email=ci@localhost merge --no-ff --no-edit "$base"; then
+                      echo "::error::$label no longer merges into ${{ matrix.branch }}"
                       { echo "Conflicts:"; git diff --name-only --diff-filter=U | sed 's/^/- /'; } | tee -a "$GITHUB_STEP_SUMMARY"
                       exit 1
                   fi
                   git submodule update --init --recursive
 
-            - name: Check descriptor bits and semantics
+            - name: Take Soft Body from master
+              shell: bash
+              run: |
+                  git fetch --filter=blob:none origin master
+                  git checkout FETCH_HEAD -- src/Features/SoftBody.cpp src/Features/SoftBody.h src/Features/SoftBodyProviders.cpp \
+                      src/Features/SoftBodyProviders.h "features/Soft Body" include/CSVertexDeformationAPI.h \
+                      include/CSVertexDeformationRecords.LICENSE src/Utils/BufferRangeAllocator.h \
+                      tools/softbody-compat.py tools/softbody-shader-check.py
+                  echo "Soft Body from master $(git rev-parse --short FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Fit and check descriptor bits and semantics
               shell: bash
               run: |
                   allow=()
                   [ -n "${{ matrix.allow }}" ] && allow=(--allow-collision ${{ matrix.allow }})
-                  python tools/softbody-compat.py --root . "${allow[@]}" | tee fit.txt
+                  python tools/softbody-compat.py --root . ${{ matrix.fit }} "${allow[@]}" | tee fit.txt
                   { echo '```'; cat fit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
             - name: Compile Soft Body shader variants
               shell: bash
               run: |
-                  python tools/softbody-shader-check.py --root . | tee shaders.txt
-                  echo "Shader variants: $(tail -1 shaders.txt)" >> "$GITHUB_STEP_SUMMARY"
-                  grep -q '^0 failed' shaders.txt
+                  failed=0
+                  IFS=';' read -ra runs <<< ";${{ matrix.shader-runs }}"
+                  for run in "${runs[@]}"; do
+                      python tools/softbody-shader-check.py --root . $run > shaders.txt || failed=1
+                      grep -E '^(FAIL|error)' shaders.txt || true
+                      echo "Shader variants${run:+ ($run)}: $(tail -1 shaders.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+                  done
+                  exit $failed
 
             - name: Setup Build Environment
               uses: ./.github/actions/setup-build-environment
@@ -96,6 +116,23 @@ jobs:
                   configurePreset: PR
                   buildPreset: PR
 
-            - name: Summary
+            - name: Package the patch
               shell: bash
-              run: echo "Plugin builds with Soft Body." >> "$GITHUB_STEP_SUMMARY"
+              run: |
+                  # Shipped files that differ from the fork release, at their install paths, plus the plugin
+                  mkdir -p patch/SKSE/Plugins
+                  cp build/PR/aio/SKSE/Plugins/CommunityShaders.dll patch/SKSE/Plugins/
+                  git diff --name-only --diff-filter=AM "${{ steps.merge.outputs.base }}" -- package features |
+                      sed -E 's#^package/##; s#^features/[^/]+/##' | while read -r path; do
+                          [ -f "build/PR/aio/$path" ] || continue
+                          mkdir -p "patch/$(dirname "$path")"
+                          cp "build/PR/aio/$path" "patch/$path"
+                      done
+                  { echo "Patch files:"; (cd patch && find . -type f | sort | sed 's#^\./#- #'); } | tee -a "$GITHUB_STEP_SUMMARY"
+
+            - name: Upload the patch
+              uses: actions/upload-artifact@v7
+              with:
+                  name: SoftBody-${{ matrix.target }}-${{ steps.merge.outputs.label }}-patch
+                  path: patch/
+                  retention-days: 30
