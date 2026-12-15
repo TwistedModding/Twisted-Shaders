@@ -1,0 +1,101 @@
+name: "Twisted: Soft Body Compatibility"
+
+# Checks that the Soft Body feature still merges, fits and builds on other Community Shaders forks.
+# Each target has an integration branch here holding the fork with Soft Body applied (softbody/core
+# is Soft Body alone on upstream dev). A job merges the fork's latest commits into its branch, checks
+# Soft Body's descriptor bits and output semantics, compiles the Soft Body shader variants and builds
+# the plugin. Nothing is pushed or published.
+
+on:
+    schedule:
+        - cron: "0 6 * * 1"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    core-current:
+        name: softbody/core matches master
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v6
+              with:
+                  ref: master
+                  persist-credentials: false
+            - name: Compare Soft Body's own files
+              run: |
+                  git fetch --depth=1 origin softbody/core
+                  paths=(src/Features/SoftBody.cpp src/Features/SoftBody.h src/Features/SoftBodyProviders.cpp
+                         src/Features/SoftBodyProviders.h "features/Soft Body" include/CSVertexDeformationAPI.h
+                         src/Utils/BufferRangeAllocator.h)
+                  if ! git diff --quiet HEAD FETCH_HEAD -- "${paths[@]}"; then
+                      git diff --stat HEAD FETCH_HEAD -- "${paths[@]}"
+                      echo "::warning::softbody/core differs from master's Soft Body files; the fork checks test that copy"
+                  fi
+
+    check:
+        name: ${{ matrix.target }}
+        runs-on: windows-2025
+        timeout-minutes: 150
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - target: cs-dev
+                      branch: softbody/core
+                      repository: community-shaders/skyrim-community-shaders
+                      ref: dev
+                      allow: ""
+        steps:
+            - name: Checkout ${{ matrix.branch }}
+              uses: actions/checkout@v6
+              with:
+                  ref: ${{ matrix.branch }}
+                  fetch-depth: 0
+                  filter: blob:none
+                  persist-credentials: false
+
+            - name: Merge ${{ matrix.repository }}@${{ matrix.ref }}
+              shell: bash
+              run: |
+                  git fetch --filter=blob:none "https://github.com/${{ matrix.repository }}.git" "${{ matrix.ref }}"
+                  echo "### ${{ matrix.target }}: ${{ matrix.branch }} ($(git rev-parse --short HEAD)) + ${{ matrix.repository }}@${{ matrix.ref }} ($(git rev-parse --short FETCH_HEAD))" >> "$GITHUB_STEP_SUMMARY"
+                  if ! git -c user.name=ci -c user.email=ci@localhost merge --no-ff --no-edit FETCH_HEAD; then
+                      echo "::error::${{ matrix.ref }} no longer merges into ${{ matrix.branch }}"
+                      { echo "Conflicts:"; git diff --name-only --diff-filter=U | sed 's/^/- /'; } | tee -a "$GITHUB_STEP_SUMMARY"
+                      exit 1
+                  fi
+                  git submodule update --init --recursive
+
+            - name: Check descriptor bits and semantics
+              shell: bash
+              run: |
+                  allow=()
+                  [ -n "${{ matrix.allow }}" ] && allow=(--allow-collision ${{ matrix.allow }})
+                  python tools/softbody-compat.py --root . "${allow[@]}" | tee fit.txt
+                  { echo '```'; cat fit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Compile Soft Body shader variants
+              shell: bash
+              run: |
+                  python tools/softbody-shader-check.py --root . | tee shaders.txt
+                  echo "Shader variants: $(tail -1 shaders.txt)" >> "$GITHUB_STEP_SUMMARY"
+                  grep -q '^0 failed' shaders.txt
+
+            - name: Setup Build Environment
+              uses: ./.github/actions/setup-build-environment
+              with:
+                  cache-key-suffix: "softbody-${{ matrix.target }}"
+                  cmake-preset: PR
+                  build-dir: build/PR
+
+            - name: Build
+              uses: lukka/run-cmake@v10
+              with:
+                  configurePreset: PR
+                  buildPreset: PR
+
+            - name: Summary
+              shell: bash
+              run: echo "Plugin builds with Soft Body." >> "$GITHUB_STEP_SUMMARY"
