@@ -120,6 +120,17 @@ public:
 	void Draw(bool a_isCompute);
 	/** @brief Keeps one GPU timer open across each contiguous batch of Grass draw calls. */
 	void UpdateGrassGpuPass();
+
+	/**
+	 * @brief Sends the coming draw through a hull and domain shader. Call it while the draw is being set up
+	 * (a feature's PreDraw); every draw until EndTessellation goes through the stages.
+	 * @param a_constants Bound to b0 of both stages.
+	 * @return False, with nothing bound, unless the draw is a triangle list: only that becomes 3-point patches.
+	 */
+	bool BeginTessellation(ID3D11HullShader* a_hull, ID3D11DomainShader* a_domain, ID3D11Buffer* a_constants);
+	/** @brief Unbinds the stages BeginTessellation bound and gives the draws back their triangle list. */
+	void EndTessellation();
+	bool IsTessellating() const { return tessellating; }
 	/** @brief Accumulates per-shader-type draw call counts and frame timing for the performance overlay. */
 	void Debug();
 	/** @brief Per-frame reset: advances timer, caches menu state, resets descriptors and frame counters. */
@@ -784,6 +795,8 @@ public:
 	Util::FrameChecker shaderTrackingFrameChecker;
 	uint frameCount = 0;
 	uint historyResetFrame = UINT_MAX;
+	/// Hull and domain stages are bound for the current draw (BeginTessellation).
+	bool tessellating = false;
 	void RequestHistoryReset() { historyResetFrame = frameCount + 1u; }
 	bool ShouldResetHistory() const { return frameCount == historyResetFrame; }
 	// Frozen for all views/passes in a frame, including reflection rendering.

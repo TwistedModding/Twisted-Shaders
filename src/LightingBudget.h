@@ -23,8 +23,10 @@ namespace LightingBudget
 	constexpr uint32_t kForkMask = Bits(30, 31);
 	/** Detail Maps' compiled variant; the one bit between the upstream flags and the still-free range. */
 	constexpr uint32_t kDetailMapsMask = static_cast<uint32_t>(Flags::DetailMaps);
+	/** Soft Body's per-draw variant for the shapes the soft body plugin publishes. */
+	constexpr uint32_t kSoftBodyMask = static_cast<uint32_t>(Flags::SoftBody);
 	/** Bits still available to a feature that needs a distinct compiled variant. */
-	constexpr uint32_t kFreeMask = Bits(7, 8);
+	constexpr uint32_t kFreeMask = Bits(8, 8);
 
 	static_assert((kEngineMask & kUpstreamMask) == 0);
 	static_assert((kEngineMask & kTechniqueMask) == 0);
@@ -41,7 +43,8 @@ namespace LightingBudget
 	static_assert((kForkMask & kDetailMapsMask) == 0);
 	static_assert((kForkMask & kFreeMask) == 0);
 	static_assert((kDetailMapsMask & kFreeMask) == 0);
-	static_assert((kEngineMask | kUpstreamMask | kTechniqueMask | kForkMask | kDetailMapsMask | kFreeMask) == 0xFFFFFFFFu);
+	static_assert(((kEngineMask | kUpstreamMask | kTechniqueMask | kForkMask | kDetailMapsMask | kFreeMask) & kSoftBodyMask) == 0);
+	static_assert((kEngineMask | kUpstreamMask | kTechniqueMask | kForkMask | kDetailMapsMask | kSoftBodyMask | kFreeMask) == 0xFFFFFFFFu);
 
 	constexpr uint32_t Mask(Flags a_flag)
 	{

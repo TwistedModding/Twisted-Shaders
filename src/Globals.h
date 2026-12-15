@@ -71,6 +71,7 @@ struct Skin;
 struct SceneManager;
 struct ReverseZ;
 struct ProceduralAurora;
+struct SoftBody;
 
 class State;
 class Deferred;
@@ -193,6 +194,7 @@ namespace globals
 		extern PostProcessing postProcessing;
 		extern SceneManager sceneManager;
 		extern ProceduralAurora proceduralAurora;
+		extern SoftBody softBody;
 
 		namespace llf
 		{
