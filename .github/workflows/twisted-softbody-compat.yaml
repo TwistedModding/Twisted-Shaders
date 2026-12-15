@@ -6,15 +6,25 @@ name: "Twisted: Soft Body Compatibility"
 # bottled-nexus job finds the commit its newest Nexus file was built from, falling back to its branch), takes Soft Body's own files from master and fits them to the fork, checks descriptor bits
 # and output semantics, compiles the Soft Body shader variants and builds the plugin. The patch (the
 # DLL and the files Soft Body changes, to install over that fork release) is kept as a workflow
-# artifact. Nothing is pushed or published.
+# artifact. On the weekly run (or a manual run with publish set) the patch is uploaded as a new version
+# of the fork's file on the Soft Body Nexus page; each file's first version is uploaded by hand.
 
 on:
     schedule:
         - cron: "0 6 * * 1"
     workflow_dispatch:
+        inputs:
+            publish:
+                description: "Upload passing patches to the Soft Body Nexus page"
+                type: boolean
+                default: false
 
 permissions:
     contents: read
+
+env:
+    NEXUS_GAME: skyrimspecialedition
+    NEXUS_MOD_ID: "200564"
 
 jobs:
     bottled-nexus:
@@ -53,6 +63,8 @@ jobs:
                       ref: latest-release
                       fit: --record-slot 90
                       allow: ""
+                      nexus-file: Soft Body for Open Shaders
+                      fork-name: Open Shaders
                       shader-runs: --define VR --no-curve;--define FUR_SHELLS
                     - target: bottled
                       branch: softbody/bottled
@@ -61,6 +73,8 @@ jobs:
                       fallback: Bottle-Compendium
                       fit: --record-slot 90
                       allow: lighting:WorldMap
+                      nexus-file: Soft Body for Bottled Shaders
+                      fork-name: Bottled Shaders
                       shader-runs: --define FUR_SHELLS
         steps:
             - name: Checkout ${{ matrix.branch }}
@@ -96,6 +110,8 @@ jobs:
                   base=$(git rev-parse FETCH_HEAD^{commit})
                   [ -n "$label" ] || label="${ref}-$(git rev-parse --short "$base")"
                   echo "base=$base" >> "$GITHUB_OUTPUT"
+                  # Only a release build becomes a Nexus version: the release's own version number
+                  case "$label" in v[0-9]*) echo "version=${label#v}" >> "$GITHUB_OUTPUT" ;; nexus-*) echo "version=${label#nexus-}" >> "$GITHUB_OUTPUT" ;; esac
                   echo "label=$label" >> "$GITHUB_OUTPUT"
                   echo "### ${{ matrix.target }}: ${{ matrix.branch }} ($(git rev-parse --short HEAD)) + ${{ matrix.repository }}@$label" >> "$GITHUB_STEP_SUMMARY"
                   # A merge cannot take the branch back to an older release: the patch would then not match it
@@ -180,3 +196,59 @@ jobs:
                   name: SoftBody-${{ matrix.target }}-${{ steps.merge.outputs.label }}-patch
                   path: patch/
                   retention-days: 30
+
+            - name: Find the Nexus file
+              id: nexus
+              if: steps.merge.outputs.version != '' && (github.event_name == 'schedule' || inputs.publish) && github.repository == 'TwistedModding/Twisted-Shaders'
+              shell: bash
+              env:
+                  API_KEY: ${{ secrets.NEXUS_API_KEY }}
+                  FILE_NAME: ${{ matrix.nexus-file }}
+                  VERSION: ${{ steps.merge.outputs.version }}
+              run: |
+                  python - << 'PYEOF'
+                  import json, os, urllib.request
+
+                  def get_json(path):
+                      request = urllib.request.Request(f'https://api.nexusmods.com/v3/{path}', headers={
+                          'apikey': os.environ['API_KEY'], 'User-Agent': 'twisted-shaders-ci/1.0', 'Accept': 'application/json'})
+                      with urllib.request.urlopen(request, timeout=30) as response:
+                          return json.load(response)
+
+                  mod_id = get_json(f"games/{os.environ['NEXUS_GAME']}/mods/{os.environ['NEXUS_MOD_ID']}")['data']['id']
+                  files = [f for f in get_json(f'mods/{mod_id}/files')['data']['mod_files']
+                           if f.get('is_active') and f.get('name', '').casefold() == os.environ['FILE_NAME'].casefold()]
+                  file_id, exists = '', False
+                  if len(files) != 1:
+                      print(f"::notice::No single active file named {os.environ['FILE_NAME']!r} on mod {mod_id}; upload its first version by hand")
+                  else:
+                      file_id = files[0]['id']
+                      versions = get_json(f'mod-files/{file_id}/versions')['data']['versions']
+                      exists = any(v.get('version') == os.environ['VERSION'] for v in versions if v.get('category') not in ('archived', 'removed'))
+                  with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+                      out.write(f'mod_id={mod_id}\nfile_id={file_id}\nexists={str(exists).lower()}\n')
+                  print(f"mod {mod_id}, file {file_id or 'missing'}, version {os.environ['VERSION']} already uploaded: {exists}")
+                  PYEOF
+
+            - name: Archive the patch
+              id: archive
+              if: steps.nexus.outputs.file_id != '' && steps.nexus.outputs.exists != 'true'
+              shell: bash
+              run: |
+                  name="SoftBody-${{ matrix.target }}-${{ steps.merge.outputs.version }}.7z"
+                  (cd patch && 7z a -t7z -mx9 "../$name" . > /dev/null)
+                  echo "file=$name" >> "$GITHUB_OUTPUT"
+
+            - name: Upload to Nexus
+              if: steps.archive.outputs.file != ''
+              uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+              with:
+                  api_key: ${{ secrets.NEXUS_API_KEY }}
+                  mod_id: ${{ steps.nexus.outputs.mod_id }}
+                  file_id: ${{ steps.nexus.outputs.file_id }}
+                  filename: ${{ steps.archive.outputs.file }}
+                  version: ${{ steps.merge.outputs.version }}
+                  display_name: ${{ matrix.nexus-file }}
+                  description: "Soft Body patch for ${{ matrix.fork-name }} ${{ steps.merge.outputs.version }}. Install over that exact release as a separate mod that overwrites it, then delete the shader cache. Unofficial: not supported by the ${{ matrix.fork-name }} authors. Source: https://github.com/${{ github.repository }}/tree/${{ matrix.branch }}"
+                  category: optional
+                  update_mod_version: false
