@@ -186,8 +186,6 @@ public:
 	void ReleaseRetiredDLSSGInputCopies();
 
 private:
-	bool lastPresentWasLoadingScreen = false;
-
 	/** @brief Fills swapChainDesc from the game's request with the best supported format; returns true when it fell back to SDR. */
 	bool InitSwapChainDesc(const DXGI_SWAP_CHAIN_DESC& a_swapChainDesc);
 	/** @brief Sets the HDR10 color space when HDR is enabled and the format did not fall back, sRGB otherwise. */
