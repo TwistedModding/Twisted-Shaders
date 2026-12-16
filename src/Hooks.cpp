@@ -398,6 +398,7 @@ namespace WeatherExtensions
 			if (globals::features::effects11.loaded)
 				globals::features::effects11.OnSkyUpdateColors(sky);
 			globals::features::skySync.OnSkyUpdateColors(sky);
+			globals::features::interiorSun.OnSkyUpdateColors();
 			globals::features::proceduralAurora.OnSkyUpdate(sky);
 			if (globals::features::snowCover.loaded)
 				globals::features::snowCover.OnSkyUpdateColors();

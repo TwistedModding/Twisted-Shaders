@@ -12,6 +12,9 @@
 #if defined(RENDER_SHADOWMASK) || defined(RENDER_SHADOWMASKSPOT) || defined(RENDER_SHADOWMASKPB) || defined(RENDER_SHADOWMASKDPB)
 #	define RENDER_SHADOWMASK_ANY
 #endif
+#if defined(PSHADER) && (defined(INTERIOR_WINDOW_PANE) || defined(INTERIOR_WINDOW_CASTER) || defined(RENDER_SHADOWMASK))
+#	include "Common/WindowShadow.hlsli"
+#endif
 
 #if defined(VSHADER)
 struct VS_INPUT
@@ -74,6 +77,14 @@ struct RasterOutput
 #	if defined(DEBUG_SHADOWSPLIT)
 	float Depth: TEXCOORD2;
 #	endif
+#endif
+#if defined(INTERIOR_WINDOW_PANE)
+	float ClipDistance: SV_ClipDistance0;
+#endif
+#if (defined(RENDER_SHADOWMAP) || defined(INTERIOR_WINDOW_CASTER)) && !defined(RENDER_SHADOWMAP_PB) && !defined(INTERIOR_WINDOW_PANE)
+	float2 CasterClipZW: TEXCOORD7;
+#elif defined(INTERIOR_WINDOW_PANE)
+	nointerpolation uint TransmitOnly: TEXCOORD7;
 #endif
 };
 
@@ -193,6 +204,9 @@ VS_OUTPUT main(VS_INPUT input)
 	positionCS = mul(modelViewProj, positionMS);
 #		endif
 
+#		if defined(RENDER_SHADOWMAP) && !defined(RENDER_SHADOWMAP_PB)
+	vsout.CasterClipZW = positionCS.zw;
+#		endif
 #		if defined(RENDER_SHADOWMAP) && defined(RENDER_SHADOWMAP_CLAMPED)
 	positionCS.z = max(0, positionCS.z);
 #		endif
@@ -322,6 +336,9 @@ VS_OUTPUT main(VS_INPUT input)
 
 	vsout.PositionCS += SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
 		patch[0].SoftBodyWorldPosition, patch[1].SoftBodyWorldPosition, patch[2].SoftBodyWorldPosition, uvw).Clip;
+#		if defined(RENDER_SHADOWMAP) && !defined(RENDER_SHADOWMAP_PB)
+	vsout.CasterClipZW = vsout.PositionCS.zw;
+#		endif
 #		if defined(RENDER_SHADOWMAP) && defined(RENDER_SHADOWMAP_CLAMPED)
 	vsout.PositionCS.z = max(0, vsout.PositionCS.z);
 #		endif
@@ -529,11 +546,30 @@ float SampleCascadeShadow(float3 positionMS, float3 normal, uint cascadeIndex, f
 	return 0;
 #		endif
 }
+
+// The cascade's window entries at the unbiased position, as Lighting samples them.
+float GetWindowVisibility(float3 positionMS, uint cascadeIndex)
+{
+	if (!SharedData::InInterior)
+		return 1;
+	return WindowShadow::Visibility(cascadeIndex, mul(transpose(ShadowMapProj[cascadeIndex]), float4(positionMS, 1)).xyz);
+}
+#	endif
+
+#	if defined(INTERIOR_WINDOW_CASTER) && !defined(RENDER_SHADOWMAP_PB)
+void ClipWindowCaster(PS_INPUT input)
+{
+	// Clamping and raster bias flatten sunward meshes onto the cascade's near plane.
+	WindowShadow::ClipSunwardCaster(input.PositionCS.xy, input.CasterClipZW.x / input.CasterClipZW.y);
+}
 #	endif
 
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
+#	if defined(INTERIOR_WINDOW_CASTER) && !defined(RENDER_SHADOWMAP_PB)
+	ClipWindowCaster(input);
+#	endif
 
 #	if defined(ADDITIONAL_ALPHA_MASK)
 	uint2 alphaMask = input.PositionCS.xy;
@@ -668,14 +704,15 @@ PS_OUTPUT main(PS_INPUT input)
 		DirectionalShadows::SelectCascades(startSplits, endSplits, cascadeCount, shadowMapDepth, cascadeIndex, nextCascade, cascadeBlend);
 
 		float shadowMapThreshold = cascadeIndex == 0 ? AlphaTestRef.y : AlphaTestRef.z;
-		float shadowVisibility = SampleCascadeShadow(positionMS.xyz, geometricNormal, cascadeIndex, shadowMapThreshold);
+		float shadowVisibility = SampleCascadeShadow(positionMS.xyz, geometricNormal, cascadeIndex, shadowMapThreshold) * GetWindowVisibility(positionMS.xyz, cascadeIndex);
 		float fadeIn = DirectionalShadows::GetLane(cascadeFade, cascadeIndex);
 
 		// Vanilla blends only cascade 0 into 1; every boundary is blended the same way here.
 		if (cascadeBlend > 0) {
 			shadowMapThreshold = AlphaTestRef.z;
 			cascadeBlend = smoothstep(0, 1, cascadeBlend);
-			shadowVisibility = lerp(shadowVisibility, SampleCascadeShadow(positionMS.xyz, geometricNormal, nextCascade, shadowMapThreshold), cascadeBlend);
+			float nextVisibility = SampleCascadeShadow(positionMS.xyz, geometricNormal, nextCascade, shadowMapThreshold) * GetWindowVisibility(positionMS.xyz, nextCascade);
+			shadowVisibility = lerp(shadowVisibility, nextVisibility, cascadeBlend);
 			fadeIn = lerp(fadeIn, DirectionalShadows::GetLane(cascadeFade, nextCascade), cascadeBlend);
 		}
 
@@ -828,12 +865,16 @@ PS_OUTPUT main(PS_INPUT input)
 #		elif defined(RENDER_NORMAL_CLEAR) && !defined(DEBUG_COLOR)
 	testAlpha = 0;
 #		endif
+#		if !defined(INTERIOR_WINDOW_PANE)
 	if (-AlphaTestRefRS + testAlpha < 0) {
 		discard;
 	}
+#		endif
 #	endif
 
-#	if defined(RENDER_SHADOWMASK_ANY)
+#	if defined(INTERIOR_WINDOW_PANE)
+	psout.Color = WindowShadow::EncodePane(input.TexCoord1.x / input.TexCoord1.y, testAlpha, AlphaTestRefRS, input.TransmitOnly != 0).xxxx;
+#	elif defined(RENDER_SHADOWMASK_ANY)
 	psout.Color.xyzw = shadowColor;
 #	elif defined(DEBUG_SHADOWSPLIT)
 

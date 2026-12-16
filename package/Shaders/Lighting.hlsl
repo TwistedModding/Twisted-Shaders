@@ -1124,6 +1124,7 @@ bool UseSkylightingShadowVisibility()
 #	define LinearSampler SampColorSampler
 
 #	include "Common/ShadowSampling.hlsli"
+#	include "Common/WindowShadow.hlsli"
 
 #	if defined(IBL)
 #		include "IBL/IBL.hlsli"
@@ -2864,11 +2865,43 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	}
 #	endif
 
+	// Interior Sun mapped windows: the sun reaches a receiver only through an open pane
+	// rasterized into the window entry map of its cascade.
+	float windowVisibility = 1.0;
+	if (SharedData::InInterior && SharedData::HasDirectionalShadows && WindowShadow::AnyActive()) {
+		float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz));
+		float4 positionAbsWS = float4(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, 1);
+		windowVisibility = 0.0;
+		[branch] if (depth <= DirectionalShadows::GetFarDistance(DirectionalShadowLights[0]))
+		{
+			uint cascade, nextCascade;
+			float blend;
+			DirectionalShadows::SelectCascades(DirectionalShadowLights[0], depth, cascade, nextCascade, blend);
+			// In the overlap a cascade without window entries yields to the next one.
+			if (blend > 0 && !WindowShadow::Active(cascade)) {
+				cascade = nextCascade;
+				blend = 0;
+			}
+			windowVisibility = WindowShadow::ActiveVisibility(cascade, mul(DirectionalShadowLights[0].ShadowProj[cascade], positionAbsWS).xyz);
+			// Blend over the cascade overlap so the lattice does not jump as the camera moves.
+			[branch] if (blend > 0 && WindowShadow::Active(nextCascade))
+			{
+				float nextVisibility = WindowShadow::Visibility(nextCascade, mul(DirectionalShadowLights[0].ShadowProj[nextCascade], positionAbsWS).xyz);
+				windowVisibility = lerp(windowVisibility, nextVisibility, smoothstep(0, 1, blend));
+			}
+		}
+	}
+
+	// The window weights track which shadow terms still lack windowVisibility: the
+	// engine shadowmask already includes it, the VSM and probe terms do not.
+	float detailedWindowWeight = windowVisibility;
+	float softWindowWeight = windowVisibility;
+
 	float dirSoftShadow = 1.0;
 	float dirVSMDetailedShadow = 1.0;
 
 #	if defined(VOLUMETRIC_SHADOWS)
-	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows())
+	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows() && windowVisibility > 0)
 		dirSoftShadow = ShadowSampling::GetLightingShadow(input.WorldPosition.xyz, dirVSMDetailedShadow);
 #	endif
 
@@ -2880,9 +2913,11 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 
 	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
 		dirDetailedShadow *= shadowColor.x;
+		detailedWindowWeight = 1.0;
 
 #	if !defined(VOLUMETRIC_SHADOWS)
 		dirSoftShadow = dirDetailedShadow;
+		softWindowWeight = detailedWindowWeight;
 #	endif
 	}
 #	if !defined(DEFERRED)
@@ -2930,7 +2965,7 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	// The parallax shadow only scales dirDetailedShadow, so there is nothing to trace once that is zero.
-	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && dirDetailedShadow != 0.0)
+	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && dirDetailedShadow != 0.0 && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
@@ -2959,8 +2994,11 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 	// Probes are coarse and lagged, so the soft shadow caps them to keep shaded foliage from reading as lit.
 	// Volumetric Shadows gives a stable cap; the shadow mask, which flickers on soft-lit surfaces, is only the fallback.
-	if (UseSkylightingShadowVisibility())
-		dirSoftShadow = min(skylightingShadowVisibility, dirSoftShadow);
+	// Probes never see windows, so each side takes its window weight before the min.
+	if (UseSkylightingShadowVisibility()) {
+		dirSoftShadow = min(skylightingShadowVisibility * windowVisibility, dirSoftShadow * softWindowWeight);
+		softWindowWeight = 1.0;
+	}
 #	endif
 
 #	if defined(TRUE_PBR)
@@ -2972,10 +3010,15 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 		foliageLeakCap = skylightingShadowVisibility;
 #		endif
 		dirDetailedShadow = PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness, foliageLeakCap);
-		dirSoftShadow = PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness, foliageLeakCap);
+		// Once the soft shadow carries the window weight, its leak cap must carry it too.
+		float softLeakCap = softWindowWeight < 1.0 ? foliageLeakCap : foliageLeakCap * windowVisibility;
+		dirSoftShadow = PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness, softLeakCap);
 	}
 	dirDetailedShadow *= dirFrontContactShadow;
 #	endif
+
+	dirDetailedShadow = min(dirDetailedShadow * detailedWindowWeight, windowVisibility);
+	dirSoftShadow = min(dirSoftShadow * softWindowWeight, windowVisibility);
 
 	// Every directional term below is scaled by one of the two shadow factors, so a pixel where both are
 	// zero needs neither the light's attenuation nor its BRDF.
@@ -3309,7 +3352,7 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #	if defined(BODY_FLUIDS_VOLUME)
 	float3 emitColor = 0.0;
 #	else
-	float3 emitColor = EmitColor;
+	float3 emitColor = EmitColor * Permutation::MaterialEmissiveMultiplier;
 #	if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	bool hasEmissive = (0x3F & (Permutation::PixelShaderDescriptor >> 24)) == Permutation::LightingTechnique::Glowmap;
 #		if defined(TRUE_PBR)
