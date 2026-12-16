@@ -127,13 +127,15 @@ struct RasterOutput
 
 	float3 ModelPosition: TEXCOORD12;
 
-#if defined(SOFT_BODY) && defined(SKINNED)
-	float4 SoftBodyContact: TEXCOORD13;  // pressure, stretch, curve weight; w: 1 on a shape the soft body plugin publishes
-#endif
-
 #if defined(FUR_SHELLS)
 	nointerpolation float FurShell: TEXCOORD14;  // layer height, 0 for the base surface
 	float4 FurRoot: TEXCOORD15;                  // clip position of the strand's root
+#endif
+
+	// Last: a pixel shader without Skinned, as the engine builds for meshes without model space normals, does not read
+	// it, and it may only leave out outputs at the end
+#if defined(SOFT_BODY) && defined(SKINNED)
+	float4 SoftBodyContact: TEXCOORD13;  // pressure, stretch, curve weight; w: 1 on a shape the soft body plugin publishes
 #endif
 };
 
