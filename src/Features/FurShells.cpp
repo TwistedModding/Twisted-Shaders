@@ -5,6 +5,7 @@
 #include "Features/BodyFluids.h"
 #include "Features/FurShells/AssetScan.h"
 #include "Features/FurShells/ShellLimits.h"
+#include "Features/SoftBody.h"
 #include "Globals.h"
 #include "Profiler.h"
 #include "ShaderCache.h"
@@ -856,6 +857,7 @@ void FurShells::BindPass(const PerPass& a_perPass, ID3D11ShaderResourceView* a_s
 	if (!overlayPass) {
 		context->VSSetShader(furVertexShader, nullptr, 0);
 		context->PSSetShader(furPixelShader, nullptr, 0);
+		globals::features::softBody.SwitchCurve(FurFlag);
 	}
 
 	ID3D11Buffer* buffer = perPassCB->CB();
@@ -940,10 +942,10 @@ bool FurShells::DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_b
 
 	auto* context = globals::d3d::context;
 
-	// A tessellated draw takes patches, which the shells cannot be drawn as
+	// Only Soft Body's curved stages are built to carry the shells through a tessellated draw
 	winrt::com_ptr<ID3D11HullShader> hullShader;
 	context->HSGetShader(hullShader.put(), nullptr, nullptr);
-	if (hullShader) {
+	if (hullShader && !globals::state->IsTessellating()) {
 		EndPass();
 		return replaying;
 	}
@@ -962,9 +964,11 @@ bool FurShells::DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_b
 		context->OMSetDepthStencilState(states->overlay.get(), stencilRef);
 		context->VSSetShader(furVertexShader, nullptr, 0);
 		context->PSSetShader(furPixelShader, nullptr, 0);
+		globals::features::softBody.SwitchCurve(FurFlag);
 		context->DrawIndexedInstanced(a_indexCount, instanceCount, a_startIndexLocation, a_baseVertexLocation, 0);
 		context->VSSetShader(savedVertexShader.get(), nullptr, 0);
 		context->PSSetShader(savedPixelShader.get(), nullptr, 0);
+		globals::features::softBody.SwitchCurve(0);
 		context->OMSetDepthStencilState(depthState.get(), stencilRef);
 		return replaying;
 	}
@@ -1157,10 +1161,8 @@ void FurShells::SetupResources()
 
 void FurShells::PostPostLoad()
 {
-	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_thunk_call<Hooks::BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-	logger::info("[Fur Shells] Installed hooks");
+	logger::info("[Fur Shells] Installed render pass hook");
 
 	std::thread([this] {
 		const auto start = std::chrono::steady_clock::now();
@@ -1168,6 +1170,13 @@ void FurShells::PostPostLoad()
 		shellAssetsPresent.store(present, std::memory_order_relaxed);
 		logger::info("[Fur Shells] Shell texture scan found {} in {} ms", present ? "shells (or an unreadable archive)" : "none, passes skipped", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
 	}).detach();
+}
+
+void FurShells::DataLoaded()
+{
+	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
+	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
+	logger::info("[Fur Shells] Installed geometry hooks");
 }
 
 #undef I18N_KEY_PREFIX

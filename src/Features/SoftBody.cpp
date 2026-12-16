@@ -629,7 +629,7 @@ void SoftBody::PreDraw()
 	if (!shader || !state->customVertexShader)
 		return;
 	const auto type = shader->shaderType.get();
-	const uint32_t descriptor = state->modifiedVertexDescriptor;
+	const uint32_t descriptor = state->modifiedVertexDescriptor | curveVertexFlags;
 	const bool utility = type == RE::BSShader::Type::Utility;
 	if (utility) {
 		if (!CanCurveUtility(descriptor))
@@ -665,9 +665,20 @@ void SoftBody::PreDraw()
 	state->BeginTessellation(stages.hull.get(), stages.domain.get(), curveBuffer->CB());
 }
 
+void SoftBody::SwitchCurve(uint32_t a_vertexFlags)
+{
+	curveVertexFlags = a_vertexFlags;
+	auto* state = globals::state;
+	if (!curvePending || !state->IsTessellating())
+		return;
+	state->EndTessellation();
+	PreDraw();
+}
+
 void SoftBody::EndDraw()
 {
 	curvePending = false;
+	curveVertexFlags = 0;
 	globals::state->EndTessellation();
 	auto* context = globals::d3d::context;
 	if (bound) {

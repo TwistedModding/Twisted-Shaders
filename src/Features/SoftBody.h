@@ -42,6 +42,8 @@ struct SoftBody : Feature
 	void BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a_pass);
 	/** @brief Once the engine has set its state for the draw: switches a shape with surface records to curved triangles. */
 	void PreDraw();
+	/** @brief Descriptor bits of a vertex shader another feature binds over this draw's, such as Fur Shells'; rebinds the curved stages to match if they are bound. Cleared at EndDraw. */
+	void SwitchCurve(uint32_t a_vertexFlags);
 	void EndDraw();
 
 	/** @brief Whether the Utility pass can draw curved triangles. */
@@ -201,6 +203,7 @@ private:
 	uint32_t variant = 0;       // descriptor bit of the SOFT_BODY variants bound for this draw, 0 when none are
 	bool pixelVariant = false;  // the pixel shader was switched too
 	bool curvePending = false;  // the shape bound for this draw has surface records
+	uint32_t curveVertexFlags = 0;  // descriptor bits of the vertex shader bound over this build's for the current draw
 	float curveStrength = 0.0f;
 	std::map<std::pair<RE::BSShader::Type, uint32_t>, CurveStages> curveStages;  // nodes stay put while their compiles run
 	Util::AsyncShaderSet curveShaders;

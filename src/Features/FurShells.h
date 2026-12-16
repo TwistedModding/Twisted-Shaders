@@ -76,6 +76,8 @@ struct FurShells : Feature
 	virtual void RestoreDefaultSettings() override;
 	virtual void SetupResources() override;
 	virtual void PostPostLoad() override;
+	/** @brief Installs the geometry hooks, after Soft Body's, so the shells take the deformed vertex variant it selects. */
+	virtual void DataLoaded() override;
 	virtual void Reset() override;
 	virtual void GenerateShaderPermutations(RE::BSShader* a_shader) override;
 
