@@ -21,7 +21,7 @@ namespace
 	// Mirrors the Entry0-3 and CasterEntry registers in Common/WindowShadow.hlsli.
 	constexpr std::array<UINT, kCascadeCount> kPixelReceiverSlots{ 99, 100, 101, 105 };
 	constexpr std::array<UINT, kCascadeCount> kComputeReceiverSlots{ 80, 81, 82, 83 };
-	constexpr UINT kCasterSlot = 107;
+	constexpr UINT kCasterSlot = 58;
 	constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";
 	constexpr wchar_t kUtilityShader[] = L"Data\\Shaders\\Utility.hlsl";
 	constexpr auto kRescanInterval = std::chrono::seconds(2);
@@ -246,8 +246,11 @@ namespace
 		std::vector<InteriorSunOpenings::ShellShape> shell;
 		float3 shellMin{ FLT_MAX }, shellMax{ -FLT_MAX };
 		std::unordered_set<const RE::BSGeometry*> geometries;
-		if (windows.cell != cell)
+		if (windows.cell != cell) {
 			windows.references.clear();
+			// A merge failure belongs to the cell whose shell caused it; give the next cell a fresh attempt.
+			windows.detectionFailed = false;
+		}
 		cell->ForEachReference([&](RE::TESObjectREFR* ref) {
 			auto root = ref->Get3D();
 			if (!root || ref->IsDisabled())
