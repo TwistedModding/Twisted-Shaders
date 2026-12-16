@@ -1054,6 +1054,8 @@ namespace SIE
 			CharacterLight = 1 << 22,
 			AdditionalAlphaMask = 1 << 23,
 			// bits 24 to 29 are the technique
+			FurShells = 1u << 30,
+			FurShellsDepth = 1u << 31
 		};
 
 		enum class BloodSplatterShaderTechniques
