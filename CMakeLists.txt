@@ -202,6 +202,8 @@ target_include_directories(
 )
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE SK_HDR_PNG_COMMUNITY_SHADERS)
+# Twisted Shaders only: the Soft Body patches for other forks are built without it
+target_compile_definitions(${PROJECT_NAME} PRIVATE SOFT_BODY_LAYERS)
 
 target_link_libraries(
     ${PROJECT_NAME}

@@ -14,6 +14,12 @@
 
 namespace
 {
+#ifdef SOFT_BODY_LAYERS
+	constexpr uint32_t kCapabilities = CS_VERTEX_DEFORMATION_CAPABILITY_LAYERS;
+#else
+	constexpr uint32_t kCapabilities = 0;
+#endif
+
 	using SoftBodyProviders::Publication;
 	using SoftBodyProviders::Shape;
 	using SoftBodyProviders::SurfaceRecords;
@@ -246,7 +252,7 @@ namespace
 			return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
 		// Shapes of the first layout end before layer_of
 		const uint32_t stride = a_frame->shape_count ? a_frame->shapes->struct_size : CS_VERTEX_DEFORMATION_SHAPE_SIZE_1;
-		if (stride != CS_VERTEX_DEFORMATION_SHAPE_SIZE_1 && stride != sizeof(CSVertexDeformationShape))
+		if (stride != CS_VERTEX_DEFORMATION_SHAPE_SIZE_1 && (stride != sizeof(CSVertexDeformationShape) || !(kCapabilities & CS_VERTEX_DEFORMATION_CAPABILITY_LAYERS)))
 			return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
 
 		std::shared_ptr<Provider> provider;
@@ -343,7 +349,7 @@ namespace
 		if (it == registry.providers.end() || it->second->retiring)
 			return CS_VERTEX_DEFORMATION_UNKNOWN_PROVIDER;
 		*a_status = {
-			sizeof(*a_status), registry.ready, registry.ready && registry.gpuSupported, CS_VERTEX_DEFORMATION_CAPABILITY_LAYERS,
+			sizeof(*a_status), registry.ready, registry.ready && registry.gpuSupported, kCapabilities,
 			it->second->published, it->second->sampled
 		};
 		return CS_VERTEX_DEFORMATION_OK;
