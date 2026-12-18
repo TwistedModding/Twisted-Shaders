@@ -1,9 +1,9 @@
 #include "BodyFluids.h"
+#include "BodyFluidsJet.h"
 #include "BodyFluidsMotion.h"
 #include "BodyFluids/Contact.hlsli"
 
 #include <DDSTextureLoader.h>
-#include <fstream>
 #include <imgui.h>
 
 #include "../I18n/I18n.h"
@@ -28,7 +28,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Gloss,
 	Relief,
 	HideOtherFluids,
-	Outflow,
 	LandAnywhere,
 	Viscosity,
 	Cohesion,
@@ -40,6 +39,8 @@ namespace
 	// Mirrors BodyFluids::Height in BodyFluids.hlsli
 	constexpr UINT kFilmSlot = 104;
 	constexpr UINT kMaterialSlot = 108;
+	// The film's map of which fluid is on top, and after it how each fluid looks
+	constexpr UINT kKindSlot = 117;
 	// Texels along a side of a film: a body texture spans about a metre and a quarter, so one is under a millimetre
 	constexpr uint32_t kFilmSize = 2048;
 	// Texels along a side of an atlas: position changes smoothly over the skin, so it needs fewer than the film
@@ -59,6 +60,12 @@ namespace
 	// Roughness of the fluid's surface at no gloss and at full gloss
 	constexpr float kDullRoughness = 0.35f;
 	constexpr float kGlossyRoughness = 0.04f;
+
+	float Roughness(float a_gloss)
+	{
+		return std::lerp(kDullRoughness, kGlossyRoughness, std::clamp(a_gloss, 0.0f, 1.0f));
+	}
+
 	constexpr float kMaxRelief = 2.0f;
 	constexpr float kMaxAmount = 3.0f;
 	// Game units across the body texture, roughly, where the atlas cannot say
@@ -76,12 +83,9 @@ namespace
 	// The local shape noise of a smear can extend its skirt slightly further.
 	constexpr float kSmearReach = 1.72f;
 
-	// The last bone of the shaft, the one before it, and how far short of the opening the last one sits, game units
-	constexpr const char* kTipBone = "NPC Genitals06 [Gen06]";
-	constexpr const char* kShaftBone = "NPC Genitals05 [Gen05]";
-	constexpr float kTipLength = 1.5f;
-	// Bodies within this distance of an emitting character can be landed on, game units
+	// Bodies within this distance of an emitter can be landed on, game units. They are looked for this often, seconds.
 	constexpr float kEmitterReach = 250.0f;
+	constexpr float kPrepareInterval = 2.0f;
 	// The fastest a tip is taken to move, game units per second: beyond it the character was moved, not animated
 	constexpr float kMaxTipSpeed = 300.0f;
 	// The fastest skin under fluid is taken to move, game units per second; faster, the body was put elsewhere
@@ -94,66 +98,22 @@ namespace
 	// The fastest a thread is pulled about, game units per second: it is a sticky gel, and does not whip
 	constexpr float kMaxThreadSpeed = 120.0f;
 
-	// Fluid let out inside a body comes back out where the shaft went in. That is the skin of the receiver's body
-	// or head nearest the shaft's line, from this far behind its tip to the tip, no further from it than
-	// kOpeningRadius, game units, that faces back along the shaft by at least kOpeningFacing: the rim round the
-	// shaft, not the buttocks or thighs it passes first. After kOpeningSearches casts without, it is given up on.
-	// The opening is kept in the space of whichever of kOpeningBones is nearest it.
-	constexpr float kShaftReach = 24.0f;
-	constexpr float kOpeningRadius = 3.0f;
-	constexpr float kOpeningFacing = 0.4f;
-	constexpr uint32_t kOpeningSearches = 60;
-	constexpr const char* kOpeningBones[]{ kPelvisBone, "NPC Head [Head]" };
-	// The shaft is in while its tip is past the opening, the way in, by no more than this, game units, and its
-	// line passes no further than kRimReach from the opening's middle
-	constexpr float kPlugReach = 30.0f;
-	constexpr float kRimReach = 3.0f;
-	// It all stays in while the shaft is. Once that is out, no more than kMaxOutflow of it (as a squared radius)
-	// comes back out; the rest stays in. That seeps out from kOutflowWaitMin to kOutflowWaitMax seconds later, at
-	// this share of what is left each second, and what is still in kOutflowTime after the shaft came out stays.
-	constexpr float kMaxOutflow = 0.6f;
-	constexpr float kOutflowWaitMin = 1.0f;
-	constexpr float kOutflowWaitMax = 3.0f;
-	constexpr float kOutflowRate = 0.1f;
-	constexpr float kOutflowTime = 60.0f;
-	// It pools in the middle of the opening, kPoolLift out of it, game units, drawn as a ball of what has pooled.
-	// Once kPourMin to kPourMax of it has (as a squared radius) it oozes out, down to kPourLeft of it: a thread
-	// kPourWidth as wide as the pool, out of the pool's edge at kPourSpeed, game units per second, a point every
-	// kPourInterval, seconds, that hangs from the pool and sags as a thread does. Once out it lets go of the pool,
-	// which fills again.
+	// A pool is drawn as a ball of what has gathered. Once enough has it oozes out, down to kPourLeft of it: a thread
+	// kPourWidth as wide as the pool, from kPoolLift past its edge, game units, a point every kPourInterval, seconds,
+	// that hangs from the pool and sags as a thread does. Once out it lets go of the pool, which fills again.
 	constexpr float kPoolLift = 0.3f;
-	constexpr float kPourMin = 0.1f;
-	constexpr float kPourMax = 0.2f;
 	constexpr float kPourLeft = 0.25f;
 	constexpr float kPourWidth = 0.65f;
-	constexpr float kPourSpeed = 0.85f;
 	constexpr float kPourInterval = 0.1f;
+	constexpr float kMaxPoolRadius = 2.0f;
 
-	// Radius of a ball of what has pooled: a stretch of strand as long as it is wide
-	float PoolRadius(float a_pool)
+	// Radius of a ball of what has gathered: a stretch of strand as long as it is wide
+	float PoolRadius(float a_gathered)
 	{
-		return std::cbrt(0.5f * a_pool);
+		return std::min(std::cbrt(0.5f * a_gathered), kMaxPoolRadius);
 	}
 
-	// Orifices, in the space of the pelvis bone, which the skin round them is weighted to: the middle of the opening
-	// and the way out along its canal. Measured on the 3BA body: the vagina's canal meets the vulva behind the
-	// urethra and leans back on its way up to VaginaDeep1; the anus's runs straight up. With them, the OStim action
-	// that has a shaft in each; and a skin a shaft went in by, no further than kOrificeReach from one, game units,
-	// is taken to be it.
-	struct Orifice
-	{
-		const char* name;
-		const char* act;
-		float3 at;
-		float3 outward;
-	};
-	const Orifice kOrifices[]{
-		{ "vagina", "vaginalsex", { 0.0f, -0.9f, -3.76f }, { 0.0f, 0.244f, -0.97f } },
-		{ "anus", "analsex", { 0.0f, -4.9f, -1.61f }, { 0.0f, 0.0f, -1.0f } },
-	};
-	constexpr float kOrificeReach = 4.0f;
-
-	// Strands move in steps of this length, seconds, and a spurt lets a point out this often
+	// Strands move in steps of this length, seconds, and a jet lets a point out this often
 	constexpr float kStep = static_cast<float>(BodyFluidsMotion::FixedStep);
 	constexpr float kEmitInterval = 1.0f / 100.0f;
 	// 9.8 metres per second squared, in game units
@@ -274,6 +234,7 @@ namespace
 	// A point drained to less than this radius is spent, and a drop gathers to no more than this
 	constexpr float kSpentRadius = 0.03f;
 	constexpr float kMaxRadius = 0.5f;
+	constexpr float kSpentVolume = kSpentRadius * kSpentRadius;
 	// Points on skin asked about at once; the rest wait their turn
 	constexpr UINT kMaxSurveys = 256;
 
@@ -294,8 +255,8 @@ namespace
 	constexpr uint32_t kGroundMet = 1;
 	constexpr uint32_t kGroundClear = 2;
 
-	// A body near an emitting character keeps its film and atlas this long, seconds, after they were last of
-	// use: the next spurts are likely to need them again
+	// A body near an emitter keeps its film and atlas this long, seconds, after they were last of
+	// use: the next fluid let out is likely to need them again
 	constexpr float kFilmLinger = 60.0f;
 	// Shaders compiled at once: each keeps a processor busy, some for seconds
 	constexpr int kMaxCompiles = 3;
@@ -425,57 +386,48 @@ namespace
 		return world ? world->GetFormID() : 0;
 	}
 
-	// Something is worn over the body
-	bool Dressed(RE::Actor* a_actor)
-	{
-		return a_actor && a_actor->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody);
-	}
-
-	// The middle of an orifice's opening and the way out of it; none where the skeleton has no pelvis
-	std::optional<std::pair<float3, float3>> FindOrifice(RE::Actor* a_actor, int a_orifice)
-	{
-		const auto& orifice = kOrifices[a_orifice];
-		auto* pelvis = FindBone(a_actor, kPelvisBone);
-		if (!pelvis)
-			return std::nullopt;
-		float3 outward = ToFloat3(pelvis->world.rotate * RE::NiPoint3(orifice.outward.x, orifice.outward.y, orifice.outward.z));
-		outward.Normalize();
-		return std::pair{ ToFloat3(pelvis->world * RE::NiPoint3(orifice.at.x, orifice.at.y, orifice.at.z)), outward };
-	}
-
 	struct Tip
 	{
 		float3 position;  // world
 		float3 direction;
 	};
 
-	// Where a character's fluid leaves it and which way, from the last two bones of the shaft
-	std::optional<Tip> FindTip(RE::Actor* a_actor)
+	// Where a place is now and which way it faces; none where its character or a node of it is not there
+	std::optional<Tip> FindTip(const BodyFluidsClients::Place& a_place)
 	{
-		static const RE::BSFixedString tipName(kTipBone);
-		static const RE::BSFixedString shaftName(kShaftBone);
-		auto* root = a_actor ? a_actor->Get3D(false) : nullptr;
-		auto* tip = root ? root->GetObjectByName(tipName) : nullptr;
-		auto* shaft = root ? root->GetObjectByName(shaftName) : nullptr;
-		if (!tip || !shaft)
-			return std::nullopt;
-		const float3 end = ToFloat3(tip->world.translate);
-		float3 direction = end - ToFloat3(shaft->world.translate);
+		float3 position = a_place.position;
+		float3 direction = a_place.direction;
+		if (a_place.actor) {
+			auto* actor = RE::TESForm::LookupByID<RE::Actor>(a_place.actor);
+			auto* node = actor ? actor->Get3D(false) : nullptr;
+			if (node && !a_place.node.empty())
+				node = FindBone(actor, a_place.node.c_str());
+			if (!node)
+				return std::nullopt;
+			position = ToFloat3(node->world * RE::NiPoint3(position.x, position.y, position.z));
+			if (a_place.aimFrom.empty())
+				direction = ToFloat3(node->world.rotate * RE::NiPoint3(direction.x, direction.y, direction.z));
+			else if (const auto* from = FindBone(actor, a_place.aimFrom.c_str()))
+				direction = ToFloat3(node->world.translate - from->world.translate);
+			else
+				return std::nullopt;
+		}
 		if (direction.Length() < 1e-3f)
 			return std::nullopt;
 		direction.Normalize();
-		return Tip{ end + direction * kTipLength, direction };
+		return Tip{ position + direction * a_place.offset, direction };
 	}
 
-	// The shaft is in an opening: its tip is past it, the way in, and its line passes through it
-	bool Into(const Tip& a_tip, const std::pair<float3, float3>& a_opening)
+	// A short jet of the default fluid from the right hand, let out through the API as another mod would
+	CSBodyFluidsResult FireTest(const RE::Actor* a_actor)
 	{
-		const auto& [middle, outward] = a_opening;
-		const float3 back = middle - a_tip.position;
-		const float along = back.Dot(a_tip.direction);
-		const float depth = back.Dot(outward);
-		return depth > 0.0f && depth < kPlugReach && along < 0.0f && along > -kPlugReach && a_tip.direction.Dot(outward) < 0.0f &&
-		       (back - a_tip.direction * along).Length() < kRimReach;
+		constexpr CSBodyFluidsPulse pulses[]{ { 0.1f, 0.3f, 110.0f, 0.18f }, { 0.7f, 0.3f, 90.0f, 0.16f, 0.0f, 0.1f }, { 1.3f, 0.3f, 70.0f, 0.14f, 3.0f, 0.1f } };
+		CSBodyFluidsEmitterDesc desc{ .struct_size = sizeof(CSBodyFluidsEmitterDesc), .kind = CS_BODY_FLUIDS_JET };
+		// Past the fingers: what starts inside the hand stays in it
+		desc.place = { .actor = a_actor->GetFormID(), .offset = 14.0f, .node = "NPC R Hand [RHnd]", .aim_from = "NPC R Forearm [RLar]" };
+		desc.jet = { pulses, static_cast<uint32_t>(std::size(pulses)) };
+		CSBodyFluidsEmitter emitter = 0;
+		return CS_GetBodyFluidsAPI(CS_BODY_FLUIDS_VERSION)->start_emitter(&desc, &emitter);
 	}
 
 	// Everything a redraw changes on the device context, put back when this goes out of scope
@@ -616,20 +568,20 @@ void BodyFluids::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Off leaves the fluid where it is on the body and only stops drawing it."));
 	}
-	ImGui::Checkbox(T(TKEY("emit"), "Emit at Climax"), &settings.Emit);
+	ImGui::Checkbox(T(TKEY("emit"), "Let Other Mods Emit Fluid"), &settings.Emit);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("emit_tooltip"), "A male character emits fluid when OStim reports his climax. It flies from the tip the way it points, and stays where it lands."));
+		ImGui::Text("%s", T(TKEY("emit_tooltip"), "Other mods decide when and where fluid is let out. Off, they let out no more. What is already out stays."));
 	}
 
 	{
 		auto _ = Util::DisableGuard(!settings.Enabled);
 		ImGui::SliderFloat(T(TKEY("milkiness"), "Cloudiness"), &settings.Milkiness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("milkiness_tooltip"), "How much thicker parts of the fluid scatter light. Thin edges and trails stay clearer."));
+			ImGui::Text("%s", T(TKEY("milkiness_tooltip"), "How much thicker parts of the fluid scatter light. Thin edges and trails stay clearer. A fluid that another mod defines has its own."));
 		}
 		ImGui::SliderFloat(T(TKEY("gloss"), "Gloss"), &settings.Gloss, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("gloss_tooltip"), "How sharp the wet highlight is. The highlight needs Wetness Effects to be installed."));
+			ImGui::Text("%s", T(TKEY("gloss_tooltip"), "How sharp the wet highlight is. The highlight needs Wetness Effects to be installed. A fluid that another mod defines has its own."));
 		}
 		ImGui::SliderFloat(T(TKEY("relief"), "Relief"), &settings.Relief, 0.0f, kMaxRelief, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -650,11 +602,6 @@ void BodyFluids::DrawSettings()
 		ImGui::Text("%s", T(TKEY("land_anywhere_tooltip"), "Fluid that misses bare skin lands on whatever it meets: the floor, a bed, furniture, clothing. On clothing it moves with the character. Off, what misses skin falls out of sight."));
 	}
 
-	ImGui::Checkbox(T(TKEY("outflow"), "Runs Out From Inside"), &settings.Outflow);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("outflow_tooltip"), "Fluid let out inside a character, in a vaginal, anal or oral scene, stays in while he is in. Once he pulls out, some of it pools in the opening and pours back out of it, a little at a time, then runs down the skin."));
-	}
-
 	ImGui::Checkbox(T(TKEY("hide_other"), "Hide OCum Ascended's Fluids"), &settings.HideOtherFluids);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("hide_other_tooltip"), "Stops that mod's skin overlays, impact decals and fluid meshes from being drawn. Its spray particles are not hidden yet."));
@@ -667,19 +614,21 @@ void BodyFluids::DrawDebugSection()
 	if (!section)
 		return;
 
-	section.Hint(T(TKEY("debug_hint"), "Fire Test Spurts emits from the character nearest you, or from you when nobody is near. In play, a climax in an OStim scene does it."));
+	section.Hint(T(TKEY("debug_hint"), "Fire Test Jet lets the default fluid out from the right hand of the character nearest you, or from yours when nobody is near."));
 	{
-		auto _ = Util::DisableGuard(settings.Amount <= 0.0f);
-		if (Util::Button(T(TKEY("debug_fire"), "Fire Test Spurts"))) {
-			auto* nearest = FindNearestActor();
-			const bool firing = (nearest && StartEmitter(nearest)) || StartEmitter(RE::PlayerCharacter::GetSingleton());
+		auto _ = Util::DisableGuard(!settings.Emit || settings.Amount <= 0.0f);
+		if (Util::Button(T(TKEY("debug_fire"), "Fire Test Jet"))) {
+			const RE::Actor* from = FindNearestActor();
+			if (!from)
+				from = RE::PlayerCharacter::GetSingleton();
+			const bool firing = from && FireTest(from) == CS_BODY_FLUIDS_OK;
 			status = firing ? T(TKEY("debug_firing"), "Firing.") : broken ? T(TKEY("debug_broken"), "Strands are off after a device error; see the log.") :
-			                                                                 T(TKEY("debug_no_tip"), "No character near has the bones fluid is fired from.");
+			                                                                T(TKEY("debug_refused"), "Not accepted: no game is running, or too much is being emitted.");
 		}
 	}
 	ImGui::SameLine();
 	if (Util::Button(T(TKEY("debug_clear"), "Remove All Fluid")))
-		resetPending = true;
+		CS_GetBodyFluidsAPI(CS_BODY_FLUIDS_VERSION)->clear(0);
 
 	ImGui::Checkbox(T(TKEY("debug_film_only"), "Show Skin Film Only"), &debugFilmOnly);
 	const std::array views{
@@ -725,14 +674,7 @@ void BodyFluids::DrawDebugSection()
 			++(point.film ? lying : point.grounded ? elsewhere : flying);
 	const auto parts = SkinSurfaces::PartNames();
 	ImGui::Text(T(TKEY("debug_state"), "Characters with fluid: %zu. Draws showing it last frame: %u."), films.size(), drawnLastFrame);
-	ImGui::Text(T(TKEY("debug_strands"), "Characters emitting: %zu. Points in the air: %zu, on skin: %zu, on anything else: %zu. Strand draws last frame: %u."), emitters.size(), flying, lying, elsewhere, strandDrawsLastFrame);
-	for (const auto& load : loads) {
-		auto* receiver = RE::TESForm::LookupByID<RE::Actor>(load.receiver);
-		ImGui::BulletText(T(TKEY("debug_load"), "%s holds %.2f inside: %s"), receiver ? receiver->GetDisplayFullName() : "", load.volume,
-			!load.Found() ? T(TKEY("debug_load_searching"), "looking for where it went in") :
-			load.plugged  ? T(TKEY("debug_load_plugged"), "still in") :
-			                T(TKEY("debug_load_out"), "coming out"));
-	}
+	ImGui::Text(T(TKEY("debug_strands"), "Fluids defined: %zu. Emitters: %zu. Points in the air: %zu, on skin: %zu, on anything else: %zu. Strand draws last frame: %u."), fluids.size(), emitters.size(), flying, lying, elsewhere, strandDrawsLastFrame);
 	for (const auto& film : films) {
 		auto* actor = RE::TESForm::LookupByID<RE::Actor>(film.actor);
 		ImGui::BulletText(T(TKEY("debug_film"), "%s (%08X), %s: %s"), actor ? actor->GetDisplayFullName() : "", film.actor, parts[film.part],
@@ -777,7 +719,7 @@ BodyFluids::CommonBufferData BodyFluids::GetCommonBufferData() const
 {
 	return {
 		std::lerp(kClearDensity, kCloudyDensity, std::clamp(settings.Milkiness, 0.0f, 1.0f)),
-		std::lerp(kDullRoughness, kGlossyRoughness, std::clamp(settings.Gloss, 0.0f, 1.0f)),
+		Roughness(settings.Gloss),
 		std::clamp(settings.Relief, 0.0f, kMaxRelief),
 		1.0f / kFilmSize
 	};
@@ -789,55 +731,6 @@ void BodyFluids::PostPostLoad()
 	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_vfunc<0x2A, Hooks::BSLightingShaderProperty_GetRenderPasses>(RE::VTABLE_BSLightingShaderProperty[0]);
 	logger::info("[Body Fluids] Installed hooks - BSLightingShader Setup/RestoreGeometry, BSLightingShaderProperty_GetRenderPasses");
-}
-
-void BodyFluids::DataLoaded()
-{
-	if (auto* events = SKSE::GetModCallbackEventSource()) {
-		events->AddEventSink(this);
-		logger::info("[Body Fluids] Listening for OStim's climax and scene end events");
-	}
-	sceneFiles = std::async(std::launch::async, [] {
-		std::unordered_map<std::string, std::filesystem::path> files;
-		try {
-			std::error_code error;
-			for (std::filesystem::recursive_directory_iterator it("Data/SKSE/Plugins/OStim/scenes", error), end; !error && it != end; it.increment(error)) {
-				auto name = it->path().filename().string();
-				std::ranges::transform(name, name.begin(), [](char a_char) { return static_cast<char>(std::tolower(static_cast<unsigned char>(a_char))); });
-				if (name.ends_with(".json"))
-					files.emplace(name.substr(0, name.size() - 5), it->path());
-			}
-		} catch (const std::exception& e) {
-			logger::warn("[Body Fluids] OStim's scenes could not all be listed: {}", e.what());
-		}
-		logger::info("[Body Fluids] {} OStim scenes listed", files.size());
-		return files;
-	}).share();
-}
-
-uint32_t BodyFluids::SceneOrifices(std::string a_scene) const
-{
-	if (!sceneFiles.valid() || sceneFiles.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-		return 0;
-	std::ranges::transform(a_scene, a_scene.begin(), [](char a_char) { return static_cast<char>(std::tolower(static_cast<unsigned char>(a_char))); });
-	const auto& files = sceneFiles.get();
-	const auto file = files.find(a_scene);
-	if (file == files.end())
-		return 0;
-	std::ifstream stream(file->second);
-	const auto scene = json::parse(stream, nullptr, false, true);
-	if (scene.is_discarded() || !scene.is_object() || !scene.contains("actions") || !scene["actions"].is_array())
-		return 0;
-	uint32_t inside = 0;
-	for (const auto& action : scene["actions"]) {
-		if (!action.is_object() || !action.contains("type") || !action["type"].is_string())
-			continue;
-		const auto& type = action["type"].get_ref<const std::string&>();
-		for (size_t i = 0; i < std::size(kOrifices); ++i)
-			if (type == kOrifices[i].act)
-				inside |= 1u << i;
-	}
-	return inside;
 }
 
 void BodyFluids::SetupResources()
@@ -862,22 +755,7 @@ void BodyFluids::SetupResources()
 
 void BodyFluids::GameReset()
 {
-	resetPending = true;
-}
-
-RE::BSEventNotifyControl BodyFluids::ProcessEvent(const SKSE::ModCallbackEvent* a_event, RE::BSTEventSource<SKSE::ModCallbackEvent>*)
-{
-	// Both give the thread's id as the number
-	if (a_event && a_event->sender && a_event->eventName == "ostim_actor_orgasm") {
-		// The text is the scene's id
-		const uint32_t inside = SceneOrifices(a_event->strArg.c_str());
-		std::scoped_lock lock(startMutex);
-		starting.push_back({ a_event->sender->GetFormID(), static_cast<int>(a_event->numArg), inside });
-	} else if (a_event && a_event->eventName == "ostim_thread_end") {
-		std::scoped_lock lock(startMutex);
-		ending.push_back(static_cast<int>(a_event->numArg));
-	}
-	return RE::BSEventNotifyControl::kContinue;
+	BodyFluidsClients::NewSession();
 }
 
 bool BodyFluids::IsHidden(const RE::BSLightingShaderProperty* a_property, const RE::BSGeometry* a_geometry) const
@@ -932,31 +810,29 @@ BodyFluids::Film* BodyFluids::GetFilm(RE::Actor* a_actor, uint32_t a_part, bool 
 	return &film;
 }
 
-void BodyFluids::EnsureHeight(Film& a_film)
+std::unique_ptr<Texture2D> BodyFluids::MakeMap(DXGI_FORMAT a_format, const char* a_name)
 {
-	if (a_film.height)
-		return;
 	D3D11_TEXTURE2D_DESC desc{};
 	desc.Width = desc.Height = kFilmSize;
 	desc.MipLevels = desc.ArraySize = 1;
-	// The splat shader reads the map it writes, which every device allows only for a 32-bit format
-	desc.Format = DXGI_FORMAT_R32_FLOAT;
+	desc.Format = a_format;
 	desc.SampleDesc.Count = 1;
 	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-	a_film.height = std::make_unique<Texture2D>(desc, "BodyFluids::Height");
+	auto map = std::make_unique<Texture2D>(desc, a_name);
 
 	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 	srvDesc.Format = desc.Format;
 	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 	srvDesc.Texture2D.MipLevels = 1;
-	a_film.height->CreateSRV(srvDesc);
+	map->CreateSRV(srvDesc);
 	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 	uavDesc.Format = desc.Format;
 	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-	a_film.height->CreateUAV(uavDesc);
+	map->CreateUAV(uavDesc);
 
-	const float dry[4]{};
-	globals::d3d::context->ClearUnorderedAccessViewFloat(a_film.height->uav.get(), dry);
+	const UINT none[4]{};
+	globals::d3d::context->ClearUnorderedAccessViewUint(map->uav.get(), none);
+	return map;
 }
 
 float BodyFluids::Random(float a_min, float a_max)
@@ -966,7 +842,7 @@ float BodyFluids::Random(float a_min, float a_max)
 
 void BodyFluids::AddSplat(std::vector<Splat>& a_pending, float2 a_center, float a_radius, float a_height)
 {
-	a_pending.push_back({ a_center, { 1.0f, 0.0f }, a_radius, 1.0f, a_height, Random(0.0f, 100.0f) });
+	a_pending.push_back({ a_center, { 1.0f, 0.0f }, a_radius, 1.0f, a_height, 0, Random(0.0f, 100.0f) });
 }
 
 void BodyFluids::LayStrand(std::vector<Splat>& a_pending, float2 a_start, float a_heading, float a_length, float a_radius, float a_height, float a_toTexture)
@@ -979,7 +855,7 @@ void BodyFluids::LayStrand(std::vector<Splat>& a_pending, float2 a_start, float 
 		const float wave = 1.0f + 0.15f * std::sin(phase + along * 2.2f);
 		const float radius = a_radius * wave * std::lerp(1.0f, 0.55f, along / a_length);
 		const float2 direction{ std::cos(heading), std::sin(heading) };
-		a_pending.push_back({ point, direction, radius * a_toTexture, 1.35f, a_height / kStrandOverlap, 0.0f, 0.0f });
+		a_pending.push_back({ point, direction, radius * a_toTexture, 1.35f, a_height / kStrandOverlap, 0, 0.0f, 0.0f });
 
 		const float step = kStrandSpacing * radius;
 		along += step;
@@ -990,13 +866,13 @@ void BodyFluids::LayStrand(std::vector<Splat>& a_pending, float2 a_start, float 
 	AddSplat(a_pending, point, 1.35f * a_radius * a_toTexture, 3.0f * a_height);
 }
 
-void BodyFluids::LaySpurt(std::vector<Splat>& a_pending, float2 a_center, float a_heading, std::optional<float> a_down, float a_toTexture)
+void BodyFluids::LaySplash(std::vector<Splat>& a_pending, float2 a_center, float a_heading, std::optional<float> a_down, float a_toTexture)
 {
 	// Where the strand hits it smears into a pool along the way it was going, and drops spatter round it
 	const float2 along{ std::cos(a_heading), std::sin(a_heading) };
 	const float pool = Random(0.3f, 0.42f);
-	a_pending.push_back({ a_center, along, pool * a_toTexture, Random(1.3f, 1.8f), Random(0.11f, 0.16f), Random(0.0f, 100.0f) });
-	a_pending.push_back({ a_center, along, kHaloWidth * pool * a_toTexture, 1.5f, kHaloHeight, Random(0.0f, 100.0f) });
+	a_pending.push_back({ a_center, along, pool * a_toTexture, Random(1.3f, 1.8f), Random(0.11f, 0.16f), 0, Random(0.0f, 100.0f) });
+	a_pending.push_back({ a_center, along, kHaloWidth * pool * a_toTexture, 1.5f, kHaloHeight, 0, Random(0.0f, 100.0f) });
 	for (int drops = static_cast<int>(Random(3.0f, 8.0f)); drops > 0; --drops) {
 		const float angle = Random(0.0f, 6.2832f);
 		const float distance = Random(0.6f, 1.4f) * a_toTexture;
@@ -1026,82 +902,137 @@ void BodyFluids::PlaceTest(RE::Actor* a_actor)
 	auto* film = GetFilm(a_actor, kBody, true);
 	film->wet = true;
 	// Down the torso is down the texture
-	LaySpurt(film->pending, testPosition, Random(0.0f, 6.2832f), 1.5708f, 1.0f / kUnitsPerTexture);
+	LaySplash(film->pending, testPosition, Random(0.0f, 6.2832f), 1.5708f, 1.0f / kUnitsPerTexture);
 	status = T(TKEY("debug_placed_fixed"), "Placed at the fixed spot.");
 }
 
-bool BodyFluids::StartEmitter(RE::Actor* a_actor, int a_thread, uint32_t a_inside)
+void BodyFluids::UploadFluids()
 {
-	const float amount = std::clamp(settings.Amount, 0.0f, kMaxAmount);
-	if (amount == 0.0f)
-		return true;
-	const auto tip = FindTip(a_actor);
-	if (!tip || broken)
-		return false;
-	if (std::ranges::any_of(emitters, [&](const Emitter& a_emitter) { return a_emitter.actor == a_actor->GetFormID() && !a_emitter.from; }))
-		return true;
+	std::array<FluidLook, CS_BODY_FLUIDS_MAX_FLUIDS> looks{};
+	for (size_t i = 0; i < fluids.size(); ++i) {
+		const auto& fluid = fluids[i];
+		looks[i] = { float3(fluid.color), fluid.density, Roughness(fluid.gloss), fluid.opacity, fluid.flags & CS_BODY_FLUIDS_FLUID_LIGHTENS ? 1.0f : 0.0f };
+	}
+	if (!fluidLooks) {
+		constexpr UINT count = CS_BODY_FLUIDS_MAX_FLUIDS;
+		fluidLooks = std::make_unique<StructuredBuffer>(StructuredBufferDesc<FluidLook>(count, true), count, "BodyFluids::Fluids");
+		fluidLooks->CreateSRV();
+	}
+	fluidLooks->Update(looks.data(), sizeof(looks));
+}
 
-	Emitter emitter;
-	emitter.actor = a_actor->GetFormID();
-	emitter.thread = a_thread;
-	emitter.inside = a_inside;
-	emitter.dressed = Dressed(a_actor);
-	emitter.pulses = BodyFluidsJet::Schedule(amount, [this](float low, float high) { return Random(low, high); });
-	const auto count = emitter.pulses.size();
+void BodyFluids::BindFluids(const Film* a_film) const
+{
+	ID3D11ShaderResourceView* views[2]{ a_film && a_film->kind ? a_film->kind->srv.get() : nullptr, fluidLooks ? fluidLooks->SRV() : nullptr };
+	globals::d3d::context->PSSetShaderResources(kKindSlot, 2, views);
+}
 
-	// Skin needs a film to be landed on: its atlas is how the landing is found. The nearest bodies get theirs first.
-	std::vector<std::pair<float, RE::Actor*>> nearby{ { 0.0f, a_actor } };
+BodyFluids::Medium BodyFluids::MediumOf(uint32_t a_fluid) const
+{
+	const auto& fluid = fluids[a_fluid];
+	auto scaled = [](float a_setting, float a_own) { return std::clamp(std::clamp(a_setting, 0.25f, 4.0f) * a_own, 0.05f, 8.0f); };
+	return { scaled(settings.Viscosity, fluid.viscosity), scaled(settings.Cohesion, fluid.cohesion),
+		scaled(settings.SkinAdhesion, fluid.skin_adhesion), scaled(settings.SurfaceAdhesion, fluid.surface_adhesion) };
+}
+
+void BodyFluids::PrepareBodies(const RE::Actor* a_actor, const float3& a_place, bool a_evict)
+{
+	// The nearest bodies get theirs first
+	std::vector<std::pair<float, RE::Actor*>> nearby;
 	ForEachActor([&](RE::Actor* a_other) {
-		const float distance = float3::Distance(ToFloat3(a_other->GetPosition()), tip->position);
-		if (a_other != a_actor && a_other->Get3D(false) && distance < kEmitterReach)
+		const float distance = a_other == a_actor ? 0.0f : float3::Distance(ToFloat3(a_other->GetPosition()), a_place);
+		if (a_other->Get3D(false) && distance < kEmitterReach)
 			nearby.emplace_back(distance, a_other);
 	});
 	std::ranges::sort(nearby);
-	auto* player = RE::PlayerCharacter::GetSingleton();
-	for (auto* priority : { static_cast<RE::Actor*>(player), a_actor })
-		if (priority && priority->Get3D(false) && float3::Distance(ToFloat3(priority->GetPosition()), tip->position) < kEmitterReach)
-			for (const auto part : kParts)
-				GetFilm(priority, part, true);
+	if (a_evict) {
+		const RE::Actor* player = RE::PlayerCharacter::GetSingleton();
+		for (const auto& [distance, actor] : nearby)
+			if (actor == player || actor == a_actor)
+				for (const auto part : kParts)
+					GetFilm(actor, part, true);
+	}
 	for (const auto& [distance, actor] : nearby)
 		for (const auto part : kParts)
 			GetFilm(actor, part, false);
-
-	emitters.push_back(std::move(emitter));
-	std::string into;
-	for (size_t i = 0; i < std::size(kOrifices); ++i)
-		if ((a_inside >> i) & 1)
-			into += std::format(", its scene has it in a {}", kOrifices[i].name);
-	logger::info("[Body Fluids] {} ({:08X}) emits {} spurts{}", a_actor->GetDisplayFullName(), a_actor->GetFormID(), count, into);
-	return true;
 }
 
-void BodyFluids::Enter(RE::FormID a_emitter, RE::FormID a_receiver, int a_orifice)
+void BodyFluids::StartEmitter(const BodyFluidsClients::Start& a_start)
 {
-	auto load = std::ranges::find_if(loads, [&](const Load& a_load) { return a_load.receiver == a_receiver && a_load.emitter == a_emitter && a_load.plugged; });
-	if (load == loads.end()) {
-		load = loads.emplace(loads.end());
-		load->receiver = a_receiver;
-		load->emitter = a_emitter;
+	const float amount = std::clamp(settings.Amount, 0.0f, kMaxAmount);
+	const auto tip = FindTip(a_start.place);
+	if (broken || !tip || amount == 0.0f) {
+		BodyFluidsClients::Report(a_start.emitter, broken || !tip ? CS_BODY_FLUIDS_FAILED : CS_BODY_FLUIDS_DONE, 0.0f, 0.0f);
+		return;
 	}
-	if (std::exchange(load->orifice, a_orifice) != a_orifice)
-		logger::info("[Body Fluids] {:08X} is in {:08X}'s {}", a_emitter, a_receiver, kOrifices[a_orifice].name);
+	PrepareBodies(RE::TESForm::LookupByID<RE::Actor>(a_start.place.actor), tip->position, true);
+
+	auto& emitter = emitters.emplace_back(a_start);
+	emitter.within = CurrentPlace();
+	emitter.prepareIn = kPrepareInterval;
+	const float width = std::sqrt(amount);
+	for (auto& pulse : emitter.pulses)
+		pulse.radius *= width;
+	emitter.burst.radius_min *= width;
+	emitter.burst.radius_max *= width;
+	emitter.pool.volume *= amount;
+	if (emitter.kind == CS_BODY_FLUIDS_POOL) {
+		// Fed from the start, so that the pool is drawn as it fills
+		emitter.pourAt = Random(emitter.pool.pour_min, emitter.pool.pour_max);
+		NewStrand(emitter);
+	}
 }
 
-void BodyFluids::UpdateEmitters(float a_delta, std::span<const int> a_ended)
+void BodyFluids::EndEmitters(RE::FormID a_actor)
 {
+	std::erase_if(emitters, [&](const Emitter& a_emitter) {
+		if (a_actor && a_emitter.place.actor != a_actor)
+			return false;
+		BodyFluidsClients::Report(a_emitter.emitter, a_emitter.Done() ? a_emitter.state : CS_BODY_FLUIDS_FAILED, a_emitter.volume, 0.0f);
+		return true;
+	});
+}
+
+void BodyFluids::ClearFluid(RE::FormID a_actor)
+{
+	EndEmitters(a_actor);
+	if (a_actor) {
+		std::erase_if(films, [&](const Film& a_film) { return a_film.actor == a_actor; });
+		RemovePoints([&](const Point& a_point) { return (a_point.film && !FindFilm(a_point.film)) || (a_point.grounded && a_point.wearer == a_actor); });
+		return;
+	}
+	films.clear();
+	strands.clear();
+	bodies.clear();
+	cast.reset();
+	transmission = {};
+	stepDebt = 0.0;
+	status.clear();
+}
+
+void BodyFluids::RemovePoints(const std::function<bool(const Point&)>& a_gone)
+{
+	for (auto& strand : strands) {
+		auto& points = strand.points;
+		for (size_t i = points.size(); i-- > 0;) {
+			if (!a_gone(points[i]))
+				continue;
+			if (i > 0)
+				points[i - 1].torn = true;
+			points.erase(points.begin() + static_cast<std::ptrdiff_t>(i));
+		}
+	}
+}
+
+void BodyFluids::UpdateEmitters(float a_delta)
+{
+	const uint32_t place = CurrentPlace();
 	for (auto& emitter : emitters) {
-		auto* actor = RE::TESForm::LookupByID<RE::Actor>(emitter.actor);
-		// What comes back out of a body comes out of the opening it went in by
-		std::optional<Tip> tip;
-		if (emitter.from) {
-			const auto load = std::ranges::find_if(loads, [&](const Load& a_load) { return a_load.receiver == emitter.actor && a_load.emitter == emitter.from; });
-			if (const auto opening = load != loads.end() ? OpeningNow(*load) : std::nullopt)
-				tip = Tip{ opening->first + opening->second * kPoolLift, opening->second };
-		} else
-			tip = FindTip(actor);
-		const bool ended = emitter.thread >= 0 && std::ranges::find(a_ended, emitter.thread) != a_ended.end();
-		if (!tip || ended || (!emitter.dressed && Dressed(actor))) {
-			emitter.pulse = emitter.pulses.size();
+		if (emitter.Done())
+			continue;
+		const auto tip = FindTip(emitter.place);
+		if (!tip || (!emitter.place.actor && place && emitter.within != place)) {
+			emitter.state = CS_BODY_FLUIDS_FAILED;
 			continue;
 		}
 		emitter.previousTip = emitter.tipKnown ? emitter.tip : tip->position;
@@ -1116,21 +1047,16 @@ void BodyFluids::UpdateEmitters(float a_delta, std::span<const int> a_ended)
 		emitter.direction = tip->direction;
 		emitter.tipKnown = true;
 
-		// In whoever's orifice its scene has it in and its shaft goes through, however far the tip pokes out
-		if (!emitter.inside)
-			continue;
-		ForEachActor([&](RE::Actor* a_other) {
-			if (a_other == actor || !a_other->Get3D(false) || float3::Distance(ToFloat3(a_other->GetPosition()), tip->position) > kEmitterReach)
-				return;
-			for (int i = 0; i < static_cast<int>(std::size(kOrifices)); ++i) {
-				if ((emitter.inside >> i) & 1) {
-					if (const auto opening = FindOrifice(a_other, i); opening && Into(*tip, *opening))
-						Enter(emitter.actor, a_other->GetFormID(), i);
-				}
-			}
-		});
+		// Others come near while it runs
+		emitter.prepareIn -= a_delta;
+		if (emitter.prepareIn <= 0.0f) {
+			emitter.prepareIn = kPrepareInterval;
+			PrepareBodies(RE::TESForm::LookupByID<RE::Actor>(emitter.place.actor), emitter.tip, false);
+		}
 	}
-	std::erase_if(emitters, [](const Emitter& a_emitter) { return a_emitter.pulse >= a_emitter.pulses.size(); });
+	for (const auto& emitter : emitters)
+		BodyFluidsClients::Report(emitter.emitter, emitter.state, emitter.volume, emitter.gathered);
+	std::erase_if(emitters, [](const Emitter& a_emitter) { return a_emitter.Done(); });
 }
 
 void BodyFluids::UpdateBodies(float a_delta)
@@ -1178,37 +1104,10 @@ void BodyFluids::UpdateBodies(float a_delta)
 	bodies = std::move(now);
 }
 
-void BodyFluids::Hold(RE::FormID a_emitter, RE::FormID a_receiver, float a_volume)
-{
-	// What began inside the body it left, or did not come from a tip, is only gone
-	if (!a_emitter || a_emitter == a_receiver)
-		return;
-	auto load = std::ranges::find_if(loads, [&](const Load& a_load) { return a_load.receiver == a_receiver && a_load.emitter == a_emitter && a_load.plugged; });
-	if (load == loads.end()) {
-		load = loads.emplace(loads.end());
-		load->receiver = a_receiver;
-		load->emitter = a_emitter;
-	}
-	load->volume += a_volume;
-}
-
-std::optional<std::pair<float3, float3>> BodyFluids::OpeningNow(const Load& a_load) const
-{
-	auto* receiver = RE::TESForm::LookupByID<RE::Actor>(a_load.receiver);
-	if (a_load.orifice >= 0)
-		return FindOrifice(receiver, a_load.orifice);
-	auto* bone = a_load.opening ? FindBone(receiver, a_load.bone) : nullptr;
-	if (!bone)
-		return std::nullopt;
-	float3 outward = ToFloat3(bone->world.rotate * a_load.outward);
-	outward.Normalize();
-	return std::pair{ ToFloat3(bone->world * a_load.local), outward };
-}
-
 const BodyFluids::Emitter* BodyFluids::Pool(const Strand& a_strand) const
 {
 	const auto pool = std::ranges::find(emitters, a_strand.id, &Emitter::strand);
-	return pool != emitters.end() && pool->from && pool->tipKnown && !a_strand.points.empty() ? &*pool : nullptr;
+	return pool != emitters.end() && pool->kind == CS_BODY_FLUIDS_POOL && pool->tipKnown && !a_strand.points.empty() ? &*pool : nullptr;
 }
 
 BodyFluids::Strand& BodyFluids::NewStrand(Emitter& a_emitter)
@@ -1216,39 +1115,38 @@ BodyFluids::Strand& BodyFluids::NewStrand(Emitter& a_emitter)
 	auto& strand = strands.emplace_back();
 	strand.id = a_emitter.strand = ++serial;
 	strand.seed = Random(0.0f, 100.0f);
-	strand.emitter = a_emitter.actor;
-	strand.jet = !a_emitter.from;
+	strand.emitter = a_emitter.emitter;
+	strand.jet = a_emitter.kind == CS_BODY_FLUIDS_JET;
 	return strand;
 }
 
-BodyFluids::Emitter& BodyFluids::StartOutflow(const Load& a_load)
+void BodyFluids::MakeRoom()
 {
-	// It runs until it is stopped, or has all poured out
-	auto& pool = emitters.emplace_back();
-	pool.actor = a_load.receiver;
-	pool.from = a_load.emitter;
-	pool.dressed = Dressed(RE::TESForm::LookupByID<RE::Actor>(a_load.receiver));
-	pool.pulses = { { 0.0f, FLT_MAX, kPourSpeed, 0.0f } };
-	pool.pourAt = Random(kPourMin, kPourMax);
-	// Fed from the start, so that the pool is drawn as it fills
-	NewStrand(pool);
-	return pool;
+	if (PointCount() < kMaxPoints)
+		return;
+	const auto idle = std::ranges::find_if(strands, [&](const Strand& a_strand) { return std::ranges::find(emitters, a_strand.id, &Emitter::strand) == emitters.end(); });
+	if (idle != strands.end())
+		strands.erase(idle);
+	else if (const auto fed = std::ranges::find_if(strands, [](const Strand& a_strand) { return !a_strand.points.empty(); }); fed != strands.end())
+		fed->points.erase(fed->points.begin());
 }
 
 void BodyFluids::Pour(Emitter& a_pool, float a_step)
 {
-	// Once the load has no more to give, the rest pours out
-	const auto load = std::ranges::find_if(loads, [&](const Load& a_load) { return a_load.receiver == a_pool.actor && a_load.emitter == a_pool.from; });
-	const bool exhausted = load == loads.end() || load->volume < kSpentRadius * kSpentRadius || load->out > kOutflowTime;
-	if (exhausted && a_pool.pool < kSpentRadius * kSpentRadius) {
-		a_pool.pulse = a_pool.pulses.size();
+	const float given = a_pool.pool.volume * -std::expm1(-a_pool.pool.rate * a_step);
+	a_pool.pool.volume -= given;
+	a_pool.gathered += given;
+	// Once there is no more to come, the rest pours out
+	const bool exhausted = a_pool.pool.volume < kSpentVolume;
+	if (exhausted && a_pool.gathered < kSpentVolume) {
+		a_pool.state = CS_BODY_FLUIDS_DONE;
 		return;
 	}
-	if (a_pool.pourTo < 0.0f && (a_pool.pool >= a_pool.pourAt || exhausted)) {
-		a_pool.pourTo = exhausted ? 0.0f : kPourLeft * a_pool.pool;
+	if (a_pool.pourTo < 0.0f && (a_pool.gathered >= a_pool.pourAt || exhausted)) {
+		a_pool.pourTo = exhausted ? 0.0f : kPourLeft * a_pool.gathered;
 		a_pool.sinceEmit = kPourInterval;
 	}
-	a_pool.tipRadius = PoolRadius(a_pool.pool);
+	a_pool.tipRadius = PoolRadius(a_pool.gathered);
 	if (a_pool.pourTo < 0.0f)
 		return;
 	a_pool.sinceEmit += a_step;
@@ -1266,119 +1164,75 @@ void BodyFluids::Pour(Emitter& a_pool, float a_step)
 		previous.rest = previous.hold = std::max(float3::Distance(previous.position, start), kMinRest);
 		along = previous.along + previous.rest;
 	}
-	const float radius = std::max(kPourWidth * a_pool.tipRadius, kSpentRadius);
+	const float radius = std::clamp(kPourWidth * a_pool.tipRadius, kSpentRadius, kMaxRadius);
 	auto& point = points.emplace_back();
 	point.serial = ++serial;
+	point.fluid = a_pool.fluid;
 	point.along = along;
 	point.position = start;
-	point.velocity = a_pool.direction * kPourSpeed + a_pool.tipVelocity;
+	point.velocity = a_pool.direction * a_pool.pool.speed + a_pool.tipVelocity;
 	point.radius = radius;
 	point.hangs = true;
 	point.rest = point.hold = a_pool.tipRadius + kPoolLift;
-	a_pool.pool = std::max(a_pool.pool - radius * radius * kPourSpeed * kPourInterval, 0.0f);
+	const float poured = std::min(radius * radius * a_pool.pool.speed * kPourInterval, a_pool.gathered);
+	a_pool.gathered -= poured;
+	a_pool.volume += poured;
 	++emitted;
-	if (a_pool.pool > a_pool.pourTo)
+	if (a_pool.gathered > a_pool.pourTo)
 		return;
 
 	// Out: the thread lets go of the pool, which fills again
 	a_pool.pourTo = -1.0f;
-	a_pool.pourAt = Random(kPourMin, kPourMax);
-	NewStrand(a_pool);
-	if (exhausted)
-		a_pool.pulse = a_pool.pulses.size();
-}
-
-void BodyFluids::UpdateLoads(float a_delta)
-{
-	for (auto& load : loads) {
-		// Not let out, it is only gone
-		if (!settings.Outflow)
-			load.volume = 0.0f;
-		const auto opening = OpeningNow(load);
-		if (!opening)
-			continue;
-		const auto tip = FindTip(RE::TESForm::LookupByID<RE::Actor>(load.emitter));
-		const bool was = load.plugged;
-		load.plugged = tip && Into(*tip, *opening);
-		if (load.plugged || !settings.Outflow)
-			continue;
-		if (was) {
-			const float held = load.volume;
-			load.volume = std::min(load.volume, kMaxOutflow);
-			load.out = 0.0f;
-			load.wait = Random(kOutflowWaitMin, kOutflowWaitMax);
-			logger::info("[Body Fluids] {:08X} pulled out of {:08X}, which holds {:.2f}; {:.2f} of it seeps back out", load.emitter, load.receiver, held, load.volume);
-		}
-		load.out += a_delta;
-		if (load.out < load.wait)
-			continue;
-		// It seeps into the pool in the opening
-		auto pool = std::ranges::find_if(emitters, [&](const Emitter& a_emitter) { return a_emitter.actor == load.receiver && a_emitter.from == load.emitter; });
-		auto& into = pool != emitters.end() ? *pool : StartOutflow(load);
-		const float given = load.volume * (1.0f - std::exp(-kOutflowRate * a_delta));
-		load.volume -= given;
-		into.pool += given;
-	}
-	std::erase_if(loads, [&](const Load& a_load) {
-		auto* receiver = RE::TESForm::LookupByID<RE::Actor>(a_load.receiver);
-		const bool unfound = !a_load.Found() && a_load.searches >= kOpeningSearches;
-		if (unfound)
-			logger::info("[Body Fluids] Where {:08X} went into {:08X} was not found; what it holds stays in", a_load.emitter, a_load.receiver);
-		// While the shaft is in, what it lets out goes on into it; while its pool is there, that needs the opening
-		const bool pooling = std::ranges::any_of(emitters, [&](const Emitter& a_emitter) { return a_emitter.actor == a_load.receiver && a_emitter.from == a_load.emitter; });
-		const bool spent = !a_load.plugged && !pooling && (a_load.volume < kSpentRadius * kSpentRadius || a_load.out > kOutflowTime);
-		return unfound || !receiver || !receiver->Get3D(false) || (a_load.opening && !FindFilm(a_load.opening->film)) || spent;
-	});
+	a_pool.pourAt = Random(a_pool.pool.pour_min, a_pool.pool.pour_max);
+	if (exhausted) {
+		a_pool.strand = 0;
+		a_pool.state = CS_BODY_FLUIDS_DONE;
+	} else
+		NewStrand(a_pool);
 }
 
 void BodyFluids::Emit(Emitter& a_emitter, float a_step, float a_frameShare)
 {
-	if (a_emitter.from) {
-		Pour(a_emitter, a_step);
-		return;
-	}
 	a_emitter.clock += a_step;
-	while (a_emitter.pulse < a_emitter.pulses.size()) {
-		const auto& pulse = a_emitter.pulses[a_emitter.pulse];
-		const float into = a_emitter.clock - pulse.start;
+	switch (a_emitter.kind) {
+	case CS_BODY_FLUIDS_JET:
+		Jet(a_emitter, a_step, a_frameShare);
+		break;
+	case CS_BODY_FLUIDS_POOL:
+		Pour(a_emitter, a_step);
+		break;
+	case CS_BODY_FLUIDS_BURST:
+		Throw(a_emitter, a_frameShare);
+		break;
+	}
+}
+
+void BodyFluids::Jet(Emitter& a_jet, float a_step, float a_frameShare)
+{
+	for (; a_jet.released < a_jet.pulses.size(); ++a_jet.released) {
+		const auto& pulse = a_jet.pulses[a_jet.released];
+		const float into = a_jet.clock - pulse.start;
 		if (into < 0.0f)
 			return;
 		if (into >= pulse.duration) {
-			a_emitter.strand = 0;
-			a_emitter.sinceEmit = kEmitInterval;
-			++a_emitter.pulse;
+			a_jet.strand = 0;
+			a_jet.sinceEmit = kEmitInterval;
 			continue;
 		}
-		a_emitter.sinceEmit += a_step;
-		if (a_emitter.sinceEmit < kEmitInterval)
+		a_jet.sinceEmit += a_step;
+		if (a_jet.sinceEmit < kEmitInterval)
 			return;
-		a_emitter.sinceEmit -= kEmitInterval;
-		const auto pressure = BodyFluidsJet::LaunchPressure(into / pulse.duration);
-		const float radius = pulse.radius * pressure.width;
+		a_jet.sinceEmit -= kEmitInterval;
 
-		// While its shaft is in another body, what it lets out stays there, however far the tip pokes through
-		const auto held = std::ranges::find_if(loads, [&](const Load& a_load) { return a_load.emitter == a_emitter.actor && a_load.plugged && a_load.Found(); });
-		if (held != loads.end()) {
-			held->volume += radius * radius;
-			a_emitter.strand = 0;
-			++emitted;
-			++absorbed;
-			return;
-		}
-
-		const float3 nozzle = a_emitter.previousTip + (a_emitter.tip - a_emitter.previousTip) * a_frameShare;
-		auto strand = std::ranges::find(strands, a_emitter.strand, &Strand::id);
+		MakeRoom();
+		auto strand = std::ranges::find(strands, a_jet.strand, &Strand::id);
 		if (strand == strands.end()) {
-			// The oldest strand makes room, unless an emitter still feeds it
-			if (PointCount() >= kMaxPoints && !strands.empty() && std::ranges::find(emitters, strands.front().id, &Emitter::strand) == emitters.end())
-				strands.erase(strands.begin());
-			NewStrand(a_emitter);
+			NewStrand(a_jet);
 			strand = strands.end() - 1;
-			float3 forward = a_emitter.previousDirection + (a_emitter.direction - a_emitter.previousDirection) * a_frameShare;
-			forward = forward.LengthSquared() > 1e-4f ? forward / forward.Length() : a_emitter.direction;
-			a_emitter.jetHeading = BodyFluidsJet::Aim(forward, pulse);
+			a_jet.jetHeading = BodyFluidsJet::Aim(a_jet.HeadingAt(a_frameShare), pulse.azimuth, pulse.deflection);
 		}
 
+		const float3 nozzle = a_jet.NozzleAt(a_frameShare);
 		auto& points = strand->points;
 		float along = 0.0f;
 		if (!points.empty()) {
@@ -1386,15 +1240,50 @@ void BodyFluids::Emit(Emitter& a_emitter, float a_step, float a_frameShare)
 			along = points.back().along + points.back().rest;
 		}
 
+		const auto pressure = BodyFluidsJet::LaunchPressure(into / pulse.duration);
+		const float speed = pulse.speed * pressure.speed;
 		auto& point = points.emplace_back();
 		point.serial = ++serial;
+		point.fluid = a_jet.fluid;
 		point.along = along;
 		point.position = nozzle;
-		point.velocity = a_emitter.jetHeading * (pulse.speed * pressure.speed) + a_emitter.tipVelocity;
-		point.radius = radius;
+		point.velocity = a_jet.jetHeading * speed + a_jet.tipVelocity;
+		point.radius = pulse.radius * pressure.width;
+		a_jet.volume += point.radius * point.radius * speed * kEmitInterval;
 		++emitted;
 		return;
 	}
+	a_jet.state = CS_BODY_FLUIDS_DONE;
+}
+
+void BodyFluids::Throw(Emitter& a_burst, float a_frameShare)
+{
+	const auto& burst = a_burst.burst;
+	const float share = burst.duration > 0.0f ? std::min(a_burst.clock / burst.duration, 1.0f) : 1.0f;
+	const auto due = static_cast<size_t>(std::ceil(share * static_cast<float>(burst.count)));
+	for (; a_burst.released < due; ++a_burst.released) {
+		MakeRoom();
+		auto& point = NewStrand(a_burst).points.emplace_back();
+		point.serial = ++serial;
+		point.fluid = a_burst.fluid;
+		point.position = a_burst.NozzleAt(a_frameShare);
+		point.radius = Random(burst.radius_min, burst.radius_max);
+		// Evenly over the cone
+		const float cosine = Random(std::cos(burst.spread), 1.0f);
+		const auto heading = BodyFluidsJet::Aim(a_burst.HeadingAt(a_frameShare), Random(0.0f, 6.2832f), std::sqrt(1.0f - cosine * cosine) / cosine);
+		point.velocity = heading * Random(burst.speed_min, burst.speed_max) + a_burst.tipVelocity;
+		a_burst.volume += Volume(point);
+		++emitted;
+	}
+	a_burst.strand = 0;
+	if (a_burst.released >= burst.count)
+		a_burst.state = CS_BODY_FLUIDS_DONE;
+}
+
+float BodyFluids::Volume(const Point& a_point)
+{
+	// On its own it is a ball
+	return a_point.radius * a_point.radius * std::max(a_point.rest, 4.0f / 3.0f * a_point.radius);
 }
 
 void BodyFluids::Land(std::vector<Point>& a_points, size_t a_point)
@@ -1486,7 +1375,7 @@ bool BodyFluids::BakeFilm(Strand& a_strand, size_t a_point, bool a_fed)
 		return false;
 
 	LayTrail(*film, point);
-	film->pending.push_back({ point.uv, { stamp.u, stamp.v }, stamp.radius, stamp.stretch, peak, 0.0f, 0.0f, true, 0.0f, false, true });
+	film->pending.push_back({ point.uv, { stamp.u, stamp.v }, stamp.radius, stamp.stretch, peak, point.fluid, 0.0f, 0.0f, true, 0.0f, false, true });
 	return true;
 }
 
@@ -1509,7 +1398,7 @@ float BodyFluids::Reach(const Point& a_point, const Point& a_next)
 		return kMaxThread;
 	if (!Lies(a_point) && !Lies(a_next)) {
 		// The narrowest part of a free strand pinches off first
-		return BodyFluidsMotion::BreakLength(a_point.rest, std::min(a_point.radius, a_next.radius), BodyFluidsJet::FirstRadius, kThinTearStretch, kTearStretch);
+		return BodyFluidsMotion::BreakLength(a_point.rest, std::min(a_point.radius, a_next.radius), BodyFluidsJet::FullRadius, kThinTearStretch, kTearStretch);
 	}
 	if (!Lies(a_point) || !Lies(a_next))
 		return kTearStretch * a_point.rest;
@@ -1588,6 +1477,7 @@ void BodyFluids::Hang(Strand& a_strand, size_t a_point, float a_from, float a_to
 		const bool end = (!toSecond && i + 1 == count) || (!fromFirst && i == 0);
 		auto& point = thread[i];
 		point.serial = ++serial;
+		point.fluid = first.fluid;
 		point.position = origin + across * at;
 		point.velocity = inherited;
 		point.radius = std::lerp(first.radius, second.radius, at) * (end ? 0.72f : kThreadRadius);
@@ -1636,6 +1526,7 @@ void BodyFluids::Halve(Strand& a_strand, size_t a_point)
 	const auto& second = points[a_point + 1];
 	Point middle;
 	middle.serial = ++serial;
+	middle.fluid = first.fluid;
 	middle.position = (Place(first) + Place(second)) * 0.5f;
 	float firstArea = first.radius * first.radius, secondArea = second.radius * second.radius;
 	middle.velocity = BodyFluidsMotion::MixedVelocity(Speed(first), firstArea, Speed(second), secondArea);
@@ -1741,6 +1632,7 @@ void BodyFluids::Drip(Point& a_point)
 
 	Point drop;
 	drop.serial = ++serial;
+	drop.fluid = a_point.fluid;
 	drop.position = Place(a_point) + a_point.normal * kDripNub;
 	drop.velocity = Speed(a_point);
 	drop.radius = root.radius;
@@ -1779,7 +1671,7 @@ void BodyFluids::Feed(Point& a_point, float a_step)
 	}
 	const float dropArea = drop->radius * drop->radius;
 	const float capacity = kMaxDripRadius * kMaxDripRadius - dropArea;
-	const float rate = kDripFeed / std::clamp(settings.Viscosity, 0.25f, 4.0f);
+	const float rate = kDripFeed / MediumOf(a_point.fluid).viscosity;
 	const float given = std::min(spare * -std::expm1(-rate * a_step), capacity);
 	// A full tip keeps its attachment until the strand lets go.
 	if (given <= 0.0f)
@@ -1799,7 +1691,7 @@ void BodyFluids::Deposit(Film& a_film, const Point& a_point, float2 a_center, fl
 	const float fallbackArea = 1.0f / (a_point.toTexture * a_point.toTexture);
 	const float chartArea = a_point.alongU.Cross(a_point.alongV).Length();
 	const float height = a_mass / ((chartArea > 0.1f * fallbackArea ? chartArea : fallbackArea) * integral);
-	a_film.pending.push_back({ a_center, a_axis, a_radius, a_stretch, height, 0.0f, 0.0f, false });
+	a_film.pending.push_back({ a_center, a_axis, a_radius, a_stretch, height, a_point.fluid, 0.0f, 0.0f, false });
 	a_film.wet = true;
 }
 
@@ -1936,8 +1828,9 @@ void BodyFluids::Creep(Point& a_point, float a_step)
 	if (!a_point.surveyed)
 		return;
 
-	const float adhesion = std::clamp(a_point.film ? settings.SkinAdhesion : settings.SurfaceAdhesion, 0.25f, 4.0f) * (a_point.wearer ? 1.6f : 1.0f);
-	const BodyFluidsMotion::Contact material{ std::clamp(settings.Viscosity, 0.25f, 4.0f), adhesion,
+	const auto medium = MediumOf(a_point.fluid);
+	const float adhesion = (a_point.film ? medium.skinAdhesion : medium.surfaceAdhesion) * (a_point.wearer ? 1.6f : 1.0f);
+	const BodyFluidsMotion::Contact material{ medium.viscosity, adhesion,
 		a_point.film ? 0.08f : a_point.wearer ? 0.35f : 0.16f };
 	const float3 normalChange = a_point.normalU * a_point.slide.x + a_point.normalV * a_point.slide.y;
 	const float3 force = BodyFluidsMotion::CurvedForce(float3(0.0f, 0.0f, -kGravity) - a_point.carrierAcceleration,
@@ -1997,24 +1890,25 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 {
 	clock += a_step;
 	for (auto& emitter : emitters)
-		if (emitter.tipKnown)
+		if (emitter.tipKnown && !emitter.Done())
 			Emit(emitter, a_step, a_frameShare);
 	for (auto& strand : strands)
 		for (auto& point : strand.points)
 			if (point.feeds)
 				Feed(point, a_step);
 
-	const float viscosity = std::clamp(settings.Viscosity, 0.25f, 4.0f);
-	const float cohesion = std::clamp(settings.Cohesion, 0.25f, 4.0f);
 	std::vector<uint32_t> drips;
 	for (auto& strand : strands) {
 		auto& points = strand.points;
+		if (points.empty())
+			continue;
+		const auto medium = MediumOf(points.front().fluid);
 		for (size_t i = 0; i + 1 < points.size(); ++i) {
 			auto& here = points[i];
 			auto& next = points[i + 1];
 			if (here.torn || !Joined(here, next) || here.normal.Dot(next.normal) < 0.85f)
 				continue;
-			BodyFluidsMotion::ExchangeViscosity(here.velocity, here.radius * here.radius, next.velocity, next.radius * next.radius, kViscousRate * viscosity, a_step);
+			BodyFluidsMotion::ExchangeViscosity(here.velocity, here.radius * here.radius, next.velocity, next.radius * next.radius, kViscousRate * medium.viscosity, a_step);
 		}
 
 		// What is in the air moves on, and a thread pulls where it is drawn taut; whatever it lies on holds what
@@ -2054,7 +1948,7 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 		const float interval = a_step / static_cast<float>(substeps);
 		for (size_t i = 0; i < linkScratch.size(); ++i) {
 			const float rate = i < hangingLinks ? 2.5f * kCohesiveRate : kCohesiveRate;
-			linkScratch[i].stiffness = BodyFluidsMotion::ConstraintStiffness(rate * cohesion, interval, kThreadPasses);
+			linkScratch[i].stiffness = BodyFluidsMotion::ConstraintStiffness(rate * medium.cohesion, interval, kThreadPasses);
 		}
 		for (int tick = 0; tick < substeps; ++tick) {
 			for (size_t i = 0; i + 1 < points.size(); ++i) {
@@ -2062,7 +1956,7 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 				const auto& second = points[i + 1];
 				if (!first.torn && !Lies(first) && !Lies(second))
 					BodyFluidsMotion::ExchangeViscosity(particleScratch[i].velocity, first.radius * first.radius,
-						particleScratch[i + 1].velocity, second.radius * second.radius, kViscousRate * viscosity, interval);
+						particleScratch[i + 1].velocity, second.radius * second.radius, kViscousRate * medium.viscosity, interval);
 			}
 			Particles::Integrate(particleScratch, { 0.0f, 0.0f, -kGravity }, interval);
 			Particles::Tauten(particleScratch, linkScratch, interval, kThreadPasses);
@@ -2120,15 +2014,15 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 			if (!point.torn && point.surveyed && next.surveyed && Joined(point, next)) {
 				const float2 uvOffset = next.uv - point.uv;
 				const float3 separation = point.alongU * uvOffset.x + point.alongV * uvOffset.y;
-				const float capillary = 0.024f * cohesion * (1.0f / std::max(point.radius, kSpentRadius) - 1.0f / std::max(next.radius, kSpentRadius));
+				const float capillary = 0.024f * medium.cohesion * (1.0f / std::max(point.radius, kSpentRadius) - 1.0f / std::max(next.radius, kSpentRadius));
 				const float drop = capillary - separation.z;
 				auto& from = drop > 0.0f ? point : next;
 				auto& to = drop > 0.0f ? next : point;
 				const float fromArea = from.radius * from.radius;
 				const float toArea = to.radius * to.radius;
-				const float rate = (strand.jet ? kJetDrainRate : kDrainRate) / viscosity;
+				const float rate = (strand.jet ? kJetDrainRate : kDrainRate) / medium.viscosity;
 				const float flow = BodyFluidsMotion::SurfaceFlow(std::abs(drop), std::max(separation.Length(), kMinRest), from.radius / from.spread,
-					std::clamp(settings.SkinAdhesion, 0.25f, 4.0f), from.grip);
+					medium.skinAdhesion, from.grip);
 				const float given = std::min((-std::expm1(-rate * flow * a_step)) * fromArea,
 					std::max(kMaxRadius * kMaxRadius - toArea, 0.0f));
 				to.velocity = BodyFluidsMotion::Tangent(BodyFluidsMotion::MixedVelocity(to.velocity, toArea, from.velocity, given), to.normal);
@@ -2275,31 +2169,6 @@ void BodyFluids::CastFlights()
 		}
 	}
 
-	// Where a body holds what went in, and where that went in is not known from its bones, the skin the shaft goes
-	// in by is looked for along the shaft
-	for (const auto& load : loads) {
-		if (load.Found() || load.searches >= kOpeningSearches || sent.serials.size() >= kMaxFlights)
-			continue;
-		const auto tip = FindTip(RE::TESForm::LookupByID<RE::Actor>(load.emitter));
-		if (!tip)
-			continue;
-		auto& flight = flightScratch[sent.serials.size()];
-		flight.position = tip->position - tip->direction * kShaftReach - camera;
-		flight.fall = 0.0f;
-		flight.velocity = tip->direction * (kShaftReach / kLandHorizon);
-		flight.radius = kOpeningRadius;
-		flight.facing = kOpeningFacing;
-		flight.skip = UINT32_MAX;
-		for (size_t i = 0; i < films.size(); ++i)
-			if (films[i].actor == load.receiver && films[i].part != kHands)
-				flight.skip &= ~(1u << i);
-		sent.openings.emplace_back(sent.serials.size(), load.receiver, load.emitter, tip->position - tip->direction * kShaftReach, tip->direction);
-		sent.serials.push_back(0);
-		sent.rewinds.push_back(0.0f);
-		sent.probes.push_back(false);
-		extend(flight.position, flight.velocity, 0.0f);
-	}
-
 	// Points lying on anything but skin are looked at, in turn, straight in from just above where they lie
 	auto* groundCS = settings.LandAnywhere ? GroundShader() : nullptr;
 	auto* depth = groundCS ? Util::GetCurrentSceneDepthSRV(false) : nullptr;
@@ -2322,7 +2191,7 @@ void BodyFluids::CastFlights()
 
 	// Films are numbered as they stand now; which film each number was is kept with the cast
 	std::vector<std::pair<Film*, LandBufferData>> targets;
-	const float3 padding(sent.openings.empty() ? kLandRadius : kOpeningRadius);
+	const float3 padding(kLandRadius);
 	for (size_t i = 0; i < films.size(); ++i) {
 		auto& film = films[i];
 		sent.films.push_back(film.id);
@@ -2545,14 +2414,14 @@ void BodyFluids::ReadLandings()
 
 		const float start = sent.clock - sent.rewinds[slot];
 		auto other = ground(record, sent.rewinds[slot]);
-		// Fluid that comes out through skin before it goes in through any began inside that body, which holds
-		// it. A thread only hangs through it.
+		// Fluid that comes out through skin before it goes in through any began inside that body, and stays there.
+		// A thread only hangs through it.
 		if (!point->hangs && record.exit != kNowhere && (record.entry == kNowhere || time(record.exit) < time(record.entry)) &&
 			(!other || start + time(record.exit) <= other->time)) {
 			const auto* inside = film(record.exit) < sent.films.size() ? FindFilm(sent.films[film(record.exit)]) : nullptr;
 			const auto strand = std::ranges::find_if(strands, [&](const Strand& a_strand) { return &a_strand.points == points; });
 			if (inside && strand != strands.end())
-				Hold(strand->emitter, inside->actor, point->radius * point->radius);
+				BodyFluidsClients::ReportAbsorbed(strand->emitter, Volume(*point), inside->actor);
 			const auto index = point - points->data();
 			if (index > 0)
 				(*points)[index - 1].torn = true;
@@ -2573,47 +2442,6 @@ void BodyFluids::ReadLandings()
 			if (!point->spot || other->time + margin < point->spot->time)
 				point->spot = other;
 		}
-	}
-
-	for (const auto& [slot, receiver, emitter, start, direction] : sent.openings) {
-		const auto load = std::ranges::find_if(loads, [&](const Load& a_load) { return a_load.receiver == receiver && a_load.emitter == emitter && !a_load.Found(); });
-		if (load == loads.end())
-			continue;
-		++load->searches;
-		const auto& record = records[slot];
-		auto* skin = record.entry != kNowhere && film(record.entry) < sent.films.size() ? FindFilm(sent.films[film(record.entry)]) : nullptr;
-		if (!skin || skin->actor != receiver || float3(record.normal).LengthSquared() < 0.25f)
-			continue;
-		// The skin found is the rim; the opening's middle is on the shaft's line, level with it
-		const float3 at = float3(record.position) + sent.cameras[film(record.entry)];
-		const float3 middle = start + direction * (at - start).Dot(direction);
-		const float rim = static_cast<float>(record.entry >> 24) / kLandTimeSteps * kOpeningRadius;
-		auto* actor = RE::TESForm::LookupByID<RE::Actor>(receiver);
-		for (int i = 0; i < static_cast<int>(std::size(kOrifices)); ++i) {
-			if (const auto orifice = FindOrifice(actor, i); orifice && float3::Distance(orifice->first, middle) < kOrificeReach) {
-				load->orifice = i;
-				logger::info("[Body Fluids] {:08X} went into {:08X}'s {}, its rim {:.2f} from the shaft", emitter, receiver, kOrifices[i].name, rim);
-				break;
-			}
-		}
-		if (load->orifice >= 0)
-			continue;
-		// Otherwise kept in the space of the nearest bone it moves with
-		RE::NiAVObject* nearest = nullptr;
-		for (const auto* name : kOpeningBones) {
-			auto* bone = FindBone(actor, name);
-			if (bone && (!nearest || float3::Distance(ToFloat3(bone->world.translate), middle) < float3::Distance(ToFloat3(nearest->world.translate), middle))) {
-				nearest = bone;
-				load->bone = name;
-			}
-		}
-		if (!nearest)
-			continue;
-		load->opening = Spot{ sent.clock, skin->id, { record.uv[0], record.uv[1] }, ToTexture(record), at };
-		load->local = nearest->world.Invert() * RE::NiPoint3(middle.x, middle.y, middle.z);
-		load->outward = nearest->world.rotate.Transpose() * RE::NiPoint3(-direction.x, -direction.y, -direction.z);
-		logger::info("[Body Fluids] {:08X} went into {:08X} by its {}, its rim {:.2f} from the shaft, at ({:.1f}, {:.1f}, {:.1f}) from its {}", emitter, receiver,
-			SkinSurfaces::PartNames()[skin->part], rim, load->local.x, load->local.y, load->local.z, load->bone);
 	}
 
 	for (size_t slot = 0; slot < sent.surveys.size(); ++slot) {
@@ -2717,7 +2545,7 @@ void BodyFluids::UploadStrands()
 				out.reach = FLT_MAX;
 				out.along = points.empty() ? 0.0f : points.back().along + float3::Distance(points.back().position, feeder->tip);
 				out.radius = feeder->tipRadius > 0.0f ? feeder->tipRadius : points.empty() ? 0.0f : points.back().radius;
-				out.flags = kPointLast | (points.empty() ? kPointFirst : 0);
+				out.flags = kPointLast | (points.empty() ? kPointFirst : 0) | (feeder->fluid << BodyFluidsContact::FluidShift);
 				continue;
 			}
 			const auto& point = points[i];
@@ -2752,7 +2580,7 @@ void BodyFluids::UploadStrands()
 			const bool loose = i + 1 < points.size() && point.rest > 0.0f && !Joined(point, points[i + 1]);
 			out.reach = loose && !after ? Reach(point, points[i + 1]) : FLT_MAX;
 			out.uv = point.uv + point.slide * renderStep;
-			out.flags = (starts && !before ? kPointFirst : 0) | (ends && !after ? kPointLast : 0) | (point.hangs ? kPointHanging : 0);
+			out.flags = (starts && !before ? kPointFirst : 0) | (ends && !after ? kPointLast : 0) | (point.hangs ? kPointHanging : 0) | (point.fluid << BodyFluidsContact::FluidShift);
 			if (Lies(point)) {
 				const float impact = BodyFluidsContact::Unit((point.lain + renderStep) / BodyFluidsContact::ImpactSeconds);
 				out.flags |= BodyFluidsContact::ImpactFlag | (static_cast<uint32_t>(impact * 255.0f + 0.5f) << BodyFluidsContact::ImpactShift);
@@ -2780,7 +2608,7 @@ void BodyFluids::UploadStrands()
 				tail->along += tail == before ? -point.tail : point.tail;
 				// Further off than this, the texture has led somewhere else on the body
 				tail->reach = 1.5f * point.tail + 0.5f;
-				tail->flags = (out.flags & (kPointOnSkin | kPointOnSurface | kPointOnTorso | BodyFluidsContact::ImpactMask)) |
+				tail->flags = (out.flags & (kPointOnSkin | kPointOnSurface | kPointOnTorso | BodyFluidsContact::ImpactMask | BodyFluidsContact::FluidMask)) |
 					kPointTail | (tail == before ? kPointFirst : kPointLast);
 			}
 		}
@@ -2863,38 +2691,34 @@ void BodyFluids::Prepass()
 			Util::SetResourceName(rasterizer.get(), "BodyFluids::Rasterizer");
 	}
 
-	if (resetPending.exchange(false)) {
-		films.clear();
-		strands.clear();
-		emitters.clear();
-		loads.clear();
-		bodies.clear();
-		cast.reset();
-		transmission = {};
-		stepDebt = 0.0;
-		status.clear();
-	}
-
 	const auto& eye = globals::game::frameBufferCached.GetCameraPosAdjust();
 	const float3 cameraNow{ eye.x, eye.y, eye.z };
 	previousCamera = frame == UINT_MAX ? cameraNow : camera;
 	camera = cameraNow;
 
-	std::vector<Climax> started;
-	std::vector<int> ended;
-	{
-		std::scoped_lock lock(startMutex);
-		started.swap(starting);
-		ended.swap(ending);
-	}
-	if (settings.Emit) {
-		for (const auto& climax : started) {
-			// Only what a male character has to emit with is known how to find, so far
-			auto* actor = RE::TESForm::LookupByID<RE::Actor>(climax.actor);
-			if (actor && actor->GetActorBase() && actor->GetActorBase()->GetSex() == RE::SEX::kMale && !StartEmitter(actor, climax.thread, climax.inside))
-				logger::info("[Body Fluids] {} ({:08X}) has no bones to emit from", actor->GetDisplayFullName(), climax.actor);
+	// What was asked for can only name fluids defined before it, so they are taken after it
+	const auto requests = BodyFluidsClients::Take(!broken, settings.Emit, settings.Amount);
+	const bool fluidsChanged = BodyFluidsClients::TakeFluids(fluidRevision, fluids);
+	for (const auto& request : requests) {
+		if (const auto* start = std::get_if<BodyFluidsClients::Start>(&request))
+			StartEmitter(*start);
+		else if (const auto* clear = std::get_if<BodyFluidsClients::Clear>(&request))
+			ClearFluid(clear->actor);
+		else if (const auto* move = std::get_if<BodyFluidsClients::Move>(&request)) {
+			if (const auto emitter = std::ranges::find(emitters, move->emitter, &Emitter::emitter); emitter != emitters.end()) {
+				emitter->place = move->place;
+				emitter->within = CurrentPlace();
+			}
+		} else if (const auto emitter = std::ranges::find(emitters, std::get<BodyFluidsClients::Stop>(request).emitter, &Emitter::emitter); emitter != emitters.end()) {
+			// A pool still pours what it has gathered
+			if (emitter->kind == CS_BODY_FLUIDS_POOL)
+				emitter->pool.volume = 0.0f;
+			else
+				emitter->state = CS_BODY_FLUIDS_DONE;
 		}
 	}
+	if (!settings.Emit)
+		EndEmitters(0);
 
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float delta = paused || !globals::game::deltaTime ? 0.0f : std::clamp(*globals::game::deltaTime, 0.0f, 0.1f);
@@ -2903,20 +2727,17 @@ void BodyFluids::Prepass()
 		ReadLandings();
 	UpdateBodies(delta);
 	UpdateGround(delta);
-	UpdateEmitters(delta, ended);
-	UpdateLoads(delta);
+	UpdateEmitters(delta);
 	BodyFluidsMotion::Advance(stepDebt, delta, [this, delta](float step, double remaining) {
 		Step(step, BodyFluidsMotion::FrameShare(delta, remaining));
 	});
 
-	// An atlas is kept up for a body while fluid may land on it, while an opening is looked for on it, and
-	// while strands lie on it
+	// An atlas is kept up for a body while fluid may land on it, and while strands lie on it
 	const bool flying = !emitters.empty() || std::ranges::any_of(strands, [](const Strand& a_strand) {
 		return std::ranges::any_of(a_strand.points, [](const Point& a_point) { return !Lies(a_point); });
 	});
-	const bool searching = std::ranges::any_of(loads, [](const Load& a_load) { return !a_load.Found(); });
 	for (auto& film : films) {
-		film.atlasWanted = flying || searching || std::ranges::any_of(strands, [&](const Strand& a_strand) {
+		film.atlasWanted = flying || std::ranges::any_of(strands, [&](const Strand& a_strand) {
 			return std::ranges::find(a_strand.points, film.id, &Point::film) != a_strand.points.end();
 		});
 		film.unwanted = film.atlasWanted ? 0.0f : film.unwanted + delta;
@@ -2929,19 +2750,12 @@ void BodyFluids::Prepass()
 	}
 	std::erase_if(films, [](const Film& a_film) { return !a_film.wet && a_film.unwanted > kFilmLinger; });
 	// A strand cannot lie on a body that has lost its film
-	for (auto& strand : strands) {
-		auto& points = strand.points;
-		for (size_t i = points.size(); i-- > 0;) {
-			if (!points[i].film || FindFilm(points[i].film))
-				continue;
-			if (i > 0)
-				points[i - 1].torn = true;
-			points.erase(points.begin() + static_cast<std::ptrdiff_t>(i));
-		}
-	}
+	RemovePoints([this](const Point& a_point) { return a_point.film && !FindFilm(a_point.film); });
 
 	// A device that refuses a buffer stops the strands, not the game
 	try {
+		if (fluidsChanged)
+			UploadFluids();
 		if (!cast)
 			CastFlights();
 		UploadStrands();
@@ -2957,15 +2771,14 @@ void BodyFluids::Prepass()
 	} catch (const std::exception& e) {
 		logger::error("[Body Fluids] Strands are off until the game restarts: {}", e.what());
 		strands.clear();
-		emitters.clear();
-		loads.clear();
+		EndEmitters(0);
 		cast.reset();
 		batches.clear();
 		broken = true;
 	}
 
 	if (!flying && emitted) {
-		logger::info("[Body Fluids] Spurts done: {} points out, {} landed on skin, {} on anything else, {} ended inside a body, {} missed; strands were drawn {} times",
+		logger::info("[Body Fluids] Emitters done: {} points out, {} landed on skin, {} on anything else, {} ended inside a body, {} missed; strands were drawn {} times",
 			emitted, landed, landedElsewhere, absorbed, missed, tallyDraws);
 		emitted = landed = landedElsewhere = absorbed = missed = tallyDraws = 0;
 	}
@@ -2988,6 +2801,7 @@ void BodyFluids::Prepass()
 	// A film may still be bound from the last draw that showed it
 	ID3D11ShaderResourceView* noFilm = nullptr;
 	context->PSSetShaderResources(kFilmSlot, 1, &noFilm);
+	BindFluids(nullptr);
 
 	ID3D11Buffer* buffer = splatBuffer->CB();
 	const Profiler::ScopedPass timing(*globals::profiler, "BodyFluids::FilmSplat");
@@ -2996,9 +2810,13 @@ void BodyFluids::Prepass()
 	for (auto& film : films) {
 		if (film.pending.empty())
 			continue;
-		EnsureHeight(film);
-		ID3D11UnorderedAccessView* map = film.height->uav.get();
-		context->CSSetUnorderedAccessViews(0, 1, &map, nullptr);
+		// The splat shader reads the heights it writes, which every device allows only for a 32-bit format
+		if (!film.height)
+			film.height = MakeMap(DXGI_FORMAT_R32_FLOAT, "BodyFluids::Height");
+		if (!film.kind && std::ranges::any_of(film.pending, [](const Splat& a_splat) { return a_splat.fluid != 0; }))
+			film.kind = MakeMap(DXGI_FORMAT_R8_UINT, "BodyFluids::Kind");
+		ID3D11UnorderedAccessView* maps[2]{ film.height->uav.get(), film.kind ? film.kind->uav.get() : nullptr };
+		context->CSSetUnorderedAccessViews(0, 2, maps, nullptr);
 		for (const auto& splat : film.pending) {
 			// Only the square of texels the splat can reach is visited
 			const float skirt = splat.smear ? kSmearReach : kSplatReach;
@@ -3007,7 +2825,7 @@ void BodyFluids::Prepass()
 			const SplatBufferData data{
 				splat.center, splat.axis, splat.radius, splat.stretch, splat.height, kFilmSize,
 				{ static_cast<int>(std::floor((splat.center.x - reach) * kFilmSize)), static_cast<int>(std::floor((splat.center.y - reach) * kFilmSize)) },
-				splat.seed, splat.unevenness, splat.merge ? 1u : 0u, splat.taper, splat.coat ? 2u : splat.smear ? 1u : 0u
+				splat.seed, splat.unevenness, splat.merge ? 1u : 0u, splat.taper, splat.coat ? 2u : splat.smear ? 1u : 0u, splat.fluid
 			};
 			splatBuffer->Update(data);
 			context->Dispatch((extent + 7) / 8, (extent + 7) / 8, 1);
@@ -3015,9 +2833,9 @@ void BodyFluids::Prepass()
 		film.pending.clear();
 	}
 
-	ID3D11UnorderedAccessView* noMap = nullptr;
+	ID3D11UnorderedAccessView* noMaps[2]{};
 	buffer = nullptr;
-	context->CSSetUnorderedAccessViews(0, 1, &noMap, nullptr);
+	context->CSSetUnorderedAccessViews(0, 2, noMaps, nullptr);
 	context->CSSetConstantBuffers(0, 1, &buffer);
 	context->CSSetShader(nullptr, nullptr, 0);
 }
@@ -3089,8 +2907,9 @@ void BodyFluids::BSLightingShader_SetupGeometry(const RE::BSRenderPass* a_pass)
 	const bool deferred = globals::deferred->deferredPass;
 	const bool skin = geometry && SkinMaterials::IsCompatible(a_pass->shaderProperty) && a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSkinned) &&
 	                  !SkinSurfaces::IsRaceMenuOverlay(geometry, a_pass->shaderProperty);
-	// The shaders a kind of skin needs are begun when it is first drawn, not when fluid first flies: some take seconds
-	if (settings.Emit && state->currentShader && deferred && skin) {
+	// Where a mod may emit fluid, the shaders a kind of skin needs are begun when it is first drawn, not when fluid
+	// first flies: some take seconds
+	if (settings.Emit && BodyFluidsClients::Present() && state->currentShader && deferred && skin) {
 		CompileVariant(atlasShaders, *state->currentShader, state->modifiedVertexDescriptor, "BODY_FLUIDS_ATLAS", "vs_5_0", "AtlasMain", "BodyFluids::AtlasVS");
 		CompileVariant(strandShaders, *state->currentShader, state->modifiedVertexDescriptor, "BODY_FLUIDS_STRAND", "vs_5_0", "StrandMain", "BodyFluids::StrandVS");
 		CompileVariant(strandPixelShaders, *state->currentShader, state->modifiedPixelDescriptor, "BODY_FLUIDS_VOLUME", "ps_5_0", "main", "BodyFluids::StrandPS");
@@ -3158,6 +2977,7 @@ void BodyFluids::BSLightingShader_SetupGeometry(const RE::BSRenderPass* a_pass)
 	if (settings.Enabled && film->wet && film->height) {
 		auto* view = film->height->srv.get();
 		globals::d3d::context->PSSetShaderResources(kFilmSlot, 1, &view);
+		BindFluids(film);
 		descriptor |= kFilmFlag;
 		++drawn;
 	}
@@ -3630,6 +3450,7 @@ void BodyFluids::DrawStrands(size_t a_film)
 		}
 	}
 	ID3D11Buffer* buffer = strandBuffer->CB();
+	BindFluids(nullptr);
 	context->VSSetShader(vertexShader, nullptr, 0);
 	context->PSSetShader(pixelShader, nullptr, 0);
 	context->HSSetShader(nullptr, nullptr, 0);

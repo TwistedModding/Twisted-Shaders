@@ -60,35 +60,18 @@ int main()
     Particles::Tauten(points, links, step, 2);
     if (points[0].position.x != 0.f || points[1].position.x != 0.4f)
         return 3;
-    float shortestGap = 1.f, smallestSeparation = 30.f, largestOffset = 0.f;
-    for (uint32_t seed = 0; seed < 512; ++seed) {
-        std::mt19937 rng(seed);
-        const auto pulses = BodyFluidsJet::Schedule(1.f, [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(rng); });
-        if (pulses.size() < 12 || pulses.size() > 18 || pulses.size() % 2 != 0)
-            return 4;
-        for (const auto forward : { float3(1, 0, 0), float3(0, 0, 1), float3(0, 0, -1) }) {
-            float3 previous;
-            for (size_t i = 0; i < pulses.size(); ++i) {
-                const auto& pulse = pulses[i];
-                const auto aim = BodyFluidsJet::Aim(forward, pulse);
-                const auto projected = aim * (30.f / forward.Dot(aim));
-                largestOffset = std::max(largestOffset, (projected - forward * 30.f).Length());
-                if (std::abs(aim.Length() - 1.f) > 1e-5f || pulse.duration < 0.085f || pulse.duration > 0.183f)
-                    return 5;
-                if (i > 0) {
-                    if (pulse.speed >= pulses[i-1].speed || pulse.radius >= pulses[i-1].radius)
-                        return 7;
-                    shortestGap = std::min(shortestGap, pulse.start - (pulses[i-1].start + pulses[i-1].duration));
-                    smallestSeparation = std::min(smallestSeparation, (projected - previous).Length());
-                }
-                previous = projected;
-            }
+    float largestError = 0.f;
+    for (const auto forward : { float3(1, 0, 0), float3(0, 0, 1), float3(0, 0, -1) }) {
+        for (int i = 0; i < 64; ++i) {
+            const float deflection = static_cast<float>(i % 8) / 7.f;
+            const auto aim = BodyFluidsJet::Aim(forward, 0.1f * static_cast<float>(i), deflection);
+            const auto off = aim * (1.f / forward.Dot(aim)) - forward;
+            largestError = std::max({ largestError, std::abs(off.Length() - deflection), std::abs(aim.Length() - 1.f) });
         }
     }
-    if (shortestGap < 0.089f || smallestSeparation < 3.56f || largestOffset > 5.71f)
-        return 6;
-    std::cout << "512 schedules: minimum gap " << shortestGap << " s, minimum neighboring aim separation " << smallestSeparation
-              << " units at 30 units, maximum aim offset " << largestOffset << " units\n";
+    if (largestError > 1e-5f)
+        return 4;
+    std::cout << "Largest aiming error " << largestError << '\n';
     std::cout << "Pulse pressure ratio " << fastest / slowest << ", minimum width " << thinnest
               << ", gap before and after solve " << initialGap << " -> " << finalGap << '\n';
 }

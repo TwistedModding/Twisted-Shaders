@@ -3,6 +3,8 @@
 #include "BodyFluids/Contact.hlsli"
 
 RWTexture2D<float> Height : register(u0);
+// Number of the fluid on top; not bound where only the first has been laid in the film
+RWTexture2D<uint> Kind : register(u1);
 
 cbuffer SplatData : register(b0)
 {
@@ -18,6 +20,7 @@ cbuffer SplatData : register(b0)
 	uint Merge;
 	float Taper;
 	uint Profile;
+	uint Fluid;
 };
 
 // A splat thins out to nothing at its edge, over a skirt that takes it this many times its radius out; mirrored
@@ -71,5 +74,8 @@ float Noise(float2 p)
 			deposit = BodyFluidsContact::CoatDepth(deposit);
 		float previous = Height[texel];
 		Height[texel] = Merge != 0 ? max(previous, deposit) : previous + deposit;
+		// The thin skirt of a splat does not take over what was there
+		if (deposit >= 0.5 * previous)
+			Kind[texel] = Fluid;
 	}
 }

@@ -265,7 +265,9 @@ namespace BodyFluids
 		float3 Bitangent;
 		float3 Normal;
 		float2 UV;          // of the skin under it, where it lies on skin
-		float Thickness;    // in the air half of the strand's, lying on skin how deep the fluid is there, game units
+		// In the air half of the strand's, lying on skin how deep the fluid is there, game units. The number of the
+		// fluid is added, times BodyFluidsContact::FluidStride.
+		float Thickness;
 		float3 Coordinate;  // a position that stays with the fluid as it moves, game units
 		float Contact;      // lying on something, the share of its full depth the fluid has there; 1 in the air
 		float OnSkin;       // how far it lies on something, from 0 in the air
@@ -533,7 +535,8 @@ namespace BodyFluids
 		vertex.Normal = contactDrop ? normalize(lerp(dropNormal, coatNormal, coatProfile)) : tubeNormal;
 		vertex.Tangent = normalize(footHeading - vertex.Normal * dot(footHeading, vertex.Normal) + footAcross * 1e-4);
 		vertex.Bitangent = cross(vertex.Normal, vertex.Tangent);
-		vertex.Thickness = radius * lerp(taper.x, max(rise, 0.0), lying);
+		vertex.Thickness = radius * lerp(taper.x, max(rise, 0.0), lying) +
+		                   BodyFluidsContact::FluidStride * float((firstFlags & BodyFluidsContact::FluidMask) >> BodyFluidsContact::FluidShift);
 		vertex.Contact = lerp(1.0, saturate(rise / high), lying);
 		vertex.OnSkin = lying;
 		vertex.OverSkin = lies > 0.0 ? saturate(onSkin / lies) : 0.0;

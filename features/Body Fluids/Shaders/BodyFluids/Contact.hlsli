@@ -18,6 +18,12 @@ namespace BodyFluidsContact
 	static const uint ImpactFlag = 128u;
 	static const uint ImpactShift = 8u;
 	static const uint ImpactMask = ImpactFlag | (255u << ImpactShift);
+	// Which fluid a point is, by number
+	static const uint FluidShift = 16u;
+	static const uint FluidMask = 15u << FluidShift;
+	// A strand's thickness reaches the pixel shader with this much added for each number of its fluid. It is well
+	// over twice what any strand measures.
+	static const float FluidStride = 16.0f;
 
 	inline float Unit(float x)
 	{

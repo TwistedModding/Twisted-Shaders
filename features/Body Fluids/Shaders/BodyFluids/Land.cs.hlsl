@@ -16,8 +16,8 @@ struct Flight
 	// Skin it does not land on: that of the film in the bits from 20 up, within AvoidTexels of the texel in the low 20
 	uint Avoid;
 	float AvoidTexels;
-	uint Skip;     // films it does not land on, a bit for each
-	float Facing;  // above 0, it meets the skin nearest its path that faces back along it at least this much, not the first
+	uint Skip;  // films it does not land on, a bit for each
+	float pad;
 	float3 Previous;
 	float Rewind;
 };
@@ -107,15 +107,6 @@ static const float TimeSteps = 255.0;
 		}
 		if (dot(apart, apart) > radius * radius)
 			continue;
-
-		// Ranked by how near, not by when: skin short of the path's end that faces back along it
-		float facing = flight.Facing;
-		if (facing > 0.0) {
-			if (time >= Horizon || dot(normal, velocity) > -facing * length(velocity))
-				continue;
-			Landings.InterlockedMin(i * RecordSize, (uint(length(apart) / radius * TimeSteps) << 24) | (Film << 20) | (id.y * BodyFluids::AtlasSize + id.x));
-			continue;
-		}
 
 		// It goes in through skin it began in front of, and comes out through skin it began behind; skin it
 		// only passes by, it does not meet

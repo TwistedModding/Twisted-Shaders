@@ -74,7 +74,7 @@ namespace
 		float seed, unevenness;
 		UINT merge;
 		float taper;
-		UINT profile, pad;
+		UINT profile, fluid;
 	};
 	static_assert(sizeof(SplatData) == 64);
 

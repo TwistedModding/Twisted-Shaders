@@ -135,7 +135,7 @@ RenderSample ReferenceWetPS(float4 pixel : SV_Position)
 	// Beer-Lambert extinction and a single-scattering estimate from the production layer.
 	float3 transmission = exp(-layer.Thickness * float3(0.42, 0.79, 1.25)) * (1.0 - layer.Milky);
 	float diffuse = 0.42 + 0.94 * saturate(dot(normal, normalize(ReferenceKey)));
-	float3 scatter = BodyFluids::GetPigment() * layer.Milky * diffuse;
+	float3 scatter = BodyFluids::GetFluid(0).Pigment * layer.Milky * diffuse;
 	float3 specular = ReferenceReflection(layer.Normal, layer);
 	float3 optical = (refracted * transmission + scatter) * (1.0 - interfaceReflection) + specular;
 	RenderSample result;

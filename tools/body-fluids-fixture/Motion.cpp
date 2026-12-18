@@ -156,7 +156,7 @@ namespace
 					const float gap = (second.position - first.position).Length();
 					if (state.tick < 61)
 						state.loadedGap = std::max(state.loadedGap, gap);
-					if (gap > BreakLength(0.23f, 0.18f, BodyFluidsJet::FirstRadius, 6.5f, 10.0f))
+					if (gap > BreakLength(0.23f, 0.18f, BodyFluidsJet::FullRadius, 6.5f, 10.0f))
 						state.torn = state.tick;
 				} else if (!state.merged) {
 					// Opposite walls turn the test pieces back toward a common patch.
@@ -185,15 +185,15 @@ namespace
 
 	void RecordPulses(std::vector<Sample>& trace)
 	{
-		std::mt19937 rng(42);
-		const auto pulses = BodyFluidsJet::Schedule(1.0f, [&](float low, float high) {
-			return std::uniform_real_distribution<float>(low, high)(rng);
-		});
+		constexpr struct
+		{
+			float start, speed, radius, azimuth, deflection;
+		} pulses[]{ { 0.1f, 110, 0.19f, 0, 0 }, { 0.4f, 100, 0.17f, 0.6f, 0.12f }, { 0.75f, 85, 0.15f, 3.4f, 0.12f }, { 1.1f, 70, 0.13f, 1.8f, 0.15f } };
 		const float3 forward(1, 0, 0);
 		for (int id = 0; id < 4; ++id) {
-			const auto& pulse = pulses[static_cast<size_t>(id)];
+			const auto& pulse = pulses[id];
 			const int launchTick = static_cast<int>(std::ceil(pulse.start / step));
-			const auto heading = BodyFluidsJet::Aim(forward, pulse);
+			const auto heading = BodyFluidsJet::Aim(forward, pulse.azimuth, pulse.deflection);
 			std::array<Particles::Particle, 1> point{ Particles::Particle{ { 0, 0, 4 }, 1, heading * pulse.speed *
 				BodyFluidsJet::LaunchPressure(0.30f).speed, 0.4f } };
 			for (int tick = launchTick; tick <= ticks; ++tick) {

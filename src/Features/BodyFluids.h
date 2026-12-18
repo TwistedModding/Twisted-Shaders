@@ -1,29 +1,34 @@
 #pragma once
 
-#include <filesystem>
 #include <future>
 
+#include "BodyFluidsClients.h"
 #include "Buffer.h"
-#include "BodyFluidsJet.h"
 #include "Feature.h"
 #include "Utils/D3D.h"
 #include "Utils/Particles.h"
 
 /**
- * @brief Fluid on characters: strands of it in the air, and what they leave lying on skin.
+ * @brief Fluid on characters and round them: strands of it in the air, and what they leave lying on skin.
+ *
+ * What lets fluid out, where, and what it looks like is up to other mods, through CSBodyFluidsAPI.h. They start
+ * emitters: a jet, a run of pulses each of which lets out a strand; a pool, which gathers and pours out each time
+ * enough has; or a burst of loose drops. An emitter moves with a node of a character, or stays at a place in the
+ * world. Every point of fluid knows which fluid it is. The one numbered 0 looks as the settings say; the others as
+ * they were defined.
  *
  * Each part of a character that can carry fluid, its body, its head and its hands, has a film: a map of
  * how thick the fluid lies, in game units, laid out like that part's texture, so the fluid stays where it
  * is on the skin however the body moves. The film is bound to the pixel shader (t104) for the Lighting
- * draws of that part, and the BODY_FLUIDS define shades the skin under it as liquid. Fluid is put into a film by splats, which a compute shader
- * adds to the map before the frame is drawn.
+ * draws of that part, and the BODY_FLUIDS define shades the skin under it as liquid. Fluid is put into a film by
+ * splats, which a compute shader adds to the map before the frame is drawn. Where any but the first fluid has been
+ * laid in a film, a second map (t117) has the number of the fluid on top there.
  *
  * To know where a body's skin is, the body is drawn a second time, right after its own draw and with the
  * same vertex shader, into an atlas: the position of each point of the texture, laid out like the film.
  *
- * Fluid leaves a character in spurts. Each is a strand: a chain of points that fly, stretch and tear, and
- * that land on a body. There they spread, run down the skin leaving a trail in the film, and drip from
- * where the skin faces down. A compute shader finds where a flight ends, and how the skin lies under a
+ * A strand is a chain of points that fly, stretch and tear, and that land on a body. There they spread, run down
+ * the skin leaving a trail in the film, and drip from where the skin faces down. A compute shader finds where a flight ends, and how the skin lies under a
  * point, against the atlases. Strands are drawn as tubes with the skin's own shaders, so they are lit as
  * the body is; a point lying on skin is placed from the atlas each frame, so it moves with the skin.
  *
@@ -33,12 +38,10 @@
  * the space of the nearest bone of that character's skeleton, and anywhere else it lies still in the world.
  * Without a film it leaves no trail, and it is looked at again now and then to keep it on what it lies on.
  *
- * Fluid let out inside another body is held there, all of it while the shaft is in, wherever its tip is. Once the
- * shaft is out, some of it seeps back: it pools in the opening, and pours out of it each time enough has. The
- * vagina and anus are found by where they lie from the receiver's pelvis, and that the shaft is in one by the
- * OStim scene; anything else, the mouth among them, by the skin the shaft went in through.
+ * Fluid that starts inside a body is not drawn once that is known. How much of it there was is told to whoever
+ * let it out.
  */
-struct BodyFluids : Feature, RE::BSTEventSink<SKSE::ModCallbackEvent>
+struct BodyFluids : Feature
 {
 	virtual inline std::string GetName() override { return "Body Fluids"; }
 	virtual inline std::string GetDisplayName() override { return T("feature.body_fluids.name", "Body Fluids"); }
@@ -50,8 +53,9 @@ struct BodyFluids : Feature, RE::BSTEventSink<SKSE::ModCallbackEvent>
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return { T("feature.body_fluids.description", "Fluid on characters: strands that fly, land and stay on the skin, shaded as liquid."),
-			{ T("feature.body_fluids.key_feature_1", "Spurts fly as strands that stretch and tear, and land where they meet a body."),
-				T("feature.body_fluids.key_feature_2", "Fluid on skin has real thickness and stays in place as the body moves and deforms.") } };
+			{ T("feature.body_fluids.key_feature_1", "Fluid flies as strands that stretch and tear, and lands where it meets a body."),
+				T("feature.body_fluids.key_feature_2", "Fluid on skin has real thickness and stays in place as the body moves and deforms."),
+				T("feature.body_fluids.key_feature_3", "Other mods decide what is let out and where, with fluids of their own colour and thickness.") } };
 	}
 
 	virtual void DrawSettings() override;
@@ -64,17 +68,12 @@ struct BodyFluids : Feature, RE::BSTEventSink<SKSE::ModCallbackEvent>
 
 	/** @brief Installs the BSLightingShader geometry hooks and the render pass hook. */
 	virtual void PostPostLoad() override;
-	/** @brief Starts listening for the events that fluid is emitted on. */
-	virtual void DataLoaded() override;
 	/** @brief Installs the draw hook that redraws bodies into their atlas. */
 	virtual void SetupResources() override;
 	/** @brief Moves the strands on by a frame, and adds the splats waiting for each film to its map. */
 	virtual void Prepass() override;
 	/** @brief Drops all fluid: the characters it belongs to are gone. */
 	virtual void GameReset() override;
-
-	/** @brief Starts a character's emission when OStim reports its climax, and ends it with the scene. */
-	RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* a_event, RE::BSTEventSource<SKSE::ModCallbackEvent>* a_source) override;
 
 	/** @brief Binds the film of the body the draw that follows belongs to. */
 	void BSLightingShader_SetupGeometry(const RE::BSRenderPass* a_pass);
@@ -97,7 +96,6 @@ struct BodyFluids : Feature, RE::BSTEventSink<SKSE::ModCallbackEvent>
 		float Gloss = 0.85f;
 		float Relief = 1.0f;
 		bool HideOtherFluids = false;
-		bool Outflow = true;
 		bool LandAnywhere = true;
 		float Viscosity = 1.0f;
 		float Cohesion = 1.0f;
@@ -129,7 +127,8 @@ private:
 		float radius;   // across the axis, as a share of the texture
 		float stretch;  // length along the axis over the width across it
 		float height;   // at the centre, game units
-		float seed;     // tells one splat's unevenness from another's
+		uint32_t fluid;
+		float seed;  // tells one splat's unevenness from another's
 		float unevenness = 1.0f;
 		bool merge = false;
 		float taper = 0.0f;
@@ -150,6 +149,7 @@ private:
 		RE::NiPointer<RE::NiSourceTexture> largestSkin;
 		uint32_t largestVertices = 0;
 		std::unique_ptr<Texture2D> height;  // made when fluid is first laid
+		std::unique_ptr<Texture2D> kind;    // the fluid on top, by number; made when any but the first is laid
 		std::vector<Splat> pending;
 		bool wet = false;  // fluid has been laid in it
 
@@ -186,6 +186,7 @@ private:
 	struct Point
 	{
 		uint32_t serial = 0;
+		uint32_t fluid = 0;
 		float3 position;  // world; where it landed, once it has
 		float3 velocity;
 		float radius = 0;      // of the strand there, unstretched, game units
@@ -239,59 +240,64 @@ private:
 	{
 		uint32_t id = 0;
 		float seed = 0;             // tells its unevenness from another's
-		RE::FormID emitter = 0;     // the character it left; 0 for what came off skin
+		CSBodyFluidsEmitter emitter = 0;  // that let it out; 0 for what came off skin
 		bool jet = false;
 		std::vector<Point> points;  // first out first
 	};
 
-	// Fluid let out inside a body, and where it comes back out
-	struct Load
+	// Something that lets fluid out
+	struct Emitter : BodyFluidsClients::Start
 	{
-		RE::FormID receiver = 0;  // whose body holds it
-		RE::FormID emitter = 0;   // who let it out there
-		float volume = 0;         // held, as the sum of the squared radii of the points that went in
-		// Where it comes out. A vagina or anus is found from the receiver's pelvis, wherever that is. Otherwise it
-		// is the skin the shaft went in by, once that is found: the middle of that opening and the way out of it,
-		// kept in the space of the receiver's bone of that name, so that they move with it.
-		int orifice = -1;  // one of the orifices known from the pelvis; -1 for none
-		std::optional<Spot> opening;
-		const char* bone = nullptr;
-		RE::NiPoint3 local;
-		RE::NiPoint3 outward;
-		uint32_t searches = 0;  // casts sent to find the opening
-		bool plugged = true;    // the shaft is still in
-		float out = 0;          // seconds since it came out
-		float wait = 0;         // seconds after that before any of it seeps out
-
-		/** @brief Where it comes out is known. */
-		bool Found() const { return orifice >= 0 || opening; }
-	};
-
-	// A character letting fluid out: a run of spurts from a shaft's tip, or what a load holds coming back out of
-	// the opening it went in by. That pools in the opening, and pours out each time enough has.
-	struct Emitter
-	{
-		RE::FormID actor = 0;
-		RE::FormID from = 0;   // of what comes back out: who let it in; 0 for a shaft's spurts
-		int thread = -1;       // the OStim thread of the scene it climaxed in; -1 for none
-		uint32_t inside = 0;   // orifices that scene has it in, a bit for each
-		bool dressed = false;  // it wore something over its body when it began
-		std::vector<BodyFluidsJet::Pulse> pulses;
-		size_t pulse = 0;
+		uint32_t state = CS_BODY_FLUIDS_RUNNING;
+		size_t released = 0;  // pulses that are over, or drops thrown
+		float volume = 0;     // let out so far, as squared radius times length
 		float clock = 0;
 		float sinceEmit = 0;
+		uint32_t within = 0;  // the interior cell or worldspace it was placed in
+		float prepareIn = 0;  // seconds until the bodies near it are looked for again
 		uint32_t strand = 0;  // being fed by the pulse in progress, or the pool; 0 for none
-		float pool = 0;       // pooled in the opening, as a squared radius
-		float pourAt = 0;     // pooled, it pours out at this much
-		float pourTo = -1;    // pouring, until this little is left; below 0 while it pools
+		float gathered = 0;   // of a pool, as a volume
+		float pourAt = 0;     // gathered, it pours out at this much
+		float pourTo = -1;    // pouring, until this little is left; below 0 while it gathers
 		float tipRadius = 0;  // drawn at the tip: the pool; 0 to draw the strand's last width there
 		float3 tip;           // this frame
 		float3 direction;
 		float3 previousTip, previousDirection;
-		float3 jetHeading;  // sampled once when the current rope leaves the tip
+		float3 jetHeading;  // sampled once when the current strand leaves the tip
 		float3 tipVelocity;
 		bool tipKnown = false;
+
+		bool Done() const { return state != CS_BODY_FLUIDS_RUNNING; }
+		/** @brief Where the tip was a share of the way through the frame. */
+		float3 NozzleAt(float a_share) const { return previousTip + (tip - previousTip) * a_share; }
+		/** @brief Which way it pointed then. */
+		float3 HeadingAt(float a_share) const
+		{
+			const float3 heading = previousDirection + (direction - previousDirection) * a_share;
+			return heading.LengthSquared() > 1e-4f ? heading / heading.Length() : direction;
+		}
 	};
+
+	// How a fluid behaves, with the settings worked in
+	struct Medium
+	{
+		float viscosity;
+		float cohesion;
+		float skinAdhesion;
+		float surfaceAdhesion;
+	};
+
+	/// Mirrored by BodyFluids.hlsli.
+	struct FluidLook
+	{
+		float3 pigment;
+		float density;
+		float roughness;
+		float opacity;
+		float lift;  // 1 where it only lightens what it lies on
+		float pad;
+	};
+	static_assert(sizeof(FluidLook) == 32);
 
 	/// Mirrored by Strand.hlsli.
 	struct StrandPoint
@@ -332,7 +338,7 @@ private:
 		uint32_t avoid = UINT32_MAX;
 		float avoidTexels = 0;
 		uint32_t skip = 0;  // films it does not land on, a bit for each
-		float facing = 0;   // above 0, it meets the skin nearest its path that faces back along it at least this much, not the first
+		float pad = 0;
 		float3 previous;
 		float rewind = 0.0f;
 	};
@@ -398,9 +404,6 @@ private:
 		std::vector<uint32_t> surveys;  // of the point on skin each survey is of
 		std::vector<uint32_t> films;    // the film each film number stood for
 		std::vector<float3> cameras;    // and the camera its atlas was drawn from
-		// Flights cast along a shaft for the opening of a load: their slot, the load's receiver and emitter, and
-		// where along the shaft they were cast from, in the world, and which way
-		std::vector<std::tuple<size_t, RE::FormID, RE::FormID, float3, float3>> openings;
 		std::vector<bool> probes;  // for each flight: a look at what a point already lies on
 		float3 camera;             // the flights' positions are relative to it
 		std::vector<RE::FormID> owners;  // the characters the mask numbered
@@ -421,7 +424,7 @@ private:
 		uint Merge;
 		float Taper;
 		uint Profile;
-		uint pad;
+		uint Fluid;
 	};
 	STATIC_ASSERT_ALIGNAS_16(SplatBufferData);
 	static_assert(sizeof(SplatBufferData) == 64);
@@ -451,8 +454,8 @@ private:
 	Film* FindFilm(RE::FormID a_actor, uint32_t a_part);
 	/** @brief The film a skin draw shows, or null; whether the draw is of that part's main shape. */
 	Film* FindFilm(const RE::BSRenderPass* a_pass, bool& o_main);
-	/** @brief Makes the film's map of fluid, if it has none yet. */
-	void EnsureHeight(Film& a_film);
+	/** @brief Makes a map of a film for the splat shader to write, all zeros. */
+	static std::unique_ptr<Texture2D> MakeMap(DXGI_FORMAT a_format, const char* a_name);
 	/**
 	 * @brief The shader in a slot, once it is made. The first call starts compiling it on another thread;
 	 * until that is done, and if it fails, this gives null. Nothing waits for a compile.
@@ -468,37 +471,41 @@ private:
 	ID3D11PixelShader* AtlasPixelShader();
 	ID3D11PixelShader* OwnerPixelShader();
 
+	/** @brief Starts what a client asked to start. */
+	void StartEmitter(const BodyFluidsClients::Start& a_start);
+	/** @brief Ends the emitters on a character, or all of them for 0, before they are done. */
+	void EndEmitters(RE::FormID a_actor);
+	/** @brief Removes the fluid on a character and the emitters on it; 0 for all there is. */
+	void ClearFluid(RE::FormID a_actor);
+	/** @brief Takes points out of their strands, which part there. */
+	void RemovePoints(const std::function<bool(const Point&)>& a_gone);
 	/**
-	 * @brief Starts a run of spurts from the actor's tip. False where it has none.
-	 * @param a_thread The OStim thread whose end stops it; -1 for none.
-	 * @param a_inside Orifices its scene has it in, a bit for each.
+	 * @brief Gives the bodies near a place films: skin needs one to be landed on, its atlas is how the landing is found.
+	 * @param a_evict Makes room for the player and for a_actor, where there is one, by dropping the films of others.
 	 */
-	bool StartEmitter(RE::Actor* a_actor, int a_thread = -1, uint32_t a_inside = 0);
-	/** @brief The orifices an OStim scene has a shaft in, a bit for each, from the scene's file. 0 where that is not known. */
-	uint32_t SceneOrifices(std::string a_scene) const;
-	/** @brief Has what a shaft lets out go into the receiver's orifice: a load already in that body takes the orifice as its opening. */
-	void Enter(RE::FormID a_emitter, RE::FormID a_receiver, int a_orifice);
-	/**
-	 * @brief Finds where each emitter's tip is this frame, and drops those that are done: those whose spurts
-	 * are over, whose scene has ended, or who have dressed since they began. One whose scene has it in another
-	 * body, and whose shaft goes in through that body's orifice, lets out into it.
-	 * @param a_ended OStim threads that ended since the last frame.
-	 */
-	void UpdateEmitters(float a_delta, std::span<const int> a_ended);
+	void PrepareBodies(const RE::Actor* a_actor, const float3& a_place, bool a_evict);
+	/** @brief Finds where each emitter's tip is this frame, reports on each, and drops those that are done. */
+	void UpdateEmitters(float a_delta);
+	/** @brief Writes how each fluid looks to the buffer the pixel shader reads. */
+	void UploadFluids();
+	/** @brief Binds what the pixel shader needs to tell fluids apart: the film's map of them, if it has one, and how each looks. */
+	void BindFluids(const Film* a_film) const;
+	/** @brief How a fluid behaves. */
+	Medium MediumOf(uint32_t a_fluid) const;
 	/** @brief Moves what a body holds along with it, where the body was put somewhere faster than it can move. */
 	void UpdateBodies(float a_delta);
-	/** @brief Adds what went in through skin from inside a body to what that body holds. */
-	void Hold(RE::FormID a_emitter, RE::FormID a_receiver, float a_volume);
-	/** @brief Lets what each body holds out where it went in, as the shaft is in or out. */
-	void UpdateLoads(float a_delta);
-	/** @brief Starts letting what a load holds back out of its opening, to pool there and pour out. */
-	Emitter& StartOutflow(const Load& a_load);
-	/** @brief Where a load's opening is now, in the world, and the way out of it. None until it is found, or while its bones are not. */
-	std::optional<std::pair<float3, float3>> OpeningNow(const Load& a_load) const;
-	/** @brief Lets one emitter out for a step: adds a point to the strand its pulse feeds, or, while its shaft is in another body, to what that holds. */
+	/** @brief Lets an emitter out for a step. */
 	void Emit(Emitter& a_emitter, float a_step, float a_frameShare);
-	/** @brief Lets a load's pool out for a step: once enough has pooled, it oozes out of the opening as a thread that hangs from the pool, and lets go of it once out. */
+	/** @brief Adds a point to the strand that the pulse in progress feeds. */
+	void Jet(Emitter& a_jet, float a_step, float a_frameShare);
+	/** @brief Gathers fluid in a pool. Once enough has, it oozes out as a thread that hangs from the pool, and lets go of it once out. */
 	void Pour(Emitter& a_pool, float a_step);
+	/** @brief Throws the drops of a burst that are due. */
+	void Throw(Emitter& a_burst, float a_frameShare);
+	/** @brief How much fluid a point stands for, as squared radius times length. */
+	static float Volume(const Point& a_point);
+	/** @brief Where there are too many points, drops the oldest strand that is no longer fed, or else the oldest point. */
+	void MakeRoom();
 	/** @brief Starts a strand the emitter feeds, empty until it lets something out. */
 	Strand& NewStrand(Emitter& a_emitter);
 	/** @brief Moves the strands on by one step. */
@@ -515,7 +522,6 @@ private:
 	static bool Lies(const Point& a_point) { return a_point.film || a_point.grounded; }
 	/** @brief Takes how a point lies from the normal of what it lies on, where that is not skin. */
 	static void Lie(Point& a_point, const float3& a_normal);
-	/** @brief Whether more of a point than clings to what it lies on would fall from there. */
 	/** @brief Moves a point lying on skin on by one step: it spreads and runs down the skin. */
 	void Creep(Point& a_point, float a_step);
 	/** @brief Lets a point go from the skin it lies on. */
@@ -588,14 +594,14 @@ private:
 	/** @brief Makes, or makes again at the size of the depth buffer, the mask of whose pixels are whose. */
 	void EnsureOwners();
 
-	/** @brief Lays a spurt's worth of fluid on the actor's body at a fixed place on its texture. */
+	/** @brief Lays some fluid on the actor's body at a fixed place on its texture. */
 	void PlaceTest(RE::Actor* a_actor);
 	/**
-	 * @brief Lays a spurt: a pool smeared along its heading, spatter, the strand and a run down the body.
+	 * @brief Lays what a strand leaves where it hits: a pool smeared along its heading, spatter, the strand and a run down the body.
 	 * @param a_down Direction down the body there, radians on the texture; none where the skin faces up or down.
 	 * @param a_toTexture Share of the texture a game unit spans there.
 	 */
-	void LaySpurt(std::vector<Splat>& a_pending, float2 a_center, float a_heading, std::optional<float> a_down, float a_toTexture);
+	void LaySplash(std::vector<Splat>& a_pending, float2 a_center, float a_heading, std::optional<float> a_down, float a_toTexture);
 	/**
 	 * @brief Lays a strand of fluid along a wandering path, thickening and thinning, with a lump at its end.
 	 * @param a_start Where the strand begins, on the body texture.
@@ -619,26 +625,16 @@ private:
 	float Random(float a_min, float a_max);
 
 	std::vector<Film> films;
-	std::atomic_bool resetPending = false;  // set by the game's thread, acted on where the films are used
 	Shader splatShader;
 	std::unique_ptr<ConstantBuffer> splatBuffer;
 
 	// Strands
 	std::vector<Strand> strands;
 	std::vector<Emitter> emitters;
-	std::vector<Load> loads;
 	std::unordered_map<RE::FormID, float3> bodies;  // where each body with a film was last frame
-	struct Climax
-	{
-		RE::FormID actor;
-		int thread;
-		uint32_t inside;  // orifices its scene has it in
-	};
-	// OStim's scene files, by lower-case scene id; listed once, on another thread
-	std::shared_future<std::unordered_map<std::string, std::filesystem::path>> sceneFiles;
-	std::mutex startMutex;
-	std::vector<Climax> starting;  // reported, to start emitting next frame
-	std::vector<int> ending;       // OStim threads that ended, to stop emitting next frame
+	BodyFluidsClients::Fluids fluids;                // by number
+	uint32_t fluidRevision = 0;
+	std::unique_ptr<StructuredBuffer> fluidLooks;
 	float clock = 0;                   // seconds the strands have been moved on by
 	double stepDebt = 0;               // time not yet made up for by whole steps
 	float frameDelta = 0;              // seconds this frame moved them on by

@@ -468,7 +468,7 @@ VS_OUTPUT StrandMain(uint vertexID : SV_VertexID, uint segment : SV_InstanceID)
 	vsout.WorldPosition = float4(vertex.Position, 1.0);
 	vsout.PreviousWorldPosition = float4(vertex.PreviousPosition, 1.0);
 	// The pixel shader has no use for a strand's vertex colour: it takes from it how clear of what it lies on
-	// the strand is there, whether it lies on something, whether that is skin, and how thick it is
+	// the strand is there, whether it lies on something, whether that is skin, and how thick it is of which fluid
 	vsout.Color = float4(vertex.Contact, vertex.OnSkin, vertex.OverSkin, vertex.Thickness);
 	vsout.FogParam = GetFogParam(vsout.Position);
 	// Nor for where it is in a model: it takes a position that stays with the fluid from that
