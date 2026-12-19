@@ -8,6 +8,7 @@
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
 #include "Menu.h"
+#include "Menu/HardwareCursor.h"
 #include "OrderIndependentTransparency.h"
 #include "PostProcessing.h"
 #include "ScreenshotFeature.h"
@@ -962,6 +963,9 @@ namespace
 	{
 		static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
 		{
+			// Suppressed or not, everything has drawn by now
+			HardwareCursor::EndFrame();
+
 			if (globals::features::hdrDisplay.IsPresentSuppressed())
 				return S_OK;
 

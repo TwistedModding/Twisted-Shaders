@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "CursorLoader.h"
+#include "HardwareCursor.h"
 #include "Menu.h"
 #include "Utils/Logging.h"
 
@@ -11,6 +12,7 @@ namespace Util::CursorLoader
 		struct LoadedCursor
 		{
 			ID3D11ShaderResourceView* texture = nullptr;
+			std::filesystem::path path;
 			ImVec2 size{};
 			ImVec2 hotspot{};
 
@@ -20,6 +22,7 @@ namespace Util::CursorLoader
 					texture->Release();
 					texture = nullptr;
 				}
+				path.clear();
 				size = {};
 				hotspot = {};
 			}
@@ -99,8 +102,23 @@ namespace Util::CursorLoader
 		return count;
 	}
 
+	std::optional<ImageSource> GetImageSource(ImGuiMouseCursor cursor)
+	{
+		const auto& loaded = g_cursors[static_cast<size_t>(cursor)];
+		if (!loaded.texture)
+			return std::nullopt;
+		return ImageSource{ loaded.path, loaded.hotspot };
+	}
+
+	float GetScale(const Menu& menu)
+	{
+		const float scale = menu.GetSettings().Theme.Cursor.Scale;
+		return (scale > 0.0f ? scale : 1.0f) * ImGui::GetStyle().MouseCursorScale;
+	}
+
 	void Shutdown()
 	{
+		HardwareCursor::ReleaseMenuImages();
 		for (auto& cursor : g_cursors) {
 			cursor.Release();
 		}
@@ -148,6 +166,7 @@ namespace Util::CursorLoader
 
 			auto& loaded = g_cursors[static_cast<size_t>(cursor)];
 			loaded.texture = srv;
+			loaded.path = path;
 			loaded.size = size;
 			loaded.hotspot = ImVec2(settings.HotspotX, settings.HotspotY);
 			++loadedCount;
@@ -189,7 +208,7 @@ namespace Util::CursorLoader
 
 		ImGui::SetMouseCursor(ImGuiMouseCursor_None);
 
-		const float scale = (theme.Cursor.Scale > 0.0f ? theme.Cursor.Scale : 1.0f) * ImGui::GetStyle().MouseCursorScale;
+		const float scale = GetScale(menu);
 		const ImVec2 drawSize{ loaded.size.x * scale, loaded.size.y * scale };
 		const ImVec2 hotspot{ loaded.hotspot.x * scale, loaded.hotspot.y * scale };
 		const ImVec2 pos{ io.MousePos.x - hotspot.x, io.MousePos.y - hotspot.y };

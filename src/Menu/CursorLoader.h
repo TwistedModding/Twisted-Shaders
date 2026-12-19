@@ -1,5 +1,9 @@
 #pragma once
 
+#include <filesystem>
+#include <imgui.h>
+#include <optional>
+
 class Menu;
 
 /** @brief Utilities for loading and rendering custom mouse cursor images. */
@@ -30,6 +34,19 @@ namespace Util::CursorLoader
 
 	/** @brief Returns the number of cursor image slots that have a loaded texture. */
 	int GetLoadedCount();
+
+	/** @brief Image file of a custom cursor and the pixel in it that points. */
+	struct ImageSource
+	{
+		std::filesystem::path path;
+		ImVec2 hotspot;
+	};
+
+	/** @brief Returns the image loaded for a cursor type, or nothing when the theme has none. */
+	std::optional<ImageSource> GetImageSource(ImGuiMouseCursor cursor);
+
+	/** @brief Returns the size multiplier for cursor images from the theme. */
+	float GetScale(const Menu& menu);
 
 	/** @brief Releases all loaded cursor textures and resets cursor state. */
 	void Shutdown();

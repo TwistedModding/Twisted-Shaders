@@ -6,6 +6,7 @@
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Menu/AdvancedSettingsRenderer.h"
+#include "Menu/HardwareCursor.h"
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
 #include "Presets/UnifiedPresetCatalog.h"
@@ -129,6 +130,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (errors.empty()) {
 				globals::OnDataLoaded();
 				State::RegisterSceneTransitions();
+				HardwareCursor::OnDataLoaded();
 				UnifiedPresetCatalog::GetSingleton().ShowBaselineConflicts();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();

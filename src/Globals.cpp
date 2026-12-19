@@ -64,6 +64,7 @@
 #include "Features/WindFeature.h"
 #include "HiZPyramid.h"
 #include "Menu.h"
+#include "Menu/HardwareCursor.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "TerrainHeightMap.h"
@@ -340,6 +341,8 @@ namespace globals
 			if (hr == S_OK) {
 				if (*globals::game::perFrame.get() == pResource)
 					globals::game::mappedFrameBuffer = pMappedResource;
+				if (This == globals::d3d::context)
+					HardwareCursor::OnMap(pResource, MapType, pMappedResource);
 			}
 			return hr;
 		}
@@ -358,6 +361,8 @@ namespace globals
 			if (*globals::game::perFrame.get() == pResource && globals::game::mappedFrameBuffer) {
 				CacheFramebuffer();
 			}
+			if (This == globals::d3d::context)
+				HardwareCursor::OnUnmap(pResource);
 			func(This, pResource, Subresource);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -367,5 +372,6 @@ namespace globals
 	{
 		stl::detour_vfunc<14, ID3D11DeviceContext_Map>(a_context);
 		stl::detour_vfunc<15, ID3D11DeviceContext_Unmap>(a_context);
+		HardwareCursor::InstallD3DHooks(a_context);
 	}
 }

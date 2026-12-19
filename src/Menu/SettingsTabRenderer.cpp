@@ -65,6 +65,7 @@ namespace
 		{ Ids::kStyling, "menu.settings.animation_speed", "Animation speed" },
 		{ Ids::kStyling, "menu.settings.feature_list_order", "Feature List Order" },
 		{ Ids::kStyling, "menu.settings.require_shift_to_dock", "Require Shift to Dock" },
+		{ Ids::kStyling, "menu.settings.hardware_cursor", "Hardware Cursor" },
 		{ Ids::kStyling, "menu.settings.tooltip_hover_delay", "Tooltip Hover Delay" },
 		{ Ids::kStyling, "menu.settings.warn_forced_settings", "Warn When Settings Are Forced" },
 		{ Ids::kStyling, "menu.settings.reset_window_layout", "Reset Window Layout" },
@@ -901,6 +902,10 @@ void SettingsTabRenderer::RenderInterfaceOptions()
 	if (Util::CheckboxTip(T("menu.settings.require_shift_to_dock", "Require Shift to Dock"), &globals::menu->GetSettings().RequireShiftToDock, T("menu.settings.require_shift_to_dock_tooltip", "When enabled, you must hold Shift while dragging to dock/snap windows. Prevents accidental docking."))) {
 		ImGui::GetIO().ConfigDockingWithShift = globals::menu->GetSettings().RequireShiftToDock;
 	}
+
+	Util::CheckboxTip(T("menu.settings.hardware_cursor", "Hardware Cursor"), &globals::menu->GetSettings().HardwareCursor, T("menu.settings.hardware_cursor_tooltip",
+																															   "Lets Windows move the mouse pointer in the game's menus, in this one and in most menus of other mods, so it stays smooth when the frame rate is low.\n"
+																															   "The pointer looks the same but moves at your Windows mouse speed. An animated pointer is shown as a still image."));
 
 	Util::SeparatorTextWithFont(T("menu.settings.section_tooltips_warnings", "Tooltips & Warnings"), Menu::FontRole::Subheading);
 

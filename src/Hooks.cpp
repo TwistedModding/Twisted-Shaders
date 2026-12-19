@@ -12,6 +12,7 @@
 #include "Globals.h"
 #include "Menu.h"
 #include "Menu/BackgroundBlur.h"
+#include "Menu/HardwareCursor.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
@@ -951,6 +952,8 @@ namespace Hooks
 			if (a_msg == WM_CLOSE) {
 				globals::OnGameWindowClose();
 			}
+			if (const auto result = HardwareCursor::HandleWindowMessage(a_hwnd, a_msg, a_wParam, a_lParam))
+				return *result;
 			return func(a_hwnd, a_msg, a_wParam, a_lParam);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -1375,6 +1378,8 @@ namespace Hooks
 
 		logger::info("Hooking WndProcHandler");
 		stl::write_thunk_call<RegisterClassA_Hook, 6>(REL::VariantID(75591, 77226, 0xDC4B90).address() + REL::VariantOffset(0x8E, 0x15C, 0x99).offset());
+
+		HardwareCursor::InstallHooks();
 
 		logger::info("Hooking BSShaderRenderTargets::Create");
 		stl::detour_thunk<BSShaderRenderTargets_Create>(REL::RelocationID(100458, 107175));

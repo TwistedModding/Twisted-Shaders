@@ -22,6 +22,7 @@
 #include "Menu.h"
 #include "Menu/CursorLoader.h"
 #include "Menu/FontAtlasState.h"
+#include "Menu/HardwareCursor.h"
 #include "Menu/SettingsTabRenderer.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
@@ -295,6 +296,7 @@ void OverlayRenderer::RenderOverlay(
 		io.ClearEventsQueue();
 		s_windowOverlapAlpha.clear();
 		EditorWindow::GetSingleton()->UpdateOpenState();
+		HardwareCursor::ShowMenuCursor(ImGuiMouseCursor_None);
 		return;
 	}
 
@@ -541,7 +543,9 @@ void OverlayRenderer::HandleABTesting()
 
 void OverlayRenderer::FinalizeImGuiFrame()
 {
-	if (auto* menu = Menu::GetSingleton();
+	if (HardwareCursor::ShowMenuCursor(ImGui::GetIO().MouseDrawCursor ? ImGui::GetMouseCursor() : ImGuiMouseCursor_None)) {
+		ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+	} else if (auto* menu = Menu::GetSingleton();
 		menu && menu->GetSettings().Theme.UseCustomCursor && Util::CursorLoader::GetLoadedCount() > 0) {
 		Util::CursorLoader::DrawCustomCursor(*menu);
 	}

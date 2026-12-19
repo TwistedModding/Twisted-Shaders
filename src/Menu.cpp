@@ -207,6 +207,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FeatureListSort,
 	SkipConstraintWarning,
 	RequireShiftToDock,
+	HardwareCursor,
 	UseResolutionFont,
 	Theme,
 	SelectedThemePreset)
