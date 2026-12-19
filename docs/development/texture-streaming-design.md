@@ -1,8 +1,12 @@
 # Engine texture streaming: design and recommendation
 
-Status: closed, 2026-11-30. The owner decided to leave texture streaming to SPS; nothing is
-implemented and nothing is planned. Kept as the record of why. No game launch was used; the game-side
-figures come from the logs of the session that was running on `C:\Twisted Skyrim` at the time.
+Status: implemented in `src/Features/VRAMSaver/TextureStream.cpp`, off by default, as a port of the streamer in
+[Skyrim Performance Solution](https://github.com/dnai92/skyrimPerformanceSolution) (GPL-3.0). It replaces the texture object,
+judges need by distance and runs only while video memory is short. The feedback pass below is not built.
+
+What follows is the investigation that came before it, 2026-11-30. Its recommendation not to build a streamer was for an
+instance that already ran Skyrim Performance Solution. The figures come from the logs of `C:\Twisted Skyrim` at that time.
+The SE 1.5.97 loader it lists as unknown is ID 75721.
 
 ## Recommendation
 
