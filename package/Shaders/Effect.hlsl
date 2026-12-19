@@ -1054,7 +1054,10 @@ OIT_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input)
 	} else
 #	endif
 	{
-#	if !defined(MOTIONVECTORS_NORMALS)
+#	if defined(DEFERRED) && defined(MEMBRANE) && !defined(ADDBLEND)
+		// Fogging each overlapping membrane compounds the fog applied by the scene composite.
+		fogMul.xyz = 1.0;
+#	elif !defined(MOTIONVECTORS_NORMALS)
 		float fogFactor = input.FogParam.w;
 		float3 fogColor = input.FogParam.xyz;
 #		if defined(IBL)

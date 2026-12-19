@@ -1036,7 +1036,7 @@ struct FurShells::Hooks
 		static void thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
 		{
 			auto& furShells = globals::features::furShells;
-			furShells.currentPass = { a_pass, a_technique, a_alphaTest, a_renderFlags };
+			furShells.currentPass = { a_pass, a_technique, a_alphaTest, a_renderFlags, globals::game::shadowState->GetRuntimeData().rasterStateCullMode };
 			func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 			furShells.currentPass.pass = nullptr;
 		}
@@ -1106,6 +1106,8 @@ void FurShells::OnBeforeBlendedDecals()
 	const auto savedAlphaBlendMode = runtime.alphaBlendMode;
 	const auto savedAlphaBlendWriteMode = runtime.alphaBlendWriteMode;
 	const auto savedDepthMode = runtime.depthStencilDepthMode;
+	const auto savedAlphaTestEnabled = runtime.alphaTestEnabled;
+	const auto savedCullMode = runtime.rasterStateCullMode;
 
 	runtime.alphaBlendMode = 0;
 	runtime.alphaBlendWriteMode = 1;
@@ -1113,12 +1115,24 @@ void FurShells::OnBeforeBlendedDecals()
 	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_BLEND);
 	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_DEPTH_MODE);
 
+	// The engine sets these per batch, outside RenderPassImmediately
+	const auto setBatchState = [&](bool a_alphaTest, uint32_t a_cullMode) {
+		runtime.alphaTestEnabled = a_alphaTest;
+		runtime.rasterStateCullMode = a_cullMode;
+		stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_TEST_REF);
+		stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RASTER_CULL_MODE);
+	};
+	const auto replay = [&](const std::vector<DeferredPass>& a_passes) {
+		for (const auto& deferred : a_passes) {
+			setBatchState(deferred.alphaTest, deferred.cullMode);
+			Hooks::BSBatchRenderer_RenderPassImmediately::func(deferred.pass, deferred.technique, deferred.alphaTest, deferred.renderFlags);
+		}
+	};
+
 	profiler->BeginPass("FurShells::ReplayPasses");
 	replaying = true;
-	for (const auto& deferred : deferredPasses)
-		Hooks::BSBatchRenderer_RenderPassImmediately::func(deferred.pass, deferred.technique, deferred.alphaTest, deferred.renderFlags);
-	for (const auto& deferred : deferredOverlayPasses)
-		Hooks::BSBatchRenderer_RenderPassImmediately::func(deferred.pass, deferred.technique, deferred.alphaTest, deferred.renderFlags);
+	replay(deferredPasses);
+	replay(deferredOverlayPasses);
 	replaying = false;
 	profiler->EndPass();
 	deferredPasses.clear();
@@ -1127,6 +1141,7 @@ void FurShells::OnBeforeBlendedDecals()
 	runtime.alphaBlendMode = savedAlphaBlendMode;
 	runtime.alphaBlendWriteMode = savedAlphaBlendWriteMode;
 	runtime.depthStencilDepthMode = savedDepthMode;
+	setBatchState(savedAlphaTestEnabled, savedCullMode);
 	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_BLEND);
 	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_DEPTH_MODE);
 }

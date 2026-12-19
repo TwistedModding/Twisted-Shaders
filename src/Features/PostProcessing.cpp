@@ -33,6 +33,15 @@ namespace
 	constexpr std::array kPointerButtons{ ImGuiMouseButton_Left, ImGuiMouseButton_Right, ImGuiMouseButton_Middle };
 	constexpr std::array kActivateKeys{ ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space, ImGuiKey_GamepadFaceDown };
 
+	// Pipeline shaders decode PreExposure from b5; an unbound slot reads 0 and freezes auto exposure.
+	void BindSharedData()
+	{
+		auto* context = globals::d3d::context;
+		ID3D11Buffer* buffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
+		context->CSSetConstantBuffers(5, 2, buffers);
+		context->PSSetConstantBuffers(5, 2, buffers);
+	}
+
 	/** @brief Continues the current line and moves the cursor so an item of @p width ends at the content's right edge. */
 	void RightAlignOnLine(float width)
 	{
@@ -357,16 +366,26 @@ void PostProcessing::ProcessSettings(json& o_json)
 
 	for (auto& feat : pipeline) {
 		if (feat && o_json.contains(feat->GetType())) {
-			if (!feat->IsAutoEnabled())
-				feat->enabled = o_json.value(feat->GetType(), json::object()).value("enabled", true);
-			json featSettings = o_json.value(feat->GetType(), json::object()).value("settings", json::object());
-			feat->LoadSettings(featSettings);
+			try {
+				if (!feat->IsAutoEnabled())
+					feat->enabled = o_json.value(feat->GetType(), json::object()).value("enabled", true);
+				json featSettings = o_json.value(feat->GetType(), json::object()).value("settings", json::object());
+				feat->LoadSettings(featSettings);
+			} catch (const json::exception& e) {
+				logger::warn("Failed to load Post Processing settings for {}: {}", feat->GetType(), e.what());
+				feat->RestoreDefaultSettings();
+			}
 		}
 	}
 
 	if (o_json.contains("cinematic_camera")) {
-		json camJson = o_json["cinematic_camera"];
-		cinematicCamera.LoadSettings(camJson);
+		try {
+			json camJson = o_json["cinematic_camera"];
+			cinematicCamera.LoadSettings(camJson);
+		} catch (const json::exception& e) {
+			logger::warn("Failed to load Post Processing cinematic camera settings: {}", e.what());
+			cinematicCamera.RestoreDefaultSettings();
+		}
 	} else {
 		cinematicCamera.RestoreDefaultSettings();
 	}
@@ -709,6 +728,7 @@ void PostProcessing::DrawBeforeUpscaling()
 	bool processing = false;
 
 	state->BeginPerfEvent("[Post Processing] Pre-Upscale");
+	BindSharedData();
 
 	// update auto-enabled features
 	for (auto& pipe : pipeline) {
@@ -772,6 +792,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 
 	auto gameTexMain = useMainCopy ? gameTexMainCopyRT : gameTexMainRT;
 	PostProcessFeature::TextureInfo lastTexColor = { REX::W32::AsReal(gameTexMain.texture), REX::W32::AsReal(gameTexMain.SRV) };
+	BindSharedData();
 	if (!BeginLinearProcessing(lastTexColor))
 		return sceneTarget;
 	auto gameTexMainAlt = useMainCopy ? gameTexMainRT : gameTexMainCopyRT;
@@ -985,12 +1006,14 @@ void PostProcessing::Prepass()
 
 	// Update gameISData
 	const auto ImageSpace = RE::ImageSpaceManager::GetSingleton();
+	if (!ImageSpace)
+		return;
 	const auto& iSRuntimeData = ImageSpace->GetRuntimeData();
 	imageSpaceManager->gameISData = iSRuntimeData.data;
 	if (const auto& overrideBaseData = iSRuntimeData.overrideBaseData) {
 		imageSpaceManager->gameISData.baseData = *overrideBaseData;
-	} else {
-		imageSpaceManager->gameISData.baseData = *iSRuntimeData.currentBaseData;
+	} else if (const auto& currentBaseData = iSRuntimeData.currentBaseData) {
+		imageSpaceManager->gameISData.baseData = *currentBaseData;
 	}
 }
 
