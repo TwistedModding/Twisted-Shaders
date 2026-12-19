@@ -5,6 +5,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/UI.h"
+#include "VRAMSaver/TextureStream.h"
 
 #include <DirectXTex.h>
 #include <dxgi1_4.h>
@@ -16,7 +17,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ShrinkIdleTargets,
 	PurgeCells,
 	ReserveMiB,
-	PurgeCooldownSeconds)
+	PurgeCooldownSeconds,
+	StreamTextures,
+	StreamOnlyWhenShort,
+	StreamMinEdge)
 
 namespace
 {
@@ -31,8 +35,12 @@ namespace
 	constexpr uint32_t kMaxCooldownSeconds = 1800;
 	constexpr uint32_t kMaxBackoff = 16;
 	constexpr uint64_t kUsefulPurgeBytes = 64ull << 20;
-	constexpr auto kCheckInterval = std::chrono::seconds(2);
+	constexpr auto kCheckInterval = std::chrono::milliseconds(250);
 	constexpr auto kPurgeSettleTime = std::chrono::seconds(10);
+	// How long texture streaming gets to free enough before cells are purged.
+	constexpr auto kStreamHeadStart = std::chrono::seconds(15);
+	constexpr std::array<uint32_t, 4> kStreamEdges{ 256, 512, 1024, 2048 };
+	constexpr std::array<const char*, kStreamEdges.size()> kStreamEdgeNames{ "256", "512", "1024", "2048" };
 
 	// Targets this mod reads, replaces or sizes its own resources from. Features cache their pointers
 	// and descriptions at setup, so these are never swapped. A feature that starts addressing another
@@ -409,6 +417,37 @@ namespace
 	}
 }
 
+namespace
+{
+	/// Lets go of the scene as soon as a loading screen opens, before the world behind it is taken apart.
+	struct LoadingScreenEvents : RE::BSTEventSink<RE::MenuOpenCloseEvent>
+	{
+		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+		{
+			if (a_event && a_event->opening && a_event->menuName == RE::LoadingMenu::MENU_NAME)
+				TextureStream::ReleaseScene();
+			return RE::BSEventNotifyControl::kContinue;
+		}
+	} loadingScreenEvents;
+}
+
+void VRAMSaver::PostPostLoad()
+{
+	TextureStream::InstallLoaderHook();
+}
+
+void VRAMSaver::DataLoaded()
+{
+	TextureStream::InstallTextureHook();
+	if (auto* ui = RE::UI::GetSingleton())
+		ui->AddEventSink<RE::MenuOpenCloseEvent>(&loadingScreenEvents);
+}
+
+void VRAMSaver::GameReset()
+{
+	TextureStream::ReleaseScene();
+}
+
 void VRAMSaver::PostSetupResources()
 {
 	if (settings.ShrinkIdleTargets)
@@ -430,15 +469,28 @@ void VRAMSaver::QueuePurge(Clock::time_point a_now)
 void VRAMSaver::Reset()
 {
 	const auto now = Clock::now();
-	if (now < nextCheck)
-		return;
-	nextCheck = now + kCheckInterval;
+	if (now >= nextCheck) {
+		nextCheck = now + kCheckInterval;
+		if (QueryVideoMemory(videoUsage, videoBudget))
+			UpdatePurge(now);
+	}
 
-	if (!QueryVideoMemory(videoUsage, videoBudget))
-		return;
+	TextureStream::Update({ .enabled = settings.StreamTextures,
+							  .onlyWhenShort = settings.StreamOnlyWhenShort,
+							  .minEdge = settings.StreamMinEdge,
+							  .reserve = static_cast<uint64_t>(settings.ReserveMiB) << 20 },
+		videoUsage, videoBudget);
+}
+
+void VRAMSaver::UpdatePurge(Clock::time_point a_now)
+{
+	if (videoBudget >= videoUsage + (static_cast<uint64_t>(settings.ReserveMiB) << 20))
+		shortSince = {};
+	else if (shortSince == Clock::time_point{})
+		shortSince = a_now;
 
 	if (purgePending) {
-		if (now < measureAt)
+		if (a_now < measureAt)
 			return;
 		purgePending = false;
 		const uint64_t freed = usageBeforePurge > videoUsage ? usageBeforePurge - videoUsage : 0;
@@ -449,17 +501,21 @@ void VRAMSaver::Reset()
 
 	if (!settings.PurgeCells || globals::state->IsMainOrLoadingMenuOpen())
 		return;
-	if (videoBudget >= videoUsage + (static_cast<uint64_t>(settings.ReserveMiB) << 20))
+	if (shortSince == Clock::time_point{})
 		return;
-	if (lastPurge != Clock::time_point{} && now - lastPurge < std::chrono::seconds(settings.PurgeCooldownSeconds) * backoff)
+	if (settings.StreamTextures && TextureStream::GetBlocker() == TextureStream::Blocker::None && a_now - shortSince < kStreamHeadStart)
+		return;
+	if (lastPurge != Clock::time_point{} && a_now - lastPurge < std::chrono::seconds(settings.PurgeCooldownSeconds) * backoff)
 		return;
 
 	logger::info("[VRAM Saver] {:.0f} of {:.0f} MiB in use; purging buffered cells", videoUsage / kMiB, videoBudget / kMiB);
-	QueuePurge(now);
+	QueuePurge(a_now);
 }
 
 void VRAMSaver::ClampSettings()
 {
+	if (std::ranges::find(kStreamEdges, settings.StreamMinEdge) == kStreamEdges.end())
+		settings.StreamMinEdge = Settings{}.StreamMinEdge;
 	settings.ReserveMiB = std::clamp(settings.ReserveMiB, kMinReserveMiB, kMaxReserveMiB);
 	settings.PurgeCooldownSeconds = std::clamp(settings.PurgeCooldownSeconds, kMinCooldownSeconds, kMaxCooldownSeconds);
 }
@@ -480,10 +536,68 @@ void VRAMSaver::SaveSettings(json& o_json)
 	o_json = settings;
 }
 
+void VRAMSaver::DrawStreamSettings()
+{
+	using TextureStream::Blocker;
+	const auto blocker = TextureStream::GetBlocker();
+	{
+		auto _ = Util::DisableGuard(blocker != Blocker::None);
+		ImGui::Checkbox(T(TKEY("stream_textures"), "Stream textures"), &settings.StreamTextures);
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("stream_textures_tooltip"), "Textures of far objects are held at a smaller size in video memory and reloaded from your files in the background as you come closer. Files are never changed. Menus, maps, distant terrain, sky, effects, books, grass, characters and what they wear always stay at full size.\n\nBased on Skyrim Performance Solution by dnai92."));
+	}
+	switch (blocker) {
+	case Blocker::PerformanceSolution:
+		ImGui::TextWrapped("%s", T(TKEY("stream_blocked_sps"), "Off: Skyrim Performance Solution is installed and streams textures itself."));
+		return;
+	case Blocker::TextureDownscaler:
+		ImGui::TextWrapped("%s", T(TKEY("stream_blocked_downscaler"), "Off: Texture Downscaler is installed, and the two together can turn textures black."));
+		return;
+	case Blocker::Unsupported:
+		ImGui::TextWrapped("%s", T(TKEY("stream_blocked_version"), "Off: not supported on this game version."));
+		return;
+	case Blocker::None:
+		break;
+	}
+	if (TextureStream::SharesWithFasterTextures())
+		ImGui::TextWrapped("%s", T(TKEY("stream_faster_textures"), "Faster Textures is installed. The textures it loads in two steps are left to it, so less can be freed here."));
+
+	if (settings.StreamTextures) {
+		ImGui::Checkbox(T(TKEY("stream_only_when_short"), "Only when video memory is short"), &settings.StreamOnlyWhenShort);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("stream_only_when_short_tooltip"), "Shrink textures only while less than the reserve is free, and grow them back once there is room. Turn this off to always shrink by distance."));
+		}
+
+		int edge = static_cast<int>(std::ranges::find(kStreamEdges, settings.StreamMinEdge) - kStreamEdges.begin());
+		if (ImGui::Combo(T(TKEY("stream_min_edge"), "Smallest texture size"), &edge, kStreamEdgeNames.data(), static_cast<int>(kStreamEdgeNames.size())))
+			settings.StreamMinEdge = kStreamEdges[edge];
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("stream_min_edge_tooltip"), "No texture is shrunk below this many pixels along its longer side."));
+		}
+	}
+
+	const auto& status = TextureStream::GetStatus();
+	if (settings.StreamTextures || status.reduced)
+		ImGui::Text(T(TKEY("stream_status"), "%u textures shrunk, %.0f MiB saved; %u reloaded, %u failed"), status.reduced, status.savedBytes / kMiB, status.reloaded, status.failed);
+}
+
 void VRAMSaver::DrawSettings()
 {
 	if (videoBudget)
 		ImGui::Text(T(TKEY("video_memory"), "Video memory: %.1f of %.1f GiB"), videoUsage / (kMiB * 1024.0), videoBudget / (kMiB * 1024.0));
+
+	{
+		auto _ = Util::DisableGuard(!settings.PurgeCells && !settings.StreamTextures);
+		int reserve = static_cast<int>(settings.ReserveMiB);
+		if (ImGui::SliderInt(T(TKEY("reserve"), "Reserve (MiB)"), &reserve, kMinReserveMiB, kMaxReserveMiB))
+			settings.ReserveMiB = static_cast<uint32_t>(reserve);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("reserve_tooltip"), "Video memory to keep free. Below this, far textures are shrunk first, if texture streaming is on, and buffered cells are released if that is not enough."));
+		}
+	}
+
+	DrawStreamSettings();
 
 	ImGui::Checkbox(T(TKEY("shrink_idle_targets"), "Hold idle render targets at one pixel"), &settings.ShrinkIdleTargets);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -500,9 +614,6 @@ void VRAMSaver::DrawSettings()
 	}
 	{
 		auto _ = Util::DisableGuard(!settings.PurgeCells);
-		int reserve = static_cast<int>(settings.ReserveMiB);
-		if (ImGui::SliderInt(T(TKEY("reserve"), "Reserve (MiB)"), &reserve, kMinReserveMiB, kMaxReserveMiB))
-			settings.ReserveMiB = static_cast<uint32_t>(reserve);
 		int cooldown = static_cast<int>(settings.PurgeCooldownSeconds);
 		if (ImGui::SliderInt(T(TKEY("purge_cooldown"), "Shortest time between purges (s)"), &cooldown, kMinCooldownSeconds, kMaxCooldownSeconds))
 			settings.PurgeCooldownSeconds = static_cast<uint32_t>(cooldown);

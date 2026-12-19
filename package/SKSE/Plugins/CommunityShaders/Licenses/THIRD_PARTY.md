@@ -4,14 +4,15 @@ Community Shaders is GPL-3.0 (see COPYING.txt) WITH the Modding Exception and GP
 
 ## Third-party code
 
-| Code                                                                                                                                  | Author          | License    | Notice                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ---------- | ---------------------------------------------------------------------------------- |
-| `Shaders/BloodSplatter.hlsl` (formatting changes only)                                                                                | Ilya Perapechka | MIT        | [LICENSE-Perapechka-MIT.txt](LICENSE-Perapechka-MIT.txt)                           |
-| Original code in `Shaders/{DistantTree,Effect,Lighting,Particle,RunGrass,Sky,Water}.hlsl` (modifications are GPL-3.0 with exceptions) | Ilya Perapechka | MIT        | [LICENSE-Perapechka-MIT.txt](LICENSE-Perapechka-MIT.txt), SPDX header in each file |
-| `Shaders/Common/Spherical Harmonics/SphericalHarmonics.hlsli`                                                                         | SebH            | MIT        | [LICENSE-SebH-MIT.txt](LICENSE-SebH-MIT.txt)                                       |
-| `Shaders/Common/FastMath.hlsli`                                                                                                       | Michal Drobot   | MIT        | Header in file                                                                     |
-| `Shaders/Common/Color.hlsli` (color conversion section)                                                                               | Google LLC      | Apache-2.0 | Header in file                                                                     |
-| `Shaders/Common/Color.hlsli` (Luma Framework adaptation)                                                                              | Filippo Tarpini | MIT        | Comment in file                                                                    |
+| Code                                                                                                                                        | Author          | License    | Notice                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ---------- | ---------------------------------------------------------------------------------- |
+| `Shaders/BloodSplatter.hlsl` (formatting changes only)                                                                                      | Ilya Perapechka | MIT        | [LICENSE-Perapechka-MIT.txt](LICENSE-Perapechka-MIT.txt)                           |
+| Original code in `Shaders/{DistantTree,Effect,Lighting,Particle,RunGrass,Sky,Water}.hlsl` (modifications are GPL-3.0 with exceptions)       | Ilya Perapechka | MIT        | [LICENSE-Perapechka-MIT.txt](LICENSE-Perapechka-MIT.txt), SPDX header in each file |
+| `Shaders/Common/Spherical Harmonics/SphericalHarmonics.hlsli`                                                                               | SebH            | MIT        | [LICENSE-SebH-MIT.txt](LICENSE-SebH-MIT.txt)                                       |
+| `Shaders/Common/FastMath.hlsli`                                                                                                             | Michal Drobot   | MIT        | Header in file                                                                     |
+| `Shaders/Common/Color.hlsli` (color conversion section)                                                                                     | Google LLC      | Apache-2.0 | Header in file                                                                     |
+| `Shaders/Common/Color.hlsli` (Luma Framework adaptation)                                                                                    | Filippo Tarpini | MIT        | Comment in file                                                                    |
+| `src/Features/VRAMSaver/TextureStream.cpp` (ported from [Skyrim Performance Solution](https://github.com/dnai92/skyrimPerformanceSolution)) | dnai92          | GPL-3.0    | Header in `TextureStream.h`                                                        |
 
 ## Inspired by
 

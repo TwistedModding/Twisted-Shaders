@@ -11,8 +11,11 @@
  * for one-pixel stand-ins and rebuilt at full size the first time something writes to them. A
  * target in use costs one texture creation; a target that is never used costs one pixel.
  *
- * Cell purge: when free video memory falls under a reserve, the cells the game keeps buffered but
- * is not drawing are released, on the main thread.
+ * Texture streaming: when free video memory falls under a reserve, the textures of far objects are
+ * held at a smaller size until the camera comes closer. See VRAMSaver/TextureStream.h.
+ *
+ * Cell purge: when that is not enough, the cells the game keeps buffered but is not drawing are
+ * released, on the main thread.
  */
 struct VRAMSaver : Feature
 {
@@ -28,13 +31,17 @@ struct VRAMSaver : Feature
 		return {
 			T("feature.vram_saver.description", "Releases video memory the game holds without using it."),
 			{ T("feature.vram_saver.key_feature_1", "Render targets nothing draws to are held at one pixel until first use"),
-				T("feature.vram_saver.key_feature_2", "Buffered cells are released when video memory runs short") }
+				T("feature.vram_saver.key_feature_2", "Buffered cells are released when video memory runs short"),
+				T("feature.vram_saver.key_feature_3", "Textures of far objects can be held at a smaller size until you come closer") }
 		};
 	}
 
+	void PostPostLoad() override;
+	void DataLoaded() override;
+	void GameReset() override;
 	/** @brief Swaps idle engine render targets for stand-ins, after every feature has set up. */
 	void PostSetupResources() override;
-	/** @brief Per frame: checks the video memory budget and queues a cell purge when it is short. */
+	/** @brief Per frame: streams textures, checks the video memory budget and queues a cell purge when it is short. */
 	void Reset() override;
 
 	void RestoreDefaultSettings() override;
@@ -48,6 +55,9 @@ struct VRAMSaver : Feature
 		bool PurgeCells = true;
 		uint32_t ReserveMiB = 1024;
 		uint32_t PurgeCooldownSeconds = 120;
+		bool StreamTextures = false;
+		bool StreamOnlyWhenShort = true;
+		uint32_t StreamMinEdge = 1024;
 	} settings;
 
 private:
@@ -55,10 +65,14 @@ private:
 
 	void ClampSettings();
 	void QueuePurge(Clock::time_point a_now);
+	void UpdatePurge(Clock::time_point a_now);
+	void DrawStreamSettings();
 
 	Clock::time_point nextCheck{};
 	Clock::time_point lastPurge{};
 	Clock::time_point measureAt{};
+	// When free video memory last fell under the reserve; unset while there is enough.
+	Clock::time_point shortSince{};
 	uint64_t videoUsage = 0;
 	uint64_t videoBudget = 0;
 	uint64_t usageBeforePurge = 0;
