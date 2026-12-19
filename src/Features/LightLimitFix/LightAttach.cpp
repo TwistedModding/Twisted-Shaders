@@ -3,6 +3,7 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LightLimitFix/LightAttachGate.h"
 #include "Globals.h"
+#include "ShaderCache.h"
 #include "State.h"
 #include "Utils/VersionedRelocation.h"
 
@@ -28,29 +29,82 @@ namespace LightAttach
 		std::atomic<bool> installed{ false };
 		std::uintptr_t plainLightVtable = 0;
 
+		// Set while the engine attaches the world's lights on this thread
+		thread_local bool attachingWorld = false;
+		bool skippingLists = false;
+
+		/** @brief Events of the current frame and of the one before. */
+		struct FrameCounter
+		{
+			std::atomic<std::uint32_t> current{ 0 };
+			std::uint32_t last = 0;
+			void Next() { last = current.exchange(0, std::memory_order_relaxed); }
+		};
+		FrameCounter skippedLists;
+		FrameCounter skippedWalks;
+		FrameCounter walks;
+		FrameCounter nanoseconds;
+
+		/** @brief Marks this thread as attaching lights of a_node for its lifetime. */
+		struct AttachScope
+		{
+			explicit AttachScope(const RE::ShadowSceneNode* a_node) :
+				previous(std::exchange(attachingWorld, skippingLists && a_node == globals::game::smState->shadowSceneNode[0])) {}
+			~AttachScope() { attachingWorld = previous; }
+			AttachScope(const AttachScope&) = delete;
+			AttachScope& operator=(const AttachScope&) = delete;
+			bool previous;
+		};
+
+		/** @brief The engine's per-frame light work for one scene: attaches new lights and drops removed ones. */
+		struct ProcessQueuedLights
+		{
+			static void thunk(RE::ShadowSceneNode* a_node, void* a_argument)
+			{
+				if (a_node == globals::game::smState->shadowSceneNode[0]) {
+					skippedLists.Next();
+					skippedWalks.Next();
+					walks.Next();
+					nanoseconds.Next();
+					const auto& feature = globals::features::lightLimitFix;
+					const bool skip = feature.loaded && feature.settings.EnableGPULighting && feature.settings.SkipSurfaceLightLists && globals::shaderCache->IsEnabled();
+					if (std::exchange(skippingLists, skip) && !skip) {
+						// The engine's own shaders need the lists that were skipped
+						for (const auto& light : a_node->GetRuntimeData().activeLights) {
+							if (light && light->light)
+								a_node->EnableLight(light.get());
+						}
+					}
+				}
+				ZoneScopedN("Light Attachment");
+				const auto start = std::chrono::steady_clock::now();
+				AttachScope scope(a_node);
+				func(a_node, a_argument);
+				nanoseconds.current.fetch_add(static_cast<std::uint32_t>(std::chrono::nanoseconds(std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
 		/** @brief Captures what the attach walk reads from the light and its scene node. */
 		LightAttachGate::Signature MakeSignature(RE::ShadowSceneNode& a_node, RE::BSLight& a_light)
 		{
-			LightAttachGate::Signature signature{};
-			std::size_t next = 0;
-			const auto append = [&](const auto& a_value) {
-				static_assert(sizeof(a_value) % sizeof(std::uint32_t) == 0);
-				std::memcpy(&signature[next], &a_value, sizeof(a_value));
-				next += sizeof(a_value) / sizeof(std::uint32_t);
-			};
+			// The engine detaches lights that are dimmer than this
+			constexpr float kUnlitFade = 0.05f;
 
-			RE::NiLight* niLight = a_light.light.get();
-			append(niLight);
+			LightAttachGate::Signature signature{};
+			auto* niLight = a_light.light.get();
+			signature.state[0] = reinterpret_cast<std::uintptr_t>(niLight);
+			signature.state[1] = reinterpret_cast<std::uintptr_t>(a_light.portalGraph);
+			signature.state[2] = reinterpret_cast<std::uintptr_t>(a_node.GetRuntimeData().portalGraph);
+			const auto& world = a_light.worldTranslate;
+			signature.reach = { world.x, world.y, world.z };
 			if (niLight) {
 				const auto& runtime = niLight->GetLightRuntimeData();
-				append(niLight->world.translate);
-				append(runtime.radius);
-				append(runtime.fade);
-				append(niLight->GetFlags());
+				const auto& position = niLight->world.translate;
+				signature.state[3] = niLight->GetFlags().underlying();
+				signature.state[4] = runtime.fade < kUnlitFade;
+				signature.reach = { world.x, world.y, world.z, position.x, position.y, position.z, runtime.radius.x, runtime.radius.y, runtime.radius.z };
 			}
-			append(a_light.worldTranslate);
-			append(a_light.portalGraph);
-			append(a_node.GetRuntimeData().portalGraph);
 			return signature;
 		}
 
@@ -58,9 +112,10 @@ namespace LightAttach
 		{
 			static void thunk(RE::ShadowSceneNode* a_node, RE::BSLight* a_light)
 			{
+				AttachScope scope(a_node);
 				auto& feature = globals::features::lightLimitFix;
 				// Cell loads reuse light addresses, so tracking restarts after every loading screen.
-				if (!feature.loaded || !feature.settings.SkipRedundantLightAttach || globals::state->isLoadingMenuOpen) {
+				if (!feature.loaded || !feature.settings.EnableGPULighting || !feature.settings.SkipRedundantLightAttach || globals::state->isLoadingMenuOpen) {
 					if (tracking.exchange(false)) {
 						std::lock_guard lock(trackerLock);
 						tracker.Clear();
@@ -94,9 +149,11 @@ namespace LightAttach
 					walk = tracker.ShouldWalk(a_light, before, frame, kRefreshFrames);
 				}
 				if (!walk) {
+					skippedWalks.current.fetch_add(1, std::memory_order_relaxed);
 					return;
 				}
 
+				walks.current.fetch_add(1, std::memory_order_relaxed);
 				func(a_node, a_light);
 				const auto after = MakeSignature(*a_node, *a_light);
 				std::lock_guard lock(trackerLock);
@@ -111,8 +168,23 @@ namespace LightAttach
 		return installed.load(std::memory_order_relaxed);
 	}
 
+	bool IsUnused(const RE::BSShaderProperty* a_property, RE::BSLight* a_light)
+	{
+		if (!attachingWorld || a_light->IsShadowLight() || a_property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSkinned) ||
+			a_property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
+			return false;
+		skippedLists.current.fetch_add(1, std::memory_order_relaxed);
+		return true;
+	}
+
+	Statistics GetStatistics()
+	{
+		return { skippedLists.last, walks.last, skippedWalks.last, nanoseconds.last / 1.0e6f };
+	}
+
 	void Install()
 	{
+		stl::detour_thunk<ProcessQueuedLights>(REL::RelocationID(99701, 106335));
 		const auto callSite = REL::Module::IsAE() ?
 		                          REL::RelocationID(99701, 106335).address() + kDynamicEnableCallOffset :
 		                          REL::Offset(REL::Module::IsVR() ? kVrPurgeEnableCallRva : kSePurgeEnableCallRva).address();

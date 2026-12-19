@@ -1,110 +1,101 @@
-#include "Common/FrameBuffer.hlsli"
-#include "LightLimitFix/Common.hlsli"
+// Lists the lights that touch each cluster. Every group first narrows the lights down to those that touch the box around
+// its clusters, then each cluster tests only these.
 
-cbuffer PerFrame : register(b0)
+#include "LightLimitFix/ClusterGrid.hlsli"
+
+StructuredBuffer<float4> LightBounds : register(t0);
+
+RWStructuredBuffer<uint> ClusterCounters : register(u0);
+RWStructuredBuffer<uint> LightIndexList : register(u1);
+RWStructuredBuffer<LightGrid> Grid : register(u2);
+
+#define GROUP_X 8
+#define GROUP_Y 8
+#define GROUP_Z 4
+#define GROUP_SIZE (GROUP_X * GROUP_Y * GROUP_Z)
+#define LIGHT_WORDS (MAX_LIGHTS / 32)
+
+groupshared uint groupLights[LIGHT_WORDS];
+groupshared uint groupLargest;
+groupshared uint groupOccupied;
+
+bool Touches(uint light, ViewBounds bounds)
 {
-	uint LightCount;
-	uint3 pad0;  // Padding for 16-byte alignment: 4 -> 16 bytes
-	uint4 ClusterSize;
+	const float4 sphere = LightBounds[light];
+	const float3 offset = clamp(sphere.xyz, bounds.low, bounds.high) - sphere.xyz;
+	return dot(offset, offset) <= sphere.w;
 }
 
-//references
-//https://github.com/pezcode/Cluster
-
-StructuredBuffer<ClusterAABB> clusters : register(t0);
-StructuredBuffer<Light> lights : register(t1);
-
-RWStructuredBuffer<uint> lightIndexCounter : register(u0);
-RWStructuredBuffer<uint> lightIndexList : register(u1);
-RWStructuredBuffer<LightGrid> lightGrid : register(u2);
-
-groupshared float4 sharedLightsVS[GROUP_SIZE];
-
-bool LightIntersectsCluster(float3 position, float radiusSquared, ClusterAABB cluster)
-{
-	float3 closest = max(cluster.minPoint.xyz, min(position, cluster.maxPoint.xyz));
-
-	float3 dist = closest - position;
-	return dot(dist, dist) <= radiusSquared;
-}
-
-[numthreads(NUMTHREAD_X, NUMTHREAD_Y, NUMTHREAD_Z)] void main(
-	uint3 groupId : SV_GroupID, uint3 dispatchThreadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex) {
-	if (groupIndex < LightCount) {
-		Light light = lights[groupIndex];
-		sharedLightsVS[groupIndex] = float4(FrameBuffer::WorldToView(light.positionWS.xyz), light.radius * light.radius);
+[numthreads(GROUP_X, GROUP_Y, GROUP_Z)] void main(uint3 groupId : SV_GroupID, uint3 cluster : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex) {
+	const uint wordCount = (LightCount + 31) / 32;
+	for (uint clear = groupIndex; clear < wordCount; clear += GROUP_SIZE)
+		groupLights[clear] = 0;
+	if (groupIndex == 0) {
+		groupLargest = 0;
+		groupOccupied = 0;
 	}
-
 	GroupMemoryBarrierWithGroupSync();
 
-	if (any(dispatchThreadId >= uint3(ClusterSize.x, ClusterSize.y, ClusterSize.z)))
-		return;
+	const uint3 groupFirst = groupId * uint3(GROUP_X, GROUP_Y, GROUP_Z);
+	const ViewBounds groupBounds = GetClusterBounds(groupFirst, min(groupFirst + uint3(GROUP_X, GROUP_Y, GROUP_Z), ClusterSize));
+	for (uint light = groupIndex; light < LightCount; light += GROUP_SIZE) {
+		if (Touches(light, groupBounds))
+			InterlockedOr(groupLights[light / 32], 1u << (light % 32));
+	}
+	GroupMemoryBarrierWithGroupSync();
 
-	uint visibleLightCount = 0;
-	uint visibleLightIndices[MAX_CLUSTER_LIGHTS];
-
-	uint clusterIndex = dispatchThreadId.x +
-	                    dispatchThreadId.y * ClusterSize.x +
-	                    dispatchThreadId.z * (ClusterSize.x * ClusterSize.y);
-
-	ClusterAABB cluster = clusters[clusterIndex];
-
-	for (uint i = 0; i < LightCount; i++) {
-		float4 lightVS = sharedLightsVS[i];
-
-		[branch] if (LightIntersectsCluster(lightVS.xyz, lightVS.w, cluster))
+	if (all(cluster < ClusterSize)) {
+		const ViewBounds bounds = GetClusterBounds(cluster, cluster + 1);
+		uint word;
+		uint count = 0;
+		[loop] for (word = 0; word < wordCount; ++word)
 		{
-			visibleLightIndices[visibleLightCount] = i;
-			visibleLightCount++;
-			if (visibleLightCount >= MAX_CLUSTER_LIGHTS)
-				break;
+			uint bits = groupLights[word];
+			[loop] while (bits)
+			{
+				const uint candidate = firstbitlow(bits);
+				bits &= bits - 1;
+				count += Touches(word * 32 + candidate, bounds) ? 1 : 0;
+			}
+		}
+
+		uint offset = 0;
+		if (count > 0) {
+			// The full demand, by which the list is grown
+			InterlockedAdd(ClusterCounters[COUNTER_INDICES], count);
+			InterlockedMax(groupLargest, count);
+			InterlockedAdd(groupOccupied, 1);
+
+			count = min(count, ClusterLightLimit);
+			InterlockedAdd(ClusterCounters[COUNTER_LISTED], count, offset);
+		}
+
+		uint capacity, stride;
+		LightIndexList.GetDimensions(capacity, stride);
+		count = min(count, capacity - min(offset, capacity));
+
+		LightGrid entry;
+		entry.offset = offset;
+		entry.lightCount = count;
+		Grid[cluster.x + ClusterSize.x * (cluster.y + ClusterSize.y * cluster.z)] = entry;
+
+		uint written = 0;
+		[loop] for (word = 0; word < wordCount && written < count; ++word)
+		{
+			uint bits = groupLights[word];
+			[loop] while (bits && written < count)
+			{
+				const uint candidate = word * 32 + firstbitlow(bits);
+				bits &= bits - 1;
+				if (Touches(candidate, bounds))
+					LightIndexList[offset + written++] = candidate;
+			}
 		}
 	}
 
-	uint offset = 0;
-	InterlockedAdd(lightIndexCounter[0], visibleLightCount, offset);
-
-	// The list holds an average budget per cluster; clamp to what remains.
-	uint capacity, stride;
-	lightIndexList.GetDimensions(capacity, stride);
-	visibleLightCount = min(visibleLightCount, capacity - min(offset, capacity));
-
-	for (uint j = 0; j < visibleLightCount; j++) {
-		lightIndexList[offset + j] = visibleLightIndices[j];
+	GroupMemoryBarrierWithGroupSync();
+	if (groupIndex == 0 && groupOccupied > 0) {
+		InterlockedMax(ClusterCounters[COUNTER_LARGEST_CLUSTER], groupLargest);
+		InterlockedAdd(ClusterCounters[COUNTER_OCCUPIED_CLUSTERS], groupOccupied);
 	}
-
-	LightGrid output = {
-		offset, visibleLightCount, 0, 0
-	};
-
-	lightGrid[clusterIndex] = output;
 }
-
-//https://www.3dgep.com/forward-plus/#Grid_Frustums_Compute_Shader
-/*
-function CullLights( L, C, G, I )
-    Input: A set L of n lights.
-    Input: A counter C of the current index into the global light index list.
-    Input: A 2D grid G of index offset and count in the global light index list.
-    Input: A list I of global light index list.
-    Output: A 2D grid G with the current tiles offset and light count.
-    Output: A list I with the current tiles overlapping light indices appended to it.
-
-1.  let t be the index of the current tile  ; t is the 2D index of the tile.
-2.  let i be a local light index list       ; i is a local light index list.
-3.  let f <- Frustum(t)                     ; f is the frustum for the current tile.
-
-4.  for l in L                      ; Iterate the lights in the light list.
-5.      if Cull( l, f )             ; Cull the light against the tile frustum.
-6.          AppendLight( l, i )     ; Append the light to the local light index list.
-
-7.  c <- AtomicInc( C, i.count )    ; Atomically increment the current index of the
-                                    ; global light index list by the number of lights
-                                    ; overlapping the current tile and store the
-                                    ; original index in c.
-
-8.  G(t) <- ( c, i.count )          ; Store the offset and light count in the light grid.
-
-9.  I(c) <- i                       ; Store the local light index list into the global
-                                    ; light index list.
-*/

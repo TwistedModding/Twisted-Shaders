@@ -103,6 +103,22 @@
             },
             { "profile": "ps_5_0", "entry": "PSColorGrading", "defines": ["TONEMAP_FUNC=Reinhard"] }
         ],
+        "GPUShadows/Caster.hlsl": [
+            { "profile": "vs_5_0", "defines": ["CASCADE"] },
+            { "profile": "vs_5_0", "defines": ["CASCADE", "ALPHA_TEST"] },
+            { "profile": "ps_5_0", "defines": ["CASCADE", "ALPHA_TEST"] },
+            { "profile": "vs_5_0", "defines": ["WINDOW_CASCADE"] },
+            { "profile": "ps_5_0", "defines": ["WINDOW_CASCADE"] },
+            { "profile": "vs_5_0", "defines": ["WINDOW_CASCADE", "ALPHA_TEST"] },
+            { "profile": "ps_5_0", "defines": ["WINDOW_CASCADE", "ALPHA_TEST"] },
+            { "profile": "vs_5_0", "defines": ["SPOT"] },
+            { "profile": "vs_5_0", "defines": ["SPOT", "ALPHA_TEST"] },
+            { "profile": "ps_5_0", "defines": ["SPOT", "ALPHA_TEST"] },
+            { "profile": "vs_5_0", "defines": ["PARABOLOID"] },
+            { "profile": "ps_5_0", "defines": ["PARABOLOID"] },
+            { "profile": "vs_5_0", "defines": ["PARABOLOID", "ALPHA_TEST"] },
+            { "profile": "ps_5_0", "defines": ["PARABOLOID", "ALPHA_TEST"] }
+        ],
         "VolumetricShadows/DownsampleShadowCS.hlsl": [
             { "defines": ["DOWNSAMPLE_SHADOW_MIP0"] },
             { "defines": ["DOWNSAMPLE_SHADOW_MIP1"] }

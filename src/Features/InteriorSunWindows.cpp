@@ -765,20 +765,32 @@ void InteriorSun::StartShadowCamera::thunk(RE::BSShaderAccumulator* accumulator,
 	func(accumulator, camera);
 }
 
-void InteriorSun::OnDraw()
+bool InteriorSun::BindWindowEntries()
 {
 	if (!renderThread || !windows.shadowPhase || windows.panes.empty())
-		return;
+		return false;
 	if (windows.failed || !IsCurrentTarget()) {
 		UnbindCaster();
-		return;
+		return false;
 	}
-	auto context = globals::d3d::context;
 	if (!windows.casterBound) {
 		auto srv = windows.current->srv.get();
-		context->PSSetShaderResources(kCasterSlot, 1, &srv);
+		globals::d3d::context->PSSetShaderResources(kCasterSlot, 1, &srv);
 		windows.casterBound = true;
 	}
+	return true;
+}
+
+const std::unordered_set<const RE::BSGeometry*>& InteriorSun::GetMappedPanes() const
+{
+	return windows.skippedCasters;
+}
+
+void InteriorSun::OnDraw()
+{
+	if (!BindWindowEntries())
+		return;
+	auto context = globals::d3d::context;
 	winrt::com_ptr<ID3D11PixelShader> bound;
 	context->PSGetShader(bound.put(), nullptr, nullptr);
 	if (!windows.overridePS || bound.get() != windows.overridePS)

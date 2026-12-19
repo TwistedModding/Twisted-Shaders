@@ -17,6 +17,8 @@
 #	include "Features/DeveloperTools.h"
 #	include "Features/RemoteControl/DevFlags.h"
 #	include "Features/RemoteControl/FrameRecorder.h"
+#	include "Features/GPUShadows.h"
+#	include "Features/LightLimitFix.h"
 #	include "Features/RemoteControl/NvPerf.h"
 #	include "Features/RenderDoc.h"
 #	include "Features/ScreenshotFeature.h"
@@ -372,6 +374,8 @@ namespace
 	 *         For `kind="state"`, includes plugin name and frame count.
 	 *         For `kind="profiler"`, includes GPU/CPU timing statistics and per-pass history samples.
 	 *         For `kind="shadercache"`, includes compilation status and task/failure counts.
+	 *         For `kind="gpushadows"`, includes GPU Shadows' counts for the last frame.
+	 *         For `kind="lights"`, includes Light Limit Fix's light, cluster and local shadow counts.
 	 */
 
 	json BuildInspectResult(const json& a_args)
@@ -453,7 +457,11 @@ namespace
 				{ "frame_count", EnqueuedFrame() },
 			};
 		}
-		return json{ { "error", "unknown kind" }, { "kind", kind }, { "supported", json::array({ "state", "shadercache", "profiler" }) } };
+		if (kind == "gpushadows")
+			return RunOnMainThread([] { return globals::features::gpuShadows.GetStatistics(); });
+		if (kind == "lights")
+			return RunOnMainThread([] { return globals::features::lightLimitFix.GetStatistics(); });
+		return json{ { "error", "unknown kind" }, { "kind", kind }, { "supported", json::array({ "state", "shadercache", "profiler", "gpushadows", "lights" }) } };
 	}
 
 	/**
@@ -979,7 +987,7 @@ namespace DevBenchBridge
 		dvb->RegisterTool("communityshaders.feature", featureDesc, &FeatureToolHandler, nullptr);
 
 		static constexpr const char* inspectDesc =
-			R"({"description":"Read non-feature Twisted Shaders engine state. Kind-dispatched; response is a JSON object. kind=state -> {plugin,frame_count}. kind=shadercache -> {compiling,standalonePending (on-demand compiles that compiling does not count),completedTasks,totalTasks,failedTasks,currentFailedCount,frame_count}. kind=profiler -> {frame:{ms,avgMs,p95Ms,p99Ms,samples,frameGeneration} (engine-frame wall clock; presents run ~2x when frameGeneration),totalGpuMs,totalCpuMs,frame_count,passes:[{name,gpuMs,gpuAvgMs,gpuP95Ms,gpuP99Ms,cpuMs,cpuAvgMs,gpuHistory:[...]}]}; optional filter param to match pass names.","readOnly":true,"inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["state","shadercache","profiler"]},"filter":{"type":"string"}},"required":["kind"]}})";
+			R"({"description":"Read non-feature Twisted Shaders engine state. Kind-dispatched; response is a JSON object. kind=state -> {plugin,frame_count}. kind=shadercache -> {compiling,standalonePending (on-demand compiles that compiling does not count),completedTasks,totalTasks,failedTasks,currentFailedCount,frame_count}. kind=profiler -> {frame:{ms,avgMs,p95Ms,p99Ms,samples,frameGeneration} (engine-frame wall clock; presents run ~2x when frameGeneration),totalGpuMs,totalCpuMs,frame_count,passes:[{name,gpuMs,gpuAvgMs,gpuP95Ms,gpuP99Ms,cpuMs,cpuAvgMs,gpuHistory:[...]}]}; optional filter param to match pass names. kind=gpushadows -> GPU Shadows' counts for the last frame: {active,lights,casters,batches,updates,residentRoots,instances,meshes,bytes}. kind=lights -> Light Limit Fix counts: {lights,clusters,attach,shadows}.","readOnly":true,"inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["state","shadercache","profiler","gpushadows","lights"]},"filter":{"type":"string"}},"required":["kind"]}})";
 		dvb->RegisterTool("communityshaders.inspect", inspectDesc, &InspectToolHandler, nullptr);
 
 		static constexpr const char* shadercacheDesc =

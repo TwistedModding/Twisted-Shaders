@@ -148,7 +148,7 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, floa
 		LightLimitFix::LocalShadowData data = EngineLocalShadows[light.shadowLightIndex];
 		if (data.Params.y <= 0.0f)
 			return 0.0f;
-		return LightLimitFix::GetLocalShadow(EngineLocalShadowMaps, LinearSampler, data, (uint)data.Params2.z, positionWS, FrameBuffer::CameraPosAdjust.xyz, towardLight, false, noise, data.Params2.w, 1u, 0.0f);
+		return LightLimitFix::GetLocalShadow(EngineLocalShadowMaps, LinearSampler, data, positionWS, FrameBuffer::CameraPosAdjust.xyz, towardLight, false, noise, 1u, 0.0f);
 	}
 	return (light.lightFlags & LightLimitFix::LightFlags::ShadowCaster) ? 0.0f : 1.0f;
 }
@@ -184,7 +184,7 @@ float3 AccumulateLocalLightScattering(
 		return 0.0f.xxx;
 
 	LightLimitFix::LightGrid grid = LightLimitFix::lightGrid[clusterIndex];
-	uint lightCount = min(grid.lightCount, (uint)MAX_CLUSTER_LIGHTS);
+	uint lightCount = grid.lightCount;
 
 	float cornerViewDepth;
 	float3 cellCornerWS = ExponentialHeightFog::ComputeCellWorldPosition(coord + uint3(1, 1, 1), cellOffset, cornerViewDepth);

@@ -103,7 +103,7 @@ namespace SharedData
 		uint EnableLocalShadows;
 		uint LocalShadowSamples;
 		float LocalShadowFilterRadius;
-		float LocalShadowTexelSize;
+		float pad0;
 	};
 
 	struct WetnessEffectsSettings

@@ -1,6 +1,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
+#include "Common/ShadowBias.hlsli"
 #include "Common/SharedData.hlsli"
 
 #include "Common/Game.hlsli"
@@ -22,15 +23,16 @@ namespace LightLimitFix
 	};
 
 	StructuredBuffer<Light> lights : register(t35);
-	StructuredBuffer<uint> lightList : register(t36);       //MAX_CLUSTER_LIGHTS * 16^3
-	StructuredBuffer<LightGrid> lightGrid : register(t37);  //16^3
+	StructuredBuffer<uint> lightList : register(t36);
+	StructuredBuffer<LightGrid> lightGrid : register(t37);
 
 	struct LocalShadowData
 	{
 		column_major float4x4 ShadowProj;
 		float4 Params;   // x: 0 spot / 1 hemisphere / 2 omni, y: radius (<= 0 = no data), z: depth bias, w: fade-in
-		float4 Params2;  // x: spot cone falloff exponent, y: skinned receiver offset toward the light
+		float4 Params2;  // x: spot cone falloff exponent, y: skinned receiver offset toward the light, z: array slice, w: one texel of the map
 		float4 Origin;
+		float4 Tile;  // xy: where the map starts in its slice, z: the share of the slice's side it takes
 	};
 
 	StructuredBuffer<LocalShadowData> LocalShadows : register(t102);
@@ -98,11 +100,13 @@ namespace LightLimitFix
 	}
 
 	/** @brief Bilinear PCF tap equivalent to SampleCmpLevelZero; the host shaders have no comparison sampler bound, so this uses Gather. */
-	float SampleLocalShadowTap(Texture2DArray<float> shadowMaps, SamplerState samp, uint slice, float2 uv, float receiverDepth, float texel)
+	float SampleLocalShadowTap(Texture2DArray<float> shadowMaps, SamplerState samp, LocalShadowData data, float2 uv, float receiverDepth)
 	{
+		const float texel = data.Params2.w;
 		float2 texelPosition = uv / texel - 0.5;
 		float2 weight = frac(texelPosition);
-		float4 lit = float4(shadowMaps.GatherRed(samp, float3((floor(texelPosition) + 1.0) * texel, slice)) >= receiverDepth);
+		float2 gatherUV = (floor(texelPosition) + 1.0) * texel * data.Tile.z + data.Tile.xy;
+		float4 lit = float4(shadowMaps.GatherRed(samp, float3(gatherUV, data.Params2.z)) >= receiverDepth);
 		return lerp(lerp(lit.w, lit.z, weight.x), lerp(lit.x, lit.y, weight.x), weight.y);
 	}
 
@@ -122,16 +126,17 @@ namespace LightLimitFix
 		return clamped;
 	}
 
-	float SampleLocalShadowPCF(Texture2DArray<float> shadowMaps, SamplerState samp, uint slice, float2 uv, float receiverDepth, float noise, float2 clampMin, float2 clampMax, float texel, uint sampleCount, float radiusUV,
+	float SampleLocalShadowPCF(Texture2DArray<float> shadowMaps, SamplerState samp, LocalShadowData data, float2 uv, float receiverDepth, float noise, float2 clampMin, float2 clampMax, uint sampleCount, float radiusUV,
 		bool paraboloid = false, bool omni = false, bool lowerHalf = false)
 	{
+		const float texel = data.Params2.w;
 		float shadow = 0.0;
 		// One texel inside the rim; omni halves are half as tall, so a texel spans twice as much of q.y
 		const float rimRadius = 1.0 - (omni ? 4.0 : 2.0) * texel;
 		[branch] if (sampleCount <= 1)
 		{
 			float2 tapUV = paraboloid ? ClampToParaboloidRim(uv, omni, lowerHalf, rimRadius) : uv;
-			shadow = SampleLocalShadowTap(shadowMaps, samp, slice, clamp(tapUV, clampMin, clampMax), receiverDepth, texel);
+			shadow = SampleLocalShadowTap(shadowMaps, samp, data, clamp(tapUV, clampMin, clampMax), receiverDepth);
 		}
 		else
 		{
@@ -143,17 +148,29 @@ namespace LightLimitFix
 				float2 tapUV = uv + mul(Random::SpiralSampleOffsets8[i], rotationMatrix) * radiusUV;
 				if (paraboloid)
 					tapUV = ClampToParaboloidRim(tapUV, omni, lowerHalf, rimRadius);
-				sum += SampleLocalShadowTap(shadowMaps, samp, slice, clamp(tapUV, clampMin, clampMax), receiverDepth, texel);
+				sum += SampleLocalShadowTap(shadowMaps, samp, data, clamp(tapUV, clampMin, clampMax), receiverDepth);
 			}
 			shadow = sum * (stride == 1 ? 0.125 : 0.25);
 		}
 		return shadow;
 	}
 
-	// position is relative to eyePosition; each cached projection is relative to its own Origin.
-	// Shadow behind a hemisphere light; Skyrim's vanilla mask leaves it lit.
-	float GetLocalShadow(Texture2DArray<float> shadowMaps, SamplerState samp, LocalShadowData data, uint slice, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise, float texel, uint sampleCount, float radiusUV, float backHalfShadow = 1.0)
+	// How far footprintUV of the map reaches in the world at the receiver. A spot map spans w over the
+	// length of its first row per unit of NDC, and a paraboloid distance * 2 * (1 + cos) per unit of UV.
+	// An omni map stacks its two halves, so each has half the height.
+	float GetLocalShadowFootprint(float4x4 shadowProj, uint shadowType, float4 positionLS, float footprintUV)
 	{
+		const float spot = 2.0 * abs(positionLS.w) / max(length(shadowProj[0].xyz), 1e-8);
+		const float paraboloid = 2.0 * (length(positionLS.xyz) + abs(positionLS.z)) * (shadowType == LOCAL_SHADOW_TYPE_OMNI ? 2.0 : 1.0);
+		return footprintUV * (shadowType == LOCAL_SHADOW_TYPE_SPOT ? spot : paraboloid);
+	}
+
+	// position is relative to eyePosition; each cached projection is relative to its own Origin.
+	// backHalfShadow is the shadow behind a hemisphere light; Skyrim's vanilla mask leaves it lit.
+	// geometricNormal is the receiver's, or zero for one that has no surface.
+	float GetLocalShadow(Texture2DArray<float> shadowMaps, SamplerState samp, LocalShadowData data, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise, uint sampleCount, float radiusUV, float backHalfShadow = 1.0, float3 geometricNormal = 0.0)
+	{
+		const float texel = data.Params2.w;
 		float rawShadow = 1.0;
 		float fade = 0.0;
 
@@ -163,6 +180,11 @@ namespace LightLimitFix
 			const uint shadowType = (uint)data.Params.x;
 			float3 shadowPosition = position + (eyePosition - data.Origin.xyz) + towardLight * (skinnedReceiver ? data.Params2.y : 0.0);
 			float4 positionLS = mul(data.ShadowProj, float4(shadowPosition, 1.0));
+
+			const float footprintUV = 1.5 * texel + (sampleCount > 1 ? radiusUV : 0.0);
+			const float footprint = GetLocalShadowFootprint(data.ShadowProj, shadowType, positionLS, footprintUV);
+			shadowPosition += ShadowBias::GetOffset(geometricNormal, towardLight, footprint);
+			positionLS = mul(data.ShadowProj, float4(shadowPosition, 1.0));
 
 			[branch] if (shadowType == LOCAL_SHADOW_TYPE_SPOT)
 			{
@@ -176,7 +198,7 @@ namespace LightLimitFix
 						float2 uv = positionLS.xy * 0.5 + 0.5;
 						float receiverDepth = positionLS.z - data.Params.z;
 						float spotFalloff = saturate(1.0 - pow(length(positionLS.xy), data.Params2.x));
-						rawShadow = SampleLocalShadowPCF(shadowMaps, samp, slice, uv, receiverDepth, noise, texel, 1.0 - texel, texel, sampleCount, radiusUV) * spotFalloff;
+						rawShadow = SampleLocalShadowPCF(shadowMaps, samp, data, uv, receiverDepth, noise, texel, 1.0 - texel, sampleCount, radiusUV) * spotFalloff;
 					}
 				}
 			}
@@ -202,7 +224,7 @@ namespace LightLimitFix
 					}
 
 					float receiverDepth = saturate(length(positionLS.xyz) / data.Params.y) - data.Params.z;
-					rawShadow = SampleLocalShadowPCF(shadowMaps, samp, slice, uv, receiverDepth, noise, clampMin, clampMax, texel, sampleCount, radiusUV, true, omni, lowerHalf);
+					rawShadow = SampleLocalShadowPCF(shadowMaps, samp, data, uv, receiverDepth, noise, clampMin, clampMax, sampleCount, radiusUV, true, omni, lowerHalf);
 				}
 				else
 				{
@@ -214,19 +236,19 @@ namespace LightLimitFix
 		return lerp(1.0, rawShadow, fade);
 	}
 
-	float GetLocalShadow(SamplerState samp, uint slice, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise, float backHalfShadow = 1.0)
+	float GetLocalShadow(SamplerState samp, uint index, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise, float backHalfShadow = 1.0, float3 geometricNormal = 0.0)
 	{
-		return GetLocalShadow(LocalShadowMaps, samp, LocalShadows[slice], slice, position, eyePosition, towardLight, skinnedReceiver, noise,
-			SharedData::lightLimitFixSettings.LocalShadowTexelSize, SharedData::lightLimitFixSettings.LocalShadowSamples, SharedData::lightLimitFixSettings.LocalShadowFilterRadius, backHalfShadow);
+		return GetLocalShadow(LocalShadowMaps, samp, LocalShadows[index], position, eyePosition, towardLight, skinnedReceiver, noise,
+			SharedData::lightLimitFixSettings.LocalShadowSamples, SharedData::lightLimitFixSettings.LocalShadowFilterRadius, backHalfShadow, geometricNormal);
 	}
 
 	// For receivers that skip a caster until it is cached: fades in the whole light, not just its shadow.
-	float GetLocalShadowWithLightFade(SamplerState samp, uint slice, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise, float backHalfShadow = 1.0)
+	float GetLocalShadowWithLightFade(SamplerState samp, uint index, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise, float backHalfShadow = 1.0)
 	{
-		LocalShadowData data = LocalShadows[slice];
+		LocalShadowData data = LocalShadows[index];
 		const float fadeIn = data.Params.w;
 		data.Params.w = 1.0;
-		return fadeIn * GetLocalShadow(LocalShadowMaps, samp, data, slice, position, eyePosition, towardLight, skinnedReceiver, noise,
-							SharedData::lightLimitFixSettings.LocalShadowTexelSize, SharedData::lightLimitFixSettings.LocalShadowSamples, SharedData::lightLimitFixSettings.LocalShadowFilterRadius, backHalfShadow);
+		return fadeIn * GetLocalShadow(LocalShadowMaps, samp, data, position, eyePosition, towardLight, skinnedReceiver, noise,
+							SharedData::lightLimitFixSettings.LocalShadowSamples, SharedData::lightLimitFixSettings.LocalShadowFilterRadius, backHalfShadow);
 	}
 }

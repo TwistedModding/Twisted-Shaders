@@ -1,6 +1,7 @@
 #include "LightLimitFix.h"
 #include "CSEditor/EditorWindow.h"
 #include "Effects11.h"
+#include "GPUShadows.h"
 #include "LightLimitFix/Common.h"
 #include "LightLimitFix/LightAttach.h"
 #include "LinearLighting.h"
@@ -32,9 +33,50 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LocalShadowSamples,
 	LocalShadowFilterScale,
 	ShadowNormalOffset,
-	SkipRedundantLightAttach)
+	EnableGPULighting,
+	SkipRedundantLightAttach,
+	SkipSurfaceLightLists,
+	LocalShadowMemory,
+	LocalShadowStillMemory,
+	LocalShadowUpdates)
 
-static constexpr uint CLUSTER_MAX_LIGHTS = 128;
+namespace
+{
+	eastl::unique_ptr<Buffer> MakeStructuredBuffer(uint32_t a_stride, uint32_t a_count, bool a_writable, const char* a_name)
+	{
+		D3D11_BUFFER_DESC desc{};
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (a_writable ? D3D11_BIND_UNORDERED_ACCESS : 0);
+		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+		desc.StructureByteStride = a_stride;
+		desc.ByteWidth = a_stride * a_count;
+		auto buffer = eastl::make_unique<Buffer>(desc, nullptr, a_name);
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srvDesc.Buffer.NumElements = a_count;
+		buffer->CreateSRV(srvDesc);
+		if (a_writable) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+			uavDesc.Buffer.NumElements = a_count;
+			buffer->CreateUAV(uavDesc);
+		}
+		return buffer;
+	}
+
+	/** @brief Uploads a run of elements of a_data into the same place of a default usage buffer. */
+	template <class T>
+	void UploadElements(const Buffer& a_buffer, const T* a_data, uint32_t a_first, uint32_t a_count)
+	{
+		if (!a_count)
+			return;
+		const D3D11_BOX box{ static_cast<UINT>(a_first * sizeof(T)), 0, 0, static_cast<UINT>((a_first + a_count) * sizeof(T)), 1, 1 };
+		globals::d3d::context->UpdateSubresource(a_buffer.resource.get(), 0, &box, a_data + a_first, 0, 0);
+	}
+}
 
 /** @brief Returns the index of the largest option not above a_value, or 0 when every option is above it. Options must be ascending. */
 template <size_t N>
@@ -55,27 +97,58 @@ void LightLimitFix::DrawLocalShadowSettings()
 	ImGui::Checkbox(T(TKEY("enable_local_shadows"), "(Experimental) Enable Local Light Shadows"), &settings.EnableLocalShadows);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_local_shadows_tooltip"),
-							  "Keeps a cache of the shadow maps the game renders for shadow-casting lights and rotates which lights the game renders each frame.\n"
-							  "More than four lights can cast shadows at once at the same rendering cost as vanilla. Lights with characters inside their radius are refreshed every frame, nearest to the camera first."));
+							  "Keeps the shadow maps of shadow-casting point and spot lights in an atlas, so far more than four lights can cast shadows at once.\n"
+							  "A map is only rendered again when its light, a character near it or anything else in it moves. Focus shadows on the player from spot lights are not drawn while this is on."));
 	}
 
 	if (settings.EnableLocalShadows && !localShadowHooksInstalled)
 		ImGui::TextColored(globals::menu->GetTheme().StatusPalette.RestartNeeded, "%s", T(TKEY("local_shadows_restart_to_enable"), "Requires restart to enable Local Light Shadows."));
 
 	if (settings.EnableLocalShadows) {
-		const uint64_t slotsMegabytes = (settings.LocalShadowSlots * GetLocalShadowSlotBytes(localShadowCacheResolution, localShadowCacheFormat)) >> 20;
-		const std::string slotsFormat = localShadowCacheResolution ? std::vformat(T(TKEY("local_shadow_slots_format"), "%d ({} MB)"), std::make_format_args(slotsMegabytes)) : "%d";
-		ImGui::SliderInt(T(TKEY("local_shadow_slots"), "Shadow Cache Slots"), (int*)&settings.LocalShadowSlots, MIN_LOCAL_SHADOW_SLOTS, MAX_LOCAL_SHADOW_SLOTS, slotsFormat.c_str(), ImGuiSliderFlags_AlwaysClamp);
+		if (localShadowHooksInstalled && !localShadowsManageable)
+			Util::Text::WrappedWarning("%s", T(TKEY("local_shadows_limited"), "SPS Texture Streaming or Faster Shadows handles the game's own shadow maps, so each frame can only renew as many maps as the game renders itself."));
+
+		ImGui::SliderInt(T(TKEY("local_shadow_slots"), "Shadow-Casting Lights"), (int*)&settings.LocalShadowSlots, MIN_LOCAL_SHADOW_SLOTS, MAX_LOCAL_SHADOW_SLOTS, "%d", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("local_shadow_slots_tooltip"), "Maximum number of lights that can hold a cached shadow map at the same time. Each slot costs video memory at the cache resolution."));
+			ImGui::Text("%s", T(TKEY("local_shadow_slots_tooltip"), "The most lights that can hold a shadow map at the same time."));
+		}
+
+		{
+			Util::DisableGuard limited(localShadowHooksInstalled && !localShadowsManageable);
+			ImGui::SliderInt(T(TKEY("local_shadow_updates"), "Shadow Map Updates per Frame"), (int*)&settings.LocalShadowUpdates, 1, MAX_LOCAL_SHADOW_UPDATES, "%d", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("local_shadow_updates_tooltip"), "The most shadow maps rendered in one frame. Lights with movement near them go first. Higher values keep more moving shadows smooth at a higher cost in busy scenes."));
+			}
+		}
+
+		// Dragging would recreate the atlas at every step
+		const auto holdWhileEditing = [this] {
+			if (ImGui::IsItemDeactivatedAfterEdit())
+				localShadowMemoryEditing = false;
+			else if (ImGui::IsItemActive())
+				localShadowMemoryEditing = true;
+		};
+		ImGui::SliderInt(T(TKEY("local_shadow_memory"), "Shadow Map Memory"), (int*)&settings.LocalShadowMemory, MIN_LOCAL_SHADOW_MEMORY, MAX_LOCAL_SHADOW_MEMORY, T(TKEY("megabytes_format"), "%d MB"), ImGuiSliderFlags_AlwaysClamp);
+		holdWhileEditing();
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("local_shadow_memory_tooltip"), "Video memory for the shadow maps. Lights that cover less of the screen get smaller maps that look just as sharp. When the memory still runs out, every map is made smaller, which the Debug section shows."));
+		}
+
+		{
+			Util::DisableGuard limited(localShadowHooksInstalled && !(localShadowsManageable && globals::features::gpuShadows.loaded));
+			ImGui::SliderInt(T(TKEY("local_shadow_still_memory"), "Still Shadow Memory"), (int*)&settings.LocalShadowStillMemory, 0, MAX_LOCAL_SHADOW_STILL_MEMORY, T(TKEY("megabytes_format"), "%d MB"), ImGuiSliderFlags_AlwaysClamp);
+			holdWhileEditing();
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("local_shadow_still_memory_tooltip"), "Extra video memory that keeps the shadows of objects that stay put, so lights with movement near them only draw what moves. The shadows look the same either way. Needs GPU Shadows. 0 turns this off."));
+			}
 		}
 
 		const char* resolutionOptions[] = { T(TKEY("local_shadow_resolution_match_game"), "Match Game"), "512", "1024", "2048" };
 		int resolutionIndex = settings.LocalShadowResolution == 0 ? 0 : 1 + FindOptionIndex(LOCAL_SHADOW_RESOLUTION_OPTIONS, settings.LocalShadowResolution);
-		if (ImGui::Combo(T(TKEY("local_shadow_resolution"), "Shadow Cache Resolution"), &resolutionIndex, resolutionOptions, static_cast<int>(std::size(resolutionOptions))))
+		if (ImGui::Combo(T(TKEY("local_shadow_resolution"), "Shadow Map Resolution"), &resolutionIndex, resolutionOptions, static_cast<int>(std::size(resolutionOptions))))
 			settings.LocalShadowResolution = resolutionIndex == 0 ? 0u : LOCAL_SHADOW_RESOLUTION_OPTIONS[resolutionIndex - 1];
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("local_shadow_resolution_tooltip"), "Resolution of each cached shadow map. Match Game uses the shadow map resolution from the game INI, the same detail as the game's own shadow-casting lights. Lower values save video memory but soften shadows."));
+			ImGui::Text("%s", T(TKEY("local_shadow_resolution_tooltip"), "Resolution of the largest shadow maps. Match Game uses the shadow map resolution from the game INI, the same detail as the game's own shadow-casting lights. Lower values save video memory but soften shadows."));
 		}
 
 		static const char* sampleOptions[] = { "1", "4", "8" };
@@ -102,7 +175,7 @@ void LightLimitFix::DrawShadowQualitySettings()
 	ImGui::SliderFloat(T(TKEY("shadow_normal_offset"), "Shadow Normal Offset"), &settings.ShadowNormalOffset, 0.0f, SHADOW_NORMAL_OFFSET_MAX, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("shadow_normal_offset_tooltip"),
-							  "Removes the striping and blocky triangles (shadow acne) on curved surfaces such as bodies, under sun and moon shadows and the game's shadow-casting point and spot lights.\n"
+							  "Removes the striping and blocky triangles (shadow acne) on curved surfaces such as bodies, under the game's shadow-casting point and spot lights.\n"
 							  "The shadow lookup is moved toward the light by as much as the surface's own slope needs, so the edges of shadows other objects cast stay in place. With this on, fShadowDirectionalBiasScale in the game INI can be set to 0.\n"
 							  "0 turns it off. High values detach shadows and can leak light at edges."));
 	}
@@ -120,21 +193,73 @@ void LightLimitFix::DrawLightAttachSettings()
 				"The game re-checks every dynamic light's nearby geometry each frame, which costs milliseconds in scenes with hundreds of lights. "
 				"With this on, a light that has not moved or changed is only re-checked every 60 frames."));
 	}
+	ImGui::Checkbox(T(TKEY("skip_surface_light_lists"), "Skip Per-Object Light Lists"), &settings.SkipSurfaceLightLists);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s",
+			T(TKEY("skip_surface_light_lists_tooltip"),
+				"The game lists the lights near every object for its own shaders. With this on, objects other than characters, water and effects get no list, "
+				"since their shaders find their lights on the GPU. Characters keep theirs, which stealth reads."));
+	}
 }
 
 void LightLimitFix::DrawSettings()
 {
+	ImGui::Checkbox(T(TKEY("enable_gpu_lighting"), "GPU Lighting"), &settings.EnableGPULighting);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s",
+			T(TKEY("enable_gpu_lighting_tooltip"),
+				"Turns the two light update settings below and Local Light Shadows on or off together, to compare performance without a restart. "
+				"Off, the game does its own light updates and shadows up to four lights at a time. GPU Shadows has its own switch."));
+	}
+
 	ImGui::Checkbox(T(TKEY("enable_particle_lights"), "Enable Particle Lights"), &settings.EnableParticleLights);
 
 	ImGui::Spacing();
 
-	DrawLightAttachSettings();
+	{
+		Util::DisableGuard off(!settings.EnableGPULighting);
+		DrawLightAttachSettings();
+	}
 
 	ImGui::Spacing();
 
 	DrawShadowQualitySettings();
 
+	Util::DisableGuard off(!settings.EnableGPULighting);
 	DrawLocalShadowSettings();
+}
+
+uint64_t LightLimitFix::GetLightBufferBytes() const
+{
+	return uint64_t{ lightCapacity } * (2 * sizeof(LightData) + sizeof(float4)) + uint64_t{ clusterCapacity } * (averageClusterLights * sizeof(uint32_t) + sizeof(LightGrid));
+}
+
+uint64_t LightLimitFix::GetLocalShadowAtlasBytes() const
+{
+	return (localShadowAtlas.Pages() + localShadowStillAtlas.Pages()) * GetLocalShadowPageBytes(localShadowCacheResolution, localShadowCacheFormat);
+}
+
+double LightLimitFix::GetLocalShadowReuse() const
+{
+	return localShadowStatUses ? std::clamp(1.0 - static_cast<double>(localShadowStatRenders) / static_cast<double>(localShadowStatUses), 0.0, 1.0) : 0.0;
+}
+
+json LightLimitFix::GetStatistics() const
+{
+	const auto& registered = lightRegistry.GetStatistics();
+	const auto attach = LightAttach::GetStatistics();
+	const auto place = [](const RE::NiPoint3& a_point) { return json::array({ a_point.x, a_point.y, a_point.z }); };
+	auto casters = json::array();
+	for (const auto& caster : localShadowCasters) {
+		casters.push_back({ { "form", std::format("{:08X}", caster.flickerLighFormId) }, { "position", place(caster.position) }, { "rendered", place(caster.renderedPosition) }, { "radius", caster.radius }, { "flicker", caster.flickerAmplitude },
+			{ "steadied", caster.pinned }, { "cached", caster.lastRenderedFrame != 0 }, { "size", caster.tile ? static_cast<uint32_t>(localShadowCacheResolution * caster.tile->Scale()) : 0 }, { "importance", caster.importance } });
+	}
+	return {
+		{ "lights", { { "registered", registered.registered }, { "visible", clusterStatistics[kVisibleLights] }, { "particles", particleLightCount }, { "added", registered.added }, { "changed", registered.updated }, { "removed", registered.removed }, { "rejected", registered.rejected }, { "uploadedBytes", registered.uploaded * sizeof(LightData) } } },
+		{ "clusters", { { "count", clusterSize[0] * clusterSize[1] * clusterSize[2] }, { "occupied", clusterStatistics[kOccupiedClusters] }, { "largest", clusterStatistics[kLargestCluster] }, { "indices", clusterStatistics[kIndices] }, { "indexCapacity", clusterCapacity * averageClusterLights }, { "overflowFrames", clusterOverflows }, { "rooms", roomsInUse }, { "bytes", GetLightBufferBytes() } } },
+		{ "attach", { { "skippedLists", attach.skippedLists }, { "walks", attach.walks }, { "skippedWalks", attach.skippedWalks }, { "ms", attach.milliseconds } } },
+		{ "shadows", { { "active", IsLocalShadowCacheActive() }, { "managed", IsLocalShadowsManaged() }, { "tracked", localShadowStatTracked }, { "cached", localShadowStatCached }, { "capacity", localShadowCacheSlots }, { "animated", localShadowStatAnimated }, { "rendered", localShadowStatRendered }, { "merged", localShadowStatMerged }, { "storedStill", localShadowStatStored }, { "stillPages", localShadowStillAtlas.Pages() }, { "stillOccupancy", localShadowStillAtlas.Occupancy() }, { "budget", localShadowBudget }, { "waiting", localShadowStatWaiting }, { "renders", localShadowStatRenders }, { "uses", localShadowStatUses }, { "changes", localShadowStatChanges }, { "uploadedBytes", localShadowStatUploaded * sizeof(LocalShadowData) }, { "pages", localShadowAtlas.Pages() }, { "pageSize", localShadowCacheResolution }, { "occupancy", localShadowAtlas.Occupancy() }, { "reduction", localShadowReduction }, { "bytes", localShadowCache ? GetLocalShadowAtlasBytes() : 0 }, { "casters", std::move(casters) } } }
+	};
 }
 
 void LightLimitFix::DrawDebugSection()
@@ -145,18 +270,25 @@ void LightLimitFix::DrawDebugSection()
 
 	auto shaderCache = globals::shaderCache;
 
-	ImGui::Text("%s", std::vformat(T(TKEY("clustered_light_count"), "Clustered Light Count : {}"), std::make_format_args(lightCount)).c_str());
-	ImGui::Text("%s", std::vformat(T(TKEY("particle_light_count"), "Particle Lights : {}"), std::make_format_args(particleLightCount)).c_str());
-	if (IsLocalShadowsEnabled()) {
-		ImGui::Text("%s", std::vformat(T(TKEY("shadow_casters_stats"), "Shadow Casters : {} tracked, {} cached, {} rendered this frame"),
-							  std::make_format_args(localShadowStatTracked, localShadowStatCached, localShadowStatRendered))
-							  .c_str());
-	}
+	constexpr float kMegabyte = 1024.0f * 1024.0f;
+	const auto& registered = lightRegistry.GetStatistics();
+	const uint32_t listCapacity = clusterCapacity * averageClusterLights;
+	ImGui::Text(T(TKEY("debug_lights"), "Lights: %u registered, %u in view, %u from particles"), registered.registered, clusterStatistics[kVisibleLights], particleLightCount);
+	ImGui::Text(T(TKEY("debug_light_changes"), "This frame: %u added, %u changed, %u removed, %.1f KB uploaded"), registered.added, registered.updated, registered.removed, registered.uploaded * sizeof(LightData) / 1024.0f);
+	const auto attach = LightAttach::GetStatistics();
+	ImGui::Text(T(TKEY("debug_light_attach"), "Light attachment by the game: %.2f ms, %u lights checked, %u unchanged, %u list entries left out"), attach.milliseconds, attach.walks, attach.skippedWalks, attach.skippedLists);
+	ImGui::Text(T(TKEY("debug_clusters"), "Clusters: %u of %u lit, at most %u lights in one"), clusterStatistics[kOccupiedClusters], clusterSize[0] * clusterSize[1] * clusterSize[2], clusterStatistics[kLargestCluster]);
+	ImGui::Text(T(TKEY("debug_light_list"), "Light list: %u of %u entries, too short in %llu frames"), clusterStatistics[kIndices], listCapacity, clusterOverflows);
+	ImGui::Text(T(TKEY("debug_light_limit"), "Lights dropped over the limit of %u: %u"), MAX_LIGHTS, registered.rejected);
+	ImGui::Text(T(TKEY("debug_rooms"), "Rooms lights are restricted to: %u of %u"), roomsInUse, MAX_ROOMS);
+	ImGui::Text(T(TKEY("debug_light_memory"), "Light buffers: %.1f MB"), GetLightBufferBytes() / kMegabyte);
 	if (localShadowCache) {
-		const uint64_t cacheMegabytes = (localShadowCacheSlots * GetLocalShadowSlotBytes(localShadowCacheResolution, localShadowCacheFormat)) >> 20;
-		ImGui::Text("%s", std::vformat(T(TKEY("shadow_cache_stats"), "Shadow Cache : {} x {}x{}, {} MB"),
-							  std::make_format_args(localShadowCacheSlots, localShadowCacheResolution, localShadowCacheResolution, cacheMegabytes))
-							  .c_str());
+		ImGui::Text(T(TKEY("debug_shadow_casters"), "Shadow casters: %u tracked, %u of %u cached, %u with movement"), localShadowStatTracked, localShadowStatCached, localShadowCacheSlots, localShadowStatAnimated);
+		ImGui::Text(T(TKEY("debug_shadow_updates"), "Shadow maps this frame: %u of %u rendered, %u more due, %.1f KB of data uploaded"), localShadowStatRendered, localShadowBudget, localShadowStatWaiting, localShadowStatUploaded * sizeof(LocalShadowData) / 1024.0f);
+		ImGui::Text(T(TKEY("debug_shadow_cache"), "Shadow cache: %.1f%% of maps reused, %llu rendered, %llu of them had changed"), 100.0 * GetLocalShadowReuse(), localShadowStatRenders, localShadowStatChanges);
+		ImGui::Text(T(TKEY("debug_shadow_atlas"), "Shadow atlas: %u pages of %ux%u, %.0f MB, %.0f%% in use, map sides halved %.2f times to fit"), localShadowAtlas.Pages(), localShadowCacheResolution, localShadowCacheResolution,
+			GetLocalShadowAtlasBytes() / kMegabyte, 100.0f * localShadowAtlas.Occupancy(), localShadowReduction);
+		ImGui::Text(T(TKEY("debug_shadow_still"), "Still shadows: %u maps this frame drew only what moves, %llu stored, %.0f%% of %u pages in use"), localShadowStatMerged, localShadowStatStored, 100.0f * localShadowStillAtlas.Occupancy(), localShadowStillAtlas.Pages());
 	}
 
 	ImGui::Spacing();
@@ -219,7 +351,6 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 		return std::isfinite(a_value) ? std::clamp(a_value, a_min, a_max) : a_min;
 	};
 
-	const float texelSize = 1.0f / static_cast<float>(std::max(localShadowCacheResolution, 1u));
 	if (!poissonRadiusScaleLookedUp && globals::game::iniSettingCollection) {
 		poissonRadiusScaleLookedUp = true;
 		poissonRadiusScaleSetting = globals::game::iniSettingCollection->GetSetting("fPoissonRadiusScale:Display");
@@ -227,11 +358,10 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 			poissonRadiusScaleSetting = globals::game::iniPrefSettingCollection->GetSetting("fPoissonRadiusScale:Display");
 	}
 	const float poissonRadiusScale = poissonRadiusScaleSetting ? sanitize(poissonRadiusScaleSetting->data.f, 0.0f, LOCAL_SHADOW_MAX_POISSON_RADIUS) : LOCAL_SHADOW_DEFAULT_POISSON_RADIUS;
-	const float filterRadius = localShadowEngineResolution ? poissonRadiusScale / static_cast<float>(localShadowEngineResolution) : poissonRadiusScale * texelSize;
+	const float filterRadius = poissonRadiusScale / static_cast<float>(std::max(localShadowEngineResolution, 1u));
 
 	perFrame.LocalShadowSamples = LOCAL_SHADOW_SAMPLE_OPTIONS[FindOptionIndex(LOCAL_SHADOW_SAMPLE_OPTIONS, settings.LocalShadowSamples)];
 	perFrame.LocalShadowFilterRadius = filterRadius * sanitize(settings.LocalShadowFilterScale, LOCAL_SHADOW_FILTER_SCALE_MIN, LOCAL_SHADOW_FILTER_SCALE_MAX);
-	perFrame.LocalShadowTexelSize = texelSize;
 	return perFrame;
 }
 
@@ -241,94 +371,37 @@ void LightLimitFix::SetupResources()
 	clusterSize[0] = ((uint)screenSize.x + 63) / 64;
 	clusterSize[1] = ((uint)screenSize.y + 63) / 64;
 	clusterSize[2] = 32;
-	uint clusterCount = clusterSize[0] * clusterSize[1] * clusterSize[2];
+	clusterCapacity = clusterSize[0] * clusterSize[1] * clusterSize[2];
 
-	{
-		std::vector<std::pair<const char*, const char*>> clusterDefines;
-		clusterBuildingCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\LightLimitFix\\ClusterBuildingCS.hlsl", clusterDefines, "cs_5_0");
-		clusterCullingCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\LightLimitFix\\ClusterCullingCS.hlsl", clusterDefines, "cs_5_0");
+	CompileClusterShaders();
+	clusterCB = new ConstantBuffer(ConstantBufferDesc<ClusterCB>(), "LLF::ClusterCB");
+	clusterCounters = MakeStructuredBuffer(sizeof(uint32_t), kCounterCount, true, "LLF::ClusterCounters");
+	clusterReadback = std::make_unique<ReadbackRing<uint32_t>>(kCounterCount, "LLF::ClusterReadback");
+	lightGrid = MakeStructuredBuffer(sizeof(LightGrid), clusterCapacity, true, "LLF::LightGrid");
+	CreateLightIndexList();
+	CreateLightBuffers(INITIAL_LIGHTS);
 
-		lightBuildingCB = new ConstantBuffer(ConstantBufferDesc<LightBuildingCB>(), "LLF::LightBuildingCB");
-		lightCullingCB = new ConstantBuffer(ConstantBufferDesc<LightCullingCB>(), "LLF::LightCullingCB");
-	}
+	strictLightDataCB = new ConstantBuffer(ConstantBufferDesc<StrictLightDataCB>(), "LLF::StrictLightDataCB");
+}
 
-	{
-		D3D11_BUFFER_DESC sbDesc{};
-		sbDesc.Usage = D3D11_USAGE_DEFAULT;
-		sbDesc.CPUAccessFlags = 0;
-		sbDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-		sbDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+void LightLimitFix::CompileClusterShaders()
+{
+	const std::vector<std::pair<const char*, const char*>> defines;
+	lightUpdateCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\LightLimitFix\\LightUpdateCS.hlsl", defines, "cs_5_0");
+	clusterCullingCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\LightLimitFix\\ClusterCullingCS.hlsl", defines, "cs_5_0");
+}
 
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-		srvDesc.Buffer.FirstElement = 0;
+void LightLimitFix::CreateLightBuffers(uint32_t a_capacity)
+{
+	lightCapacity = a_capacity;
+	registeredLights = MakeStructuredBuffer(sizeof(LightData), a_capacity, false, "LLF::RegisteredLights");
+	lights = MakeStructuredBuffer(sizeof(LightData), a_capacity, true, "LLF::Lights");
+	lightBounds = MakeStructuredBuffer(sizeof(float4), a_capacity, true, "LLF::LightBounds");
+}
 
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = DXGI_FORMAT_UNKNOWN;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-		uavDesc.Buffer.FirstElement = 0;
-		uavDesc.Buffer.Flags = 0;
-
-		std::uint32_t numElements = clusterCount;
-
-		sbDesc.StructureByteStride = sizeof(ClusterAABB);
-		sbDesc.ByteWidth = sizeof(ClusterAABB) * numElements;
-		clusters = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::Clusters");
-		srvDesc.Buffer.NumElements = numElements;
-		clusters->CreateSRV(srvDesc);
-		uavDesc.Buffer.NumElements = numElements;
-		clusters->CreateUAV(uavDesc);
-
-		numElements = 1;
-		sbDesc.StructureByteStride = sizeof(uint32_t);
-		sbDesc.ByteWidth = sizeof(uint32_t) * numElements;
-		lightIndexCounter = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::LightIndexCounter");
-		srvDesc.Buffer.NumElements = numElements;
-		lightIndexCounter->CreateSRV(srvDesc);
-		uavDesc.Buffer.NumElements = numElements;
-		lightIndexCounter->CreateUAV(uavDesc);
-
-		numElements = clusterCount * CLUSTER_MAX_LIGHTS;
-		sbDesc.StructureByteStride = sizeof(uint32_t);
-		sbDesc.ByteWidth = sizeof(uint32_t) * numElements;
-		lightIndexList = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::LightIndexList");
-		srvDesc.Buffer.NumElements = numElements;
-		lightIndexList->CreateSRV(srvDesc);
-		uavDesc.Buffer.NumElements = numElements;
-		lightIndexList->CreateUAV(uavDesc);
-
-		numElements = clusterCount;
-		sbDesc.StructureByteStride = sizeof(LightGrid);
-		sbDesc.ByteWidth = sizeof(LightGrid) * numElements;
-		lightGrid = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::LightGrid");
-		srvDesc.Buffer.NumElements = numElements;
-		lightGrid->CreateSRV(srvDesc);
-		uavDesc.Buffer.NumElements = numElements;
-		lightGrid->CreateUAV(uavDesc);
-	}
-
-	{
-		D3D11_BUFFER_DESC sbDesc{};
-		sbDesc.Usage = D3D11_USAGE_DYNAMIC;
-		sbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-		sbDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		sbDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		sbDesc.StructureByteStride = sizeof(LightData);
-		sbDesc.ByteWidth = sizeof(LightData) * MAX_LIGHTS;
-		lights = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::Lights");
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
-		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-		srvDesc.Buffer.FirstElement = 0;
-		srvDesc.Buffer.NumElements = MAX_LIGHTS;
-		lights->CreateSRV(srvDesc);
-	}
-
-	{
-		strictLightDataCB = new ConstantBuffer(ConstantBufferDesc<StrictLightDataCB>(), "LLF::StrictLightDataCB");
-	}
+void LightLimitFix::CreateLightIndexList()
+{
+	lightIndexList = MakeStructuredBuffer(sizeof(uint32_t), clusterCapacity * averageClusterLights, true, "LLF::LightIndexList");
 }
 
 void LightLimitFix::SaveSettings(json& o_json)
@@ -375,11 +448,10 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	strictLightDataTemp.FirstPerson = localShadowFirstPersonPass ? 1u : 0u;
 
 	strictLightDataTemp.RoomIndex = -1;
-	if (!roomNodes.empty()) {
+	if (roomsInUse) {
 		if (RE::NiNode* roomNode = GetParentRoomNode(a_pass->geometry)) {
-			if (auto it = roomNodes.find(roomNode); it != roomNodes.cend()) {
-				strictLightDataTemp.RoomIndex = it->second;
-			}
+			if (const auto it = rooms.find(roomNode); it != rooms.end() && it->second.frame == roomFrame)
+				strictLightDataTemp.RoomIndex = static_cast<int>(it->second.index);
 		}
 	}
 }
@@ -405,11 +477,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 		light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
 		light.fade *= bsLight->lodDimmer;
 
-		auto& effects11 = globals::features::effects11;
-		if (inWorld && effects11.enableEffect)
-			effects11.OverridePointLightColor(light.color);
-
-		SetLightPosition(light, niLight->world.translate, inWorld);
+		SetLightPosition(light, niLight->world.translate, Util::GetEyePosition());
 
 		if (i < a_pass->numShadowLights) {
 			auto* shadowLight = static_cast<RE::BSShadowLight*>(bsLight);
@@ -434,54 +502,39 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 
 void LightLimitFix::BSLightingShader_SetupGeometry_After(RE::BSRenderPass*)
 {
-	auto shaderCache = globals::shaderCache;
-	auto context = globals::d3d::context;
-	auto smState = globals::game::smState;
-
-	if (!shaderCache->IsEnabled())
+	if (!globals::shaderCache->IsEnabled())
 		return;
 
-	auto accumulator = *globals::game::currentAccumulator.get();
-
-	auto shadowSceneNode = smState->shadowSceneNode[0];
-
-	const auto isEmpty = strictLightDataTemp.NumStrictLights == 0;
-	const bool isWorld = accumulator->GetRuntimeData().activeShadowSceneNode == shadowSceneNode;
-	const auto roomIndex = strictLightDataTemp.RoomIndex;
-	const auto shadowBitMask = strictLightDataTemp.ShadowBitMask;
-	const bool isFirstPerson = strictLightDataTemp.FirstPerson != 0;
-	const bool worldEyeMoved = isFirstPerson && eyePositionCached != previousWorldEyePosition;
-
-	if (!isEmpty || (isEmpty && !wasEmpty) || isWorld != wasWorld || previousRoomIndex != roomIndex || shadowBitMask != previousShadowBitMask || isFirstPerson != wasFirstPerson || worldEyeMoved) {
-		strictLightDataCB->Update(strictLightDataTemp);
-		wasEmpty = isEmpty;
-		wasWorld = isWorld;
-		previousRoomIndex = roomIndex;
-		previousShadowBitMask = shadowBitMask;
-		wasFirstPerson = isFirstPerson;
-		previousWorldEyePosition = eyePositionCached;
+	const auto& data = strictLightDataTemp;
+	ID3D11Buffer* buffer;
+	if (data.NumStrictLights == 0 && !data.FirstPerson) {
+		auto& shared = sharedStrictLightData[(static_cast<size_t>(data.RoomIndex + 1) << SHADOW_MASK_CHANNEL_COUNT) + data.ShadowBitMask];
+		if (!shared) {
+			StrictLightDataCB contents{};
+			contents.RoomIndex = data.RoomIndex;
+			contents.ShadowBitMask = data.ShadowBitMask;
+			shared = std::make_unique<ConstantBuffer>(ConstantBufferDesc<StrictLightDataCB>(false), "LLF::SharedStrictLightData");
+			shared->Update(contents);
+		}
+		buffer = shared->CB();
+	} else {
+		buffer = strictLightDataCB->CB();
+		if (data.NumStrictLights || std::memcmp(&data, strictLightDataHeader.data(), sizeof(strictLightDataHeader)) != 0) {
+			strictLightDataCB->Update(data);
+			std::memcpy(strictLightDataHeader.data(), &data, sizeof(strictLightDataHeader));
+		}
 	}
 
-	if (frameChecker.IsNewFrame()) {
-		ID3D11Buffer* buffer = { strictLightDataCB->CB() };
-		context->PSSetConstantBuffers(3, 1, &buffer);
+	if (frameChecker.IsNewFrame() || buffer != boundStrictLightData) {
+		globals::d3d::context->PSSetConstantBuffers(3, 1, &buffer);
+		boundStrictLightData = buffer;
 	}
 }
 
-void LightLimitFix::SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPoint3 a_initialPosition, bool a_cached)
+void LightLimitFix::SetLightPosition(LightData& a_light, const RE::NiPoint3& a_position, const RE::NiPoint3& a_origin)
 {
-	RE::NiPoint3 eyePosition;
-
-	if (a_cached) {
-		eyePosition = eyePositionCached;
-	} else {
-		eyePosition = Util::GetEyePosition();
-	}
-
-	auto worldPos = a_initialPosition - eyePosition;
-	a_light.positionWS.data.x = worldPos.x;
-	a_light.positionWS.data.y = worldPos.y;
-	a_light.positionWS.data.z = worldPos.z;
+	const auto position = a_position - a_origin;
+	a_light.positionWS.data = { position.x, position.y, position.z };
 }
 
 void LightLimitFix::Prepass()
@@ -522,6 +575,8 @@ void LightLimitFix::PostPostLoad()
 	if (settings.EnableLocalShadows) {
 		Hooks::InstallLocalShadows();
 		localShadowHooksInstalled = true;
+		// SPS keeps the maps of still lights, and Faster Shadows renders the maps itself
+		localShadowsManageable = !REL::Module::IsVR() && !GetModuleHandleW(L"SPS.dll") && !GetModuleHandleW(L"FasterShadows.dll");
 	}
 
 	stl::detour_thunk<CreatePointLight>(REL::RelocationID(17208, 17610));
@@ -640,9 +695,9 @@ void LightLimitFix::DataLoaded()
 
 void LightLimitFix::ClearShaderCache()
 {
-	if (clusterBuildingCS) {
-		clusterBuildingCS->Release();
-		clusterBuildingCS = nullptr;
+	if (lightUpdateCS) {
+		lightUpdateCS->Release();
+		lightUpdateCS = nullptr;
 	}
 	if (clusterCullingCS) {
 		clusterCullingCS->Release();
@@ -653,9 +708,28 @@ void LightLimitFix::ClearShaderCache()
 		localShadowCopyCS = nullptr;
 	}
 	localShadowCopyCSCompiled = false;
-	std::vector<std::pair<const char*, const char*>> clusterDefines;
-	clusterBuildingCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\LightLimitFix\\ClusterBuildingCS.hlsl", clusterDefines, "cs_5_0");
-	clusterCullingCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\LightLimitFix\\ClusterCullingCS.hlsl", clusterDefines, "cs_5_0");
+	CompileClusterShaders();
+}
+
+std::optional<uint32_t> LightLimitFix::UseRoom(RE::NiNode* a_node)
+{
+	if (const auto it = rooms.find(a_node); it != rooms.end()) {
+		if (std::exchange(it->second.frame, roomFrame) != roomFrame)
+			++roomsInUse;
+		return it->second.index;
+	}
+	auto owner = std::ranges::find(roomOwners, nullptr);
+	if (owner == roomOwners.end()) {
+		owner = std::ranges::find_if(roomOwners, [&](RE::NiNode* a_owner) { return rooms.at(a_owner).frame != roomFrame; });
+		if (owner == roomOwners.end())
+			return std::nullopt;
+		rooms.erase(*owner);
+	}
+	*owner = a_node;
+	const auto index = static_cast<uint32_t>(owner - roomOwners.begin());
+	rooms.emplace(a_node, Room{ index, roomFrame });
+	++roomsInUse;
+	return index;
 }
 
 void LightLimitFix::UpdateLights()
@@ -673,23 +747,15 @@ void LightLimitFix::UpdateLights()
 			strictLightDataTemp.WorldEyePosition = { eyePosition.x, eyePosition.y, eyePosition.z, 0.0f };
 	}
 
-	static eastl::vector<LightData> lightsData;
-	lightsData.clear();
-	lightsData.reserve(MAX_LIGHTS);
-
-	// Process point lights
-
-	roomNodes.clear();
+	ZoneScoped;
+	const Profiler::ScopedPass timing(*globals::profiler, "LightLimitFix::Lights");
+	lightRegistry.BeginFrame();
+	++roomFrame;
+	roomsInUse = 0;
 
 	auto addRoom = [&](RE::NiNode* node, LightData& light) {
-		uint8_t roomIndex = 0;
-		if (auto it = roomNodes.find(node); it == roomNodes.cend()) {
-			roomIndex = static_cast<uint8_t>(roomNodes.size());
-			roomNodes.insert_or_assign(node, roomIndex);
-		} else {
-			roomIndex = it->second;
-		}
-		light.roomFlags.SetBit(roomIndex, 1);
+		if (const auto room = UseRoom(node))
+			light.roomFlags.SetBit(*room, 1);
 	};
 
 	auto addLight = [&](const RE::NiPointer<RE::BSLight>& e) {
@@ -730,14 +796,14 @@ void LightLimitFix::UpdateLights()
 						light.lightFlags.set(LightFlags::ShadowCaster);
 						if (!IsLocalShadowCacheActive()) {
 							TryAssignShadowMask(light, shadowLight);
-						} else if (const auto* caster = FindLocalShadowCaster(shadowLight); caster && caster->slice >= 0 && caster->lastRenderedFrame != 0) {
-							light.localShadowIndex = static_cast<uint32_t>(caster->slice);
+						} else if (const auto* caster = FindLocalShadowCaster(shadowLight); caster && caster->slot >= 0 && caster->lastRenderedFrame != 0) {
+							light.localShadowIndex = static_cast<uint32_t>(caster->slot);
 							light.lightFlags.set(LightFlags::LocalShadow);
 							// Shadowless spots were dropped, so they fade in whole; other casters fade in their shadow instead.
 							if (shadowLight->GetIsFrustumLight())
 								light.fade *= GetLocalShadowFadeIn(*caster, localShadowFrame);
 						} else if (IsShadowMapRendered(shadowSceneNode, shadowLight)) {
-							// Lights without a cached slice (cache full or not yet copied) fall back to the engine shadow mask.
+							// Lights without a cached map (atlas full or not yet copied) fall back to the engine shadow mask.
 							TryAssignShadowMask(light, shadowLight);
 						}
 						// Shadowless spots would light their whole radius, so drop them; with the cache, other casters render unshadowed.
@@ -748,7 +814,7 @@ void LightLimitFix::UpdateLights()
 					SetLightPosition(light, niLight->world.translate);
 
 					if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
-						lightsData.push_back(light);
+						lightRegistry.Submit(reinterpret_cast<uint64_t>(bsLight), light);
 					}
 				}
 			}
@@ -762,10 +828,10 @@ void LightLimitFix::UpdateLights()
 		addLight(e);
 	}
 
-	AddParticleLightsToBuffer(lightsData);
+	SubmitParticleLights();
 	const auto& flash = globals::features::physicalSky.cbData;
 	if (flash.enabled && flash.lightningControl.w > 0.f && flash.lightningColorIntensity.w > 0.f) {
-		for (uint32_t i = 0; i < 2 && lightsData.size() < MAX_LIGHTS; ++i) {
+		for (uint32_t i = 0; i < 2; ++i) {
 			const auto source = i == 0 ? flash.lightningPositionRadius : flash.lightningChannelEmitter;
 			if (source.w <= 0.f)
 				continue;
@@ -783,26 +849,58 @@ void LightLimitFix::UpdateLights()
 			light.invRadius = 1.f / light.radius;
 			light.lightFlags.set(LightFlags::PortalStrict, LightFlags::Lightning);
 			SetLightPosition(light, { source.x, source.y, source.z });
-			lightsData.push_back(light);
+			// Below every pointer, so never the key of another light
+			lightRegistry.Submit(i + 1, light);
 		}
 	}
 
-	auto context = globals::d3d::context;
-
-	lightCount = std::min((uint)lightsData.size(), MAX_LIGHTS);
+	const auto changed = lightRegistry.EndFrame();
+	const auto* records = lightRegistry.Records().data();
+	lightCount = lightRegistry.Count();
 	lightsUpdatedFrame = globals::state->frameCount;
 
-	D3D11_MAPPED_SUBRESOURCE mapped;
-	DX::ThrowIfFailed(context->Map(lights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-	size_t bytes = sizeof(LightData) * lightCount;
-	memcpy_s(mapped.pData, bytes, lightsData.data(), bytes);
-	context->Unmap(lights->resource.get(), 0);
+	if (lightCount > lightCapacity) {
+		CreateLightBuffers(std::bit_ceil(lightCount));
+		UploadElements(*registeredLights, records, 0, static_cast<uint32_t>(lightRegistry.Records().size()));
+	} else {
+		for (const auto& range : changed)
+			UploadElements(*registeredLights, records, range.first, range.count);
+	}
 
 	UpdateStructure();
 }
 
+void LightLimitFix::ReadClusterCounters()
+{
+	clusterReadback->Poll([&](uint32_t a_capacity, std::span<const uint32_t> a_counters) {
+		std::ranges::copy(a_counters, clusterStatistics.begin());
+		const auto capacity = clusterCapacity * averageClusterLights;
+		const auto used = a_counters[kIndices];
+		if (used > a_capacity)
+			++clusterOverflows;
+		// Lengthened well before it is full, since the counters are a few frames old
+		if (a_capacity != capacity || used <= capacity / 2 || averageClusterLights >= MAX_CLUSTER_LIGHTS)
+			return;
+		averageClusterLights *= 2;
+		CreateLightIndexList();
+		logger::info("[LLF] Light list lengthened to {} entries ({} in use)", clusterCapacity * averageClusterLights, used);
+	});
+}
+
 void LightLimitFix::UpdateStructure()
 {
+	if (!lightUpdateCS || !clusterCullingCS) {
+		lightCount = 0;
+		return;
+	}
+
+	ZoneScoped;
+	TracyD3D11Zone(globals::state->tracyCtx, "LightLimitFix Clusters");
+	ReadClusterCounters();
+	TracyPlot("LLF lights", static_cast<int64_t>(lightRegistry.GetStatistics().registered));
+	TracyPlot("LLF light upload bytes", static_cast<int64_t>(lightRegistry.GetStatistics().uploaded * sizeof(LightData)));
+	TracyPlot("LLF light list entries", static_cast<int64_t>(clusterStatistics[kIndices]));
+
 	auto context = globals::d3d::context;
 
 	lightsNear = *globals::game::cameraNear;
@@ -813,64 +911,46 @@ void LightLimitFix::UpdateStructure()
 	clusterSize[1] = ((uint)renderSize.y + 63) / 64;
 	clusterSize[2] = 32;
 
-	{
-		LightBuildingCB updateData{};
-		updateData.LightsNear = lightsNear;
-		updateData.LightsFar = lightsFar;
-		std::copy(clusterSize, clusterSize + 3, updateData.ClusterSize);
+	ClusterCB data{};
+	std::copy(clusterSize, clusterSize + 3, data.ClusterSize);
+	data.LightCount = lightCount;
+	data.EyePosition = { eyePositionCached.x, eyePositionCached.y, eyePositionCached.z };
+	data.LightsNear = lightsNear;
+	data.LightsFar = lightsFar;
+	// Every cluster gets an equal share of a list that is too short, so that none loses all its lights
+	data.ClusterLightLimit = clusterStatistics[kIndices] > clusterCapacity * averageClusterLights ? averageClusterLights : MAX_LIGHTS;
+	clusterCB->Update(data);
+	ID3D11Buffer* buffer = clusterCB->CB();
+	context->CSSetConstantBuffers(0, 1, &buffer);
 
-		lightBuildingCB->Update(updateData);
+	constexpr UINT zero[4]{};
+	context->ClearUnorderedAccessViewUint(clusterCounters->uav.get(), zero);
 
-		ID3D11Buffer* buffer = lightBuildingCB->CB();
-		context->CSSetConstantBuffers(0, 1, &buffer);
-
-		ID3D11UnorderedAccessView* clusters_uav = clusters->uav.get();
-		context->CSSetUnorderedAccessViews(0, 1, &clusters_uav, nullptr);
-
-		context->CSSetShader(clusterBuildingCS, nullptr, 0);
-		globals::profiler->BeginPass("LightLimitFix::ClusterBuild");
-		context->Dispatch((clusterSize[0] * clusterSize[1] * clusterSize[2] + 63) / 64, 1, 1);
+	const auto run = [&](ID3D11ComputeShader* a_shader, const char* a_name, ID3D11ShaderResourceView* a_input, const std::array<ID3D11UnorderedAccessView*, 3>& a_outputs, uint32_t a_x, uint32_t a_y, uint32_t a_z) {
+		constexpr std::array<ID3D11UnorderedAccessView*, 3> none{};
+		// Outputs go first, or an input that was the last pass's output would not bind
+		context->CSSetUnorderedAccessViews(0, static_cast<UINT>(none.size()), none.data(), nullptr);
+		context->CSSetShaderResources(0, 1, &a_input);
+		context->CSSetUnorderedAccessViews(0, static_cast<UINT>(a_outputs.size()), a_outputs.data(), nullptr);
+		context->CSSetShader(a_shader, nullptr, 0);
+		globals::profiler->BeginPass(a_name);
+		context->Dispatch(a_x, a_y, a_z);
 		globals::profiler->EndPass();
-
-		ID3D11UnorderedAccessView* null_uav = nullptr;
-		context->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
-	}
-
-	{
-		LightCullingCB updateData{};
-		updateData.LightCount = lightCount;
-		std::copy(clusterSize, clusterSize + 3, updateData.ClusterSize);
-
-		lightCullingCB->Update(updateData);
-
-		UINT counterReset[4] = { 0, 0, 0, 0 };
-		context->ClearUnorderedAccessViewUint(lightIndexCounter->uav.get(), counterReset);
-
-		ID3D11Buffer* buffer = lightCullingCB->CB();
-		context->CSSetConstantBuffers(0, 1, &buffer);
-
-		ID3D11ShaderResourceView* srvs[] = { clusters->srv.get(), lights->srv.get() };
-		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
-
-		ID3D11UnorderedAccessView* uavs[] = { lightIndexCounter->uav.get(), lightIndexList->uav.get(), lightGrid->uav.get() };
-		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
-
-		context->CSSetShader(clusterCullingCS, nullptr, 0);
-		globals::profiler->BeginPass("LightLimitFix::ClusterCull");
-		context->Dispatch((clusterSize[0] + 15) / 16, (clusterSize[1] + 15) / 16, (clusterSize[2] + 3) / 4);
-		globals::profiler->EndPass();
-	}
+		ID3D11ShaderResourceView* noInput = nullptr;
+		context->CSSetShaderResources(0, 1, &noInput);
+		context->CSSetUnorderedAccessViews(0, static_cast<UINT>(none.size()), none.data(), nullptr);
+	};
+	if (lightCount)
+		run(lightUpdateCS, "LightLimitFix::LightUpdate", registeredLights->srv.get(), { lights->uav.get(), lightBounds->uav.get(), clusterCounters->uav.get() }, (lightCount + 63) / 64, 1, 1);
+	// Runs without lights too, which empties the grid
+	run(clusterCullingCS, "LightLimitFix::ClusterCull", lightBounds->srv.get(), { clusterCounters->uav.get(), lightIndexList->uav.get(), lightGrid->uav.get() },
+		(clusterSize[0] + 7) / 8, (clusterSize[1] + 7) / 8, (clusterSize[2] + 3) / 4);
 
 	context->CSSetShader(nullptr, nullptr, 0);
+	buffer = nullptr;
+	context->CSSetConstantBuffers(0, 1, &buffer);
 
-	ID3D11Buffer* null_buffer = nullptr;
-	context->CSSetConstantBuffers(0, 1, &null_buffer);
-
-	ID3D11ShaderResourceView* null_srvs[2] = { nullptr };
-	context->CSSetShaderResources(0, 2, null_srvs);
-
-	ID3D11UnorderedAccessView* null_uavs[3] = { nullptr };
-	context->CSSetUnorderedAccessViews(0, 3, null_uavs, nullptr);
+	clusterReadback->Request(clusterCounters->resource.get(), clusterCapacity * averageClusterLights);
 }
 
 void LightLimitFix::Hooks::BSLightingShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
@@ -1116,6 +1196,7 @@ bool LightLimitFix::QueueParticleLight(const RE::BSRenderPass* a_pass, VertexCol
 	}
 
 	ResolvedParticleLight resolved;
+	resolved.key = reinterpret_cast<uint64_t>(a_pass->geometry);
 	resolved.position = a_pass->geometry->world.translate;
 	resolved.color = color;
 	resolved.radius = a_pass->geometry->worldBound.radius;
@@ -1148,7 +1229,7 @@ bool LightLimitFix::ShouldCullParticleLight(const RE::BSRenderPass* a_pass)
 	return settings.EnableParticleLightsCulling && reference.config.cull;
 }
 
-void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lightsData)
+void LightLimitFix::SubmitParticleLights()
 {
 	particleLightCount = 0;
 	if (!settings.EnableParticleLights)
@@ -1162,9 +1243,6 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 	auto& effects11 = globals::features::effects11;
 
 	for (const auto& pl : currentParticleLights) {
-		if (a_lightsData.size() >= MAX_LIGHTS)
-			break;
-
 		LightData light{};
 		constexpr float invPI = 1.f / std::numbers::pi_v<float>;
 		light.color.x = pl.color.red;
@@ -1181,16 +1259,15 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 		light.lightFlags.set(LightFlags::Simple);
 		SetLightPosition(light, pl.position);
 
-		float distance = (light.positionWS.data.x * light.positionWS.data.x) +
-		                 (light.positionWS.data.y * light.positionWS.data.y) +
-		                 (light.positionWS.data.z * light.positionWS.data.z) -
-		                 (light.radius * light.radius);
-
-		light.fade = GetLightLODDimmer(distance);
+		light.fade = GetLightLODDimmer(pl.position.GetSquaredDistance(eyePositionCached) - light.radius * light.radius);
 		if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
 			light.invRadius = 1.f / light.radius;
-			a_lightsData.push_back(light);
-			particleLightCount++;
+			// A geometry drawn in several passes queues a light for each; pointers are aligned, so the next keys are free
+			auto key = pl.key;
+			while (lightRegistry.IsSubmitted(key))
+				++key;
+			if (lightRegistry.Submit(key, light))
+				particleLightCount++;
 		}
 	}
 }
@@ -1214,13 +1291,6 @@ namespace
 		float biasScale = 0.0f;
 		DirectX::XMFLOAT4X4 lightTransform{};
 	};
-
-	/** @brief Typeless parent of a cache format, which is always R16_UNORM or R32_FLOAT. */
-	DXGI_FORMAT GetTypelessCacheFormat(DXGI_FORMAT a_cacheFormat)
-	{
-		assert(a_cacheFormat == DXGI_FORMAT_R16_UNORM || a_cacheFormat == DXGI_FORMAT_R32_FLOAT);
-		return a_cacheFormat == DXGI_FORMAT_R16_UNORM ? DXGI_FORMAT_R16_TYPELESS : DXGI_FORMAT_R32_TYPELESS;
-	}
 
 	bool ReadLocalShadowRenderInfo(RE::BSShadowLight* a_light, LocalShadowRenderInfo& a_info)
 	{
@@ -1284,10 +1354,15 @@ uint32_t LightLimitFix::GetEngineLocalShadowBudget()
 	return sunShadowSkipped ? SHADOW_MASK_CHANNEL_COUNT : SHADOW_MASK_CHANNEL_COUNT - 1;
 }
 
+bool LightLimitFix::IsLocalShadowsManaged() const
+{
+	return localShadowsManageable && IsLocalShadowCacheActive() && globals::shaderCache->IsEnabled();
+}
+
 void LightLimitFix::ScheduleLocalShadowCasters()
 {
 	localShadowAllowed.clear();
-	localShadowSelecting = false;
+	localShadowSelection = LocalShadowSelection::kEngine;
 
 	if (!loaded)
 		return;
@@ -1303,9 +1378,13 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		return;
 
 	ZoneScoped;
+	const Profiler::ScopedPass timing(*globals::profiler, "LightLimitFix::ShadowSchedule");
 
 	localShadowFrame++;
 	const uint32_t frame = localShadowFrame;
+	const bool managed = IsLocalShadowsManaged();
+	ReadLocalShadowSignatures();
+	UpdateLocalShadowReduction();
 
 	if (frame == 1) {
 		auto eyePosition = globals::game::frameBufferCached.GetCameraPosAdjust();
@@ -1343,7 +1422,7 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 
 	for (auto& entry : shadowSceneNode->GetRuntimeData().activeShadowLights) {
 		auto light = entry.get();
-		if (!light)
+		if (!light || light->GetIsDirectionalLight())
 			continue;
 		auto niLight = light->light.get();
 		if (!niLight)
@@ -1364,9 +1443,10 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		const float flickerAmplitude = newLight || flickerLighFormId != caster->flickerLighFormId ? GetFlickerAmplitude(niLight) : caster->flickerAmplitude;
 		RE::NiPoint3 origin = niLight->world.translate;
 		bool pinned = false;
+		float reach = 0.0f;
 		if (flickerAmplitude > 0.0f && niLight->parent) {
 			const auto& parentWorld = niLight->parent->world;
-			const float reach = flickerAmplitude * LOCAL_SHADOW_FLICKER_REACH * parentWorld.scale + 1.0f;
+			reach = flickerAmplitude * LOCAL_SHADOW_FLICKER_REACH * parentWorld.scale + 1.0f;
 			if (parentWorld.translate.GetSquaredDistance(origin) <= reach * reach) {
 				origin = parentWorld.translate;
 				pinned = true;
@@ -1377,10 +1457,15 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		const bool teleported = caster->lastRenderedFrame != 0 &&
 		                        caster->renderedPosition.GetSquaredDistance(origin) > teleportDistance * teleportDistance;
 		if (newLight || teleported) {
-			const int32_t slice = caster->slice;
+			const int32_t slot = caster->slot;
+			const auto tile = caster->tile;
+			const uint32_t epoch = caster->signatureEpoch + 1;
+			FreeLocalShadowStill(*caster);
 			*caster = LocalShadowCaster{};
 			caster->light = light;
-			caster->slice = slice;
+			caster->slot = slot;
+			caster->tile = tile;
+			caster->signatureEpoch = epoch;
 		}
 		caster->niLight = niLight;
 		caster->flickerAmplitude = flickerAmplitude;
@@ -1388,12 +1473,29 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		caster->pinned = pinned;
 
 		caster->lastSeenFrame = frame;
+		if (pinned && caster->anchorFrame && caster->anchor.GetDistance(origin) <= reach) {
+			const uint32_t age = frame - caster->anchorFrame;
+			if (age < LOCAL_SHADOW_ANCHOR_FRAMES)
+				caster->anchor += (origin - caster->anchor) / static_cast<float>(age + 1);
+			else
+				origin = caster->anchor;
+		} else {
+			caster->anchor = origin;
+			caster->anchorFrame = frame;
+		}
 		caster->position = origin;
 		caster->rotation = niLight->world.rotate;
 		caster->radius = niLight->GetLightRuntimeData().radius.x;
+		if (!managed || caster->mapRadius <= 0.0f)
+			caster->mapRadius = caster->radius;
+		else if (caster->radius > caster->mapRadius || caster->mapRadius > caster->radius * LOCAL_SHADOW_RADIUS_SLACK)
+			caster->mapRadius = caster->radius * LOCAL_SHADOW_RADIUS_ROOM;
 		caster->hidden = niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden);
 		if (!camera || Util::IsSphereInFrustum(viewFrustum, caster->position, caster->radius))
 			caster->lastOnScreenFrame = frame;
+		// The engine does not test the lights of a managed selection, so they stay eligible until their own test fails
+		if (managed && frame >= caster->rejectUntilFrame)
+			caster->lastEligibleFrame = frame;
 
 		caster->dynamic = false;
 		caster->actorImportance = 0.0f;
@@ -1419,8 +1521,7 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 			i++;
 			continue;
 		}
-		if (caster.slice >= 0 && static_cast<size_t>(caster.slice) < localShadowSliceOwner.size())
-			localShadowSliceOwner[caster.slice] = nullptr;
+		DropLocalShadow(caster);
 		localShadowCasterLookup.erase(caster.light);
 		if (i + 1 < localShadowCasters.size()) {
 			caster = std::move(localShadowCasters.back());
@@ -1431,18 +1532,20 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 
 	localShadowStatTracked = static_cast<uint32_t>(localShadowCasters.size());
 
-	const bool limitAdmission = !localShadowSliceOwner.empty();
+	const bool limitAdmission = !localShadowSlotOwner.empty();
 	size_t admissionBudget = 0;
-	bool hasFreeSlice = false;
-	for (auto owner : localShadowSliceOwner) {
+	bool hasFreeSlot = false;
+	for (auto owner : localShadowSlotOwner) {
 		auto* ownerCaster = owner ? FindLocalShadowCaster(owner) : nullptr;
-		hasFreeSlice |= !ownerCaster;
-		if (IsLocalShadowSliceReclaimable(ownerCaster, frame))
+		hasFreeSlot |= !ownerCaster;
+		if (IsLocalShadowReclaimable(ownerCaster, frame))
 			admissionBudget++;
 	}
 
 	auto byScore = [&](uint32_t a_lhs, uint32_t a_rhs) {
-		return localShadowCasters[a_lhs].score > localShadowCasters[a_rhs].score;
+		const auto& lhs = localShadowCasters[a_lhs];
+		const auto& rhs = localShadowCasters[a_rhs];
+		return lhs.score != rhs.score ? lhs.score > rhs.score : lhs.importance > rhs.importance;
 	};
 
 	static eastl::vector<uint32_t> order;
@@ -1450,10 +1553,13 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 	order.clear();
 	newcomers.clear();
 	bool needsSweep = false;
+	localShadowStatAnimated = 0;
 	for (uint32_t i = 0; i < localShadowCasters.size(); i++) {
 		auto& caster = localShadowCasters[i];
 		caster.score = -1.0f;
-		caster.importance = caster.radius / std::max(caster.position.GetDistance(localShadowCameraPosition), caster.radius);
+		const auto& light = caster.niLight->GetLightRuntimeData();
+		const float intensity = std::clamp((light.diffuse.red + light.diffuse.green + light.diffuse.blue) * light.fade * (1.0f / 3.0f), LOCAL_SHADOW_MIN_INTENSITY, 1.0f);
+		caster.importance = std::sqrt(intensity) * caster.radius / std::max(caster.position.GetDistance(localShadowCameraPosition), caster.radius);
 		if (caster.hidden || caster.radius <= 0.0f)
 			continue;
 		if (caster.lastEvaluatedFrame == 0 || frame - caster.lastEvaluatedFrame > LOCAL_SHADOW_SWEEP_INTERVAL)
@@ -1461,11 +1567,16 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		if (!IsLocalShadowCasterInView(caster, frame))
 			continue;
 
-		const bool everRendered = caster.slice >= 0 && caster.lastRenderedFrame != 0;
+		const bool everRendered = caster.slot >= 0 && caster.lastRenderedFrame != 0;
 		const bool onScreen = IsLocalShadowCasterOnScreen(caster, frame);
-		// Off-screen casters only pre-warm free slices; cached ones refresh once they are back on screen.
-		if (!onScreen && (everRendered || !hasFreeSlice))
+		// Off-screen casters only pre-warm free slots; cached ones refresh once they are back on screen.
+		if (!onScreen && (everRendered || !hasFreeSlot))
 			continue;
+		const bool animated = caster.lastChangedFrame != 0 && frame - caster.lastChangedFrame < LOCAL_SHADOW_ANIMATED_FRAMES;
+		if (everRendered) {
+			localShadowStatUses++;
+			localShadowStatAnimated += animated;
+		}
 		const float staleness = everRendered ? static_cast<float>(frame - caster.lastRenderedFrame) : 0.0f;
 		const float importance = caster.importance;
 		const float moveThreshold = std::max(LOCAL_SHADOW_MOVE_THRESHOLD, caster.radius * LOCAL_SHADOW_MOVE_RADIUS_FRACTION);
@@ -1475,7 +1586,7 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 				axisDelta = std::max(axisDelta, std::abs(caster.rotation.entry[row][column] - caster.renderedRotation.entry[row][column]));
 		const bool moved = everRendered &&
 		                   (caster.position.GetSquaredDistance(caster.renderedPosition) > moveThreshold * moveThreshold ||
-							   caster.radius * axisDelta > moveThreshold);
+							   caster.radius * axisDelta > moveThreshold || (managed && caster.mapRadius != caster.renderedMapRadius));
 
 		if (frame < caster.rejectUntilFrame && !(moved && caster.rejectStreak <= 1))
 			continue;
@@ -1485,11 +1596,14 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 			newcomers.push_back(i);
 			continue;
 		}
+		if (managed && !moved && !caster.dynamic && !animated && staleness < static_cast<float>(LOCAL_SHADOW_STATIC_INTERVAL) &&
+			caster.tile && caster.tile->level == GetLocalShadowLevel(caster))
+			continue;
 		if (moved) {
 			caster.score = LOCAL_SHADOW_MOVED_SCORE + importance;
-		} else if (caster.dynamic) {
+		} else if (caster.dynamic || (managed && animated)) {
 			const float sticky = staleness <= 1.0f ? LOCAL_SHADOW_ACTOR_STICKY_BONUS : 0.0f;
-			caster.score = LOCAL_SHADOW_ACTOR_SCORE + caster.actorImportance * (1.0f + LOCAL_SHADOW_ACTOR_STALENESS_WEIGHT * staleness + sticky);
+			caster.score = LOCAL_SHADOW_ACTOR_SCORE + (managed && animated ? std::max(caster.actorImportance, importance) : caster.actorImportance) * (1.0f + LOCAL_SHADOW_ACTOR_STALENESS_WEIGHT * staleness + sticky);
 		} else {
 			const float urgency = LOCAL_SHADOW_AGE_URGENCY * staleness * (LOCAL_SHADOW_STATIC_IMPORTANCE_BASE + importance);
 			caster.score = LOCAL_SHADOW_ACTOR_SCORE * urgency / (urgency + LOCAL_SHADOW_ACTOR_SCORE);
@@ -1499,27 +1613,21 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 
 	if (limitAdmission && newcomers.size() > admissionBudget) {
 		std::sort(newcomers.begin(), newcomers.end(), byScore);
-		const bool staticOwner = std::any_of(localShadowSliceOwner.begin(), localShadowSliceOwner.end(), [&](RE::BSShadowLight* a_owner) {
-			auto* ownerCaster = a_owner ? FindLocalShadowCaster(a_owner) : nullptr;
-			return ownerCaster && !ownerCaster->dynamic;
-		});
-		auto preempt = std::find_if(newcomers.begin() + admissionBudget, newcomers.end(), [&](uint32_t a_index) {
-			return localShadowCasters[a_index].dynamic && IsLocalShadowCasterOnScreen(localShadowCasters[a_index], frame);
-		});
-		const bool canPreempt = staticOwner && preempt != newcomers.end();
-		if (canPreempt)
-			std::swap(newcomers[admissionBudget], *preempt);
-		newcomers.resize(admissionBudget + (canPreempt ? 1 : 0));
+		const auto& next = localShadowCasters[newcomers[admissionBudget]];
+		newcomers.resize(admissionBudget + (FindDisplaceableLocalShadow(next, frame) ? 1 : 0));
 	}
 	order.insert(order.end(), newcomers.begin(), newcomers.end());
 
-	localShadowEngineBudget = GetEngineLocalShadowBudget();
-	size_t engineCapacity = localShadowEngineBudget;
+	localShadowBudget = managed ? std::clamp(settings.LocalShadowUpdates, 1u, MAX_LOCAL_SHADOW_UPDATES) : GetEngineLocalShadowBudget();
+	size_t capacity = localShadowBudget;
 	// The engine stops evaluating lights once its budget fills, so a sweep leaves one channel free to reach every light.
-	if (needsSweep && order.size() >= engineCapacity && engineCapacity > 1)
-		engineCapacity--;
-	const size_t allowedCount = std::min<size_t>(order.size(), engineCapacity);
-	std::partial_sort(order.begin(), order.begin() + allowedCount, order.end(), byScore);
+	if (!managed && needsSweep && order.size() >= capacity && capacity > 1)
+		capacity--;
+	const size_t allowedCount = std::min<size_t>(order.size(), capacity);
+	// A managed selection ranks more lights than it has maps for, since some turn out to be out of range
+	const size_t rankedCount = managed ? std::min(order.size(), capacity * 4) : allowedCount;
+	std::partial_sort(order.begin(), order.begin() + rankedCount, order.end(), byScore);
+	localShadowStatWaiting = static_cast<uint32_t>(order.size() - allowedCount);
 
 	if (allowedCount > 1 && order.size() > allowedCount) {
 		bool staticAllowed = false;
@@ -1545,15 +1653,119 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		}
 	}
 
-	for (size_t i = 0; i < allowedCount; i++)
-		localShadowAllowed.push_back(localShadowCasters[order[i]].light);
+	uint32_t still = 0;
+	for (size_t i = 0; i < rankedCount; i++) {
+		const auto& caster = localShadowCasters[order[i]];
+		if (managed && caster.lastRenderedFrame != 0 && caster.score < LOCAL_SHADOW_ACTOR_SCORE && still++ >= LOCAL_SHADOW_STATIC_UPDATES)
+			continue;
+		localShadowAllowed.push_back(caster.light);
+	}
 
-	localShadowSelecting = true;
+	localShadowSelection = managed ? LocalShadowSelection::kExcluded : LocalShadowSelection::kRotation;
+}
+
+void LightLimitFix::PrepareManagedShadowCasters()
+{
+	auto* node = globals::game::smState->shadowSceneNode[0];
+	auto* sceneGraph = RE::BSSceneGraph::GetWorldSceneGraph();
+	const auto* camera = sceneGraph ? sceneGraph->GetRuntimeData().camera.get() : nullptr;
+	if (!camera)
+		return;
+
+	ZoneScoped;
+	const Profiler::ScopedPass timing(*globals::profiler, "LightLimitFix::ShadowPrepare");
+	localShadowCameraPosition = camera->world.translate;
+	localShadowSelection = LocalShadowSelection::kManaged;
+	for (auto* light : localShadowAllowed) {
+		if (localShadowQueue.size() >= localShadowBudget)
+			break;
+		auto* caster = FindLocalShadowCaster(light);
+		if (!caster)
+			continue;
+		if (PrepareManagedShadowCaster(node, *caster, camera))
+			localShadowQueue.emplace_back(light);
+		else
+			caster->rejectUntilFrame = localShadowFrame + LOCAL_SHADOW_REJECT_BASE_FRAMES;
+	}
+	// The engine queues the flares of the lights it selects, which are none of these
+	for (const auto& caster : localShadowCasters) {
+		if (caster.light->lensFlareData && !caster.hidden && caster.slot >= 0 && caster.lastEligibleFrame == localShadowFrame && caster.lastOnScreenFrame == localShadowFrame)
+			caster.light->QueueLensFlare();
+	}
+}
+
+bool LightLimitFix::PrepareManagedShadowCaster(RE::ShadowSceneNode* a_node, LocalShadowCaster& a_caster, const RE::NiCamera* a_camera)
+{
+	auto* light = a_caster.light;
+	auto& runtimeData = light->GetRuntimeData();
+	const auto steadyRadius = UseMapRadius(a_caster);
+	// Only lights in the engine's own selection have a channel of the shadow mask
+	runtimeData.maskIndex = NO_SHADOW_MASK_INDEX;
+
+	const auto& views = RE::BSGeometryListCullingProcess::GetGlobalCullingProcesses();
+	auto* viewRooms = views.empty() ? nullptr : views[0]->portalGraphEntry;
+	bool visible = viewRooms && light->UpdateCamera(a_camera) && !runtimeData.shadowmapDescriptors.empty();
+	if (visible) {
+		const auto* lightCulling = runtimeData.shadowmapDescriptors[0].cullingProcess;
+		visible = lightCulling && lightCulling->portalGraphEntry && viewRooms->HasSharedRoomVisibility(lightCulling->portalGraphEntry);
+	}
+	if (!visible || !AcquireLocalShadowMap(a_caster, localShadowFrame)) {
+		if (light->cullingProcess && light->cullingProcess->portalGraphEntry)
+			light->cullingProcess->portalGraphEntry->ClearVisibility();
+		light->ReturnShadowmaps();
+		return false;
+	}
+
+	a_node->EnableLight(light);
+	// Past the last bit of activeLightMask the engine culls without marking geometry as lit by this light, which only its
+	// own shadow mask reads. The count is this call's alone, so the engine's lights keep theirs.
+	uint32_t count = ENGINE_MASKED_SHADOW_LIGHTS;
+	light->Accumulate(count, 0, nullptr);
+	return true;
+}
+
+void LightLimitFix::RenderManagedShadowMaps()
+{
+	localShadowStatMerged = 0;
+	if (localShadowQueue.empty())
+		return;
+
+	ZoneScoped;
+	const Profiler::ScopedPass timing(*globals::profiler, "LightLimitFix::ShadowRender");
+	TracyD3D11Zone(globals::state->tracyCtx, "LightLimitFix Managed Shadow Maps");
+	globals::state->BeginPerfEvent("LightLimitFix Managed Shadow Maps");
+	const auto& shadowMaps = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS];
+	for (const auto& light : localShadowQueue) {
+		auto* caster = FindLocalShadowCaster(light.get());
+		if (!caster)
+			continue;
+		if (!light->light) {
+			DropLocalShadow(*caster);
+			continue;
+		}
+		const auto steadyRadius = UseMapRadius(*caster);
+		// Takes a free engine map, which goes back as soon as it is copied, so one serves every light in turn
+		uint32_t index = 0;
+		const bool merge = PrepareLocalShadowLayers(light.get(), *caster, REX::W32::AsReal(shadowMaps.depthSRV));
+		light->Render(index);
+		globals::features::gpuShadows.SetLayers(GPUShadows::Layers::kAll);
+		if (caster->stillParts && caster->stillParts == light->shadowMapCount) {
+			caster->stillStored = caster->stillSeen;
+			localShadowStatStored++;
+		}
+		globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
+		globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+		if (!StoreLocalShadowMap(light.get(), *caster, REX::W32::AsReal(shadowMaps.depthSRV), merge))
+			DropLocalShadow(*caster);
+		light->ReturnShadowmaps();
+	}
+	localShadowQueue.clear();
+	globals::state->EndPerfEvent();
 }
 
 bool LightLimitFix::FilterLocalShadowCaster(RE::BSShadowLight* a_light, const RE::NiCamera* a_camera, bool a_result)
 {
-	if (!localShadowSelecting || !a_light)
+	if (localShadowSelection != LocalShadowSelection::kRotation || !a_light)
 		return a_result;
 
 	if (a_camera)
@@ -1579,7 +1791,7 @@ bool LightLimitFix::FilterLocalShadowCaster(RE::BSShadowLight* a_light, const RE
 
 RE::NiLight* LightLimitFix::PinLocalShadowOrigin(RE::BSShadowLight* a_light, RE::NiPoint3& a_saved)
 {
-	if (!localShadowSelecting || !a_light)
+	if (localShadowSelection == LocalShadowSelection::kEngine || !a_light)
 		return nullptr;
 	auto* caster = FindLocalShadowCaster(a_light);
 	auto* niLight = a_light->light.get();
@@ -1609,17 +1821,23 @@ void LightLimitFix::ReleaseLocalShadowResources()
 		globals::d3d::context->PSSetShaderResources(102, ARRAYSIZE(nullViews), nullViews);
 	}
 	localShadowCache = nullptr;
+	localShadowStill = nullptr;
 	localShadowBuffer = nullptr;
 	localShadowCacheSlots = 0;
 	localShadowRequestedSlots = 0;
 	localShadowCacheResolution = 0;
 	localShadowEngineResolution = 0;
 	localShadowCacheFormat = DXGI_FORMAT_UNKNOWN;
-	localShadowSliceOwner.clear();
-	for (auto& caster : localShadowCasters) {
-		caster.slice = -1;
-		caster.lastRenderedFrame = 0;
-	}
+	localShadowRequestedPages = 0;
+	localShadowRequestedStillPages = 0;
+	localShadowQueue.clear();
+	for (auto& caster : localShadowCasters)
+		DropLocalShadow(caster);
+	localShadowSlotOwner.clear();
+	localShadowUploaded.clear();
+	localShadowAtlas.Reset(0, 1);
+	localShadowStillAtlas.Reset(0, 1);
+	localShadowReduction = 0.0f;
 }
 
 void LightLimitFix::EnsureLocalShadowResources(ID3D11Texture2D* a_engineShadowMaps)
@@ -1644,14 +1862,17 @@ void LightLimitFix::EnsureLocalShadowResources(ID3D11Texture2D* a_engineShadowMa
 			cacheFormat = DXGI_FORMAT_R16_UNORM;
 	}
 
-	// A typed depth format (D16_UNORM, D32_FLOAT) cannot be copied into a color format, only its typeless parent can.
-	localShadowDirectCopy = cacheResolution == engineResolution && engineDesc.Height == engineDesc.Width &&
-	                        (engineDesc.Format == cacheFormat || engineDesc.Format == GetTypelessCacheFormat(cacheFormat));
-	localShadowEngineMipLevels = std::max(engineDesc.MipLevels, 1u);
 	localShadowEngineSlices = engineDesc.ArraySize;
+	if (localShadowMemoryEditing && localShadowCache)
+		return;
+	const uint64_t budget = static_cast<uint64_t>(std::clamp(settings.LocalShadowMemory, MIN_LOCAL_SHADOW_MEMORY, MAX_LOCAL_SHADOW_MEMORY)) << 20;
+	const uint32_t requestedPages = static_cast<uint32_t>(std::clamp<uint64_t>(budget / GetLocalShadowPageBytes(cacheResolution, cacheFormat), 1, requestedSlots));
 
-	// Without LocalShadowCopyCS a downsampled cache can never be filled, so don't hold its memory
-	if (!localShadowDirectCopy && !EnsureLocalShadowCopyShader()) {
+	const uint64_t stillBudget = IsLocalShadowsManaged() && globals::features::gpuShadows.loaded ? uint64_t{ std::min(settings.LocalShadowStillMemory, MAX_LOCAL_SHADOW_STILL_MEMORY) } << 20 : 0;
+	const uint32_t requestedStillPages = static_cast<uint32_t>(stillBudget / GetLocalShadowPageBytes(cacheResolution, cacheFormat));
+
+	// Without LocalShadowCopyCS the atlas can never be filled, so don't hold its memory
+	if (engineDesc.Width != engineDesc.Height || !EnsureLocalShadowCopyShader()) {
 		if (localShadowCache)
 			ReleaseLocalShadowResources();
 		return;
@@ -1659,87 +1880,84 @@ void LightLimitFix::EnsureLocalShadowResources(ID3D11Texture2D* a_engineShadowMa
 
 	const uint32_t renderFrame = globals::state->frameCount;
 	const bool retryDue = !localShadowCache && renderFrame - localShadowAllocFailedFrame >= LOCAL_SHADOW_ALLOC_RETRY_FRAMES;
-	if (!retryDue && requestedSlots == localShadowRequestedSlots && cacheResolution == localShadowCacheResolution && engineResolution == localShadowEngineResolution && cacheFormat == localShadowCacheFormat)
+	if (!retryDue && requestedSlots == localShadowRequestedSlots && requestedPages == localShadowRequestedPages && requestedStillPages == localShadowRequestedStillPages && cacheResolution == localShadowCacheResolution && engineResolution == localShadowEngineResolution && cacheFormat == localShadowCacheFormat)
 		return;
 
 	ReleaseLocalShadowResources();
 
-	uint32_t slots = requestedSlots;
+	// Settles for fewer pages when the memory runs out
+	const auto makePages = [&](uint32_t& a_pages, const char* a_name) -> eastl::unique_ptr<Texture2D> {
+		D3D11_TEXTURE2D_DESC texDesc{};
+		texDesc.Width = cacheResolution;
+		texDesc.Height = cacheResolution;
+		texDesc.MipLevels = 1;
+		texDesc.Format = cacheFormat;
+		texDesc.SampleDesc.Count = 1;
+		texDesc.Usage = D3D11_USAGE_DEFAULT;
+		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
-	D3D11_TEXTURE2D_DESC texDesc{};
-	texDesc.Width = cacheResolution;
-	texDesc.Height = cacheResolution;
-	texDesc.MipLevels = 1;
-	texDesc.Format = cacheFormat;
-	texDesc.SampleDesc.Count = 1;
-	texDesc.Usage = D3D11_USAGE_DEFAULT;
-	texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		ID3D11Texture2D* texture = nullptr;
+		for (; a_pages; a_pages /= 2) {
+			texDesc.ArraySize = a_pages;
+			if (SUCCEEDED(device->CreateTexture2D(&texDesc, nullptr, &texture)) && texture)
+				break;
+			texture = nullptr;
+		}
+		if (!texture)
+			return nullptr;
+		auto result = eastl::make_unique<Texture2D>(texture, a_name);
 
-	ID3D11Texture2D* cacheTexture = nullptr;
-	while (true) {
-		texDesc.ArraySize = slots;
-		cacheTexture = nullptr;
-		if (SUCCEEDED(device->CreateTexture2D(&texDesc, nullptr, &cacheTexture)) && cacheTexture)
-			break;
-		cacheTexture = nullptr;
-		if (slots <= MIN_LOCAL_SHADOW_SLOTS)
-			break;
-		slots = std::max(slots / 2, MIN_LOCAL_SHADOW_SLOTS);
-	}
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = cacheFormat;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+		srvDesc.Texture2DArray.MipLevels = 1;
+		srvDesc.Texture2DArray.ArraySize = a_pages;
+		result->CreateSRV(srvDesc);
+
+		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.Format = cacheFormat;
+		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+		uavDesc.Texture2DArray.ArraySize = a_pages;
+		result->CreateUAV(uavDesc);
+		return result;
+	};
+
+	uint32_t pages = requestedPages;
+	localShadowCache = makePages(pages, "LightLimitFix::LocalShadowAtlas");
 
 	localShadowRequestedSlots = requestedSlots;
+	localShadowRequestedPages = requestedPages;
+	localShadowRequestedStillPages = requestedStillPages;
 	localShadowCacheResolution = cacheResolution;
 	localShadowEngineResolution = engineResolution;
 	localShadowCacheFormat = cacheFormat;
 
-	if (!cacheTexture) {
+	if (!localShadowCache) {
 		localShadowAllocFailedFrame = renderFrame;
-		logger::warn("[LLF] Local shadow cache: could not allocate {} slots at {}x{}; using the game's shadow masks instead", requestedSlots, cacheResolution, cacheResolution);
+		logger::warn("[LLF] Local shadow cache: could not allocate {} pages at {}x{}; using the game's shadow masks instead", requestedPages, cacheResolution, cacheResolution);
 		return;
 	}
 
-	localShadowCache = eastl::make_unique<Texture2D>(cacheTexture, "LightLimitFix::LocalShadowCache");
+	uint32_t stillPages = requestedStillPages;
+	localShadowStill = makePages(stillPages, "LightLimitFix::LocalShadowStillAtlas");
 
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = cacheFormat;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-	srvDesc.Texture2DArray.MostDetailedMip = 0;
-	srvDesc.Texture2DArray.MipLevels = 1;
-	srvDesc.Texture2DArray.FirstArraySlice = 0;
-	srvDesc.Texture2DArray.ArraySize = slots;
-	localShadowCache->CreateSRV(srvDesc);
+	localShadowBuffer = MakeStructuredBuffer(sizeof(LocalShadowData), requestedSlots, false, "LightLimitFix::LocalShadowData");
+	localShadowUploaded.assign(requestedSlots, LocalShadowData{});
+	UploadElements(*localShadowBuffer, localShadowUploaded.data(), 0, requestedSlots);
+	if (!localShadowSignatures) {
+		localShadowSignatures = MakeStructuredBuffer(sizeof(uint32_t), MAX_LOCAL_SHADOW_UPDATES, true, "LightLimitFix::LocalShadowSignatures");
+		localShadowSignatureReadback = std::make_unique<ReadbackRing<std::vector<LocalShadowSignature>>>(MAX_LOCAL_SHADOW_UPDATES, "LightLimitFix::LocalShadowSignatureReadback");
+	}
 
-	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-	uavDesc.Format = cacheFormat;
-	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
-	uavDesc.Texture2DArray.MipSlice = 0;
-	uavDesc.Texture2DArray.FirstArraySlice = 0;
-	uavDesc.Texture2DArray.ArraySize = slots;
-	localShadowCache->CreateUAV(uavDesc);
+	localShadowSlotOwner.assign(requestedSlots, nullptr);
+	localShadowCacheSlots = requestedSlots;
+	const uint32_t levels = std::bit_width(std::max(cacheResolution / LOCAL_SHADOW_MIN_TILE, 1u));
+	localShadowAtlas.Reset(pages, levels);
+	localShadowStillAtlas.Reset(stillPages, levels);
 
-	D3D11_BUFFER_DESC bufferDesc{};
-	bufferDesc.Usage = D3D11_USAGE_DYNAMIC;
-	bufferDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-	bufferDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-	bufferDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-	bufferDesc.StructureByteStride = sizeof(LocalShadowData);
-	bufferDesc.ByteWidth = slots * sizeof(LocalShadowData);
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC bufferSrvDesc{};
-	bufferSrvDesc.Format = DXGI_FORMAT_UNKNOWN;
-	bufferSrvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-	bufferSrvDesc.Buffer.FirstElement = 0;
-	bufferSrvDesc.Buffer.NumElements = slots;
-
-	localShadowBuffer = eastl::make_unique<Buffer>(bufferDesc, nullptr, "LightLimitFix::LocalShadowData");
-	localShadowBuffer->CreateSRV(bufferSrvDesc);
-
-	localShadowSliceOwner.assign(slots, nullptr);
-	localShadowCacheSlots = slots;
-
-	logger::info("[LLF] Local shadow cache: {} slots (requested {}) at {}x{} ({}), engine shadow maps {}x{} (format {}, {} slices), {}", slots, requestedSlots, cacheResolution, cacheResolution,
+	logger::info("[LLF] Local shadow atlas: up to {} maps in {} pages (requested {}) and {} for still casters at {}x{} ({}), engine shadow maps {}x{} (format {}, {} slices), {}", requestedSlots, pages, requestedPages, stillPages, cacheResolution, cacheResolution,
 		cacheFormat == DXGI_FORMAT_R16_UNORM ? "R16_UNORM" : "R32_FLOAT", engineResolution, engineResolution, static_cast<uint32_t>(engineDesc.Format), engineDesc.ArraySize,
-		localShadowDirectCopy ? "direct copy" : "compute copy");
+		localShadowsManageable ? "managed here" : "limited to the engine's lights");
 }
 
 bool LightLimitFix::IsLocalShadowCasterInView(const LocalShadowCaster& a_caster, uint32_t a_frame)
@@ -1747,8 +1965,10 @@ bool LightLimitFix::IsLocalShadowCasterInView(const LocalShadowCaster& a_caster,
 	return a_caster.lastEligibleFrame != 0 && a_frame - a_caster.lastEligibleFrame <= LOCAL_SHADOW_CAMERA_HOLD_FRAMES;
 }
 
-bool LightLimitFix::IsLocalShadowSliceReclaimable(const LocalShadowCaster* a_owner, uint32_t a_frame)
+bool LightLimitFix::IsLocalShadowReclaimable(const LocalShadowCaster* a_owner, uint32_t a_frame)
 {
+	if (a_owner && a_owner->acquiredFrame == a_frame)
+		return false;
 	if (!a_owner || a_owner->lastRenderedFrame == 0 || !IsLocalShadowCasterOnScreen(*a_owner, a_frame))
 		return true;
 	if (a_frame - a_owner->lastRenderedFrame < LOCAL_SHADOW_EVICT_AGE)
@@ -1756,244 +1976,446 @@ bool LightLimitFix::IsLocalShadowSliceReclaimable(const LocalShadowCaster* a_own
 	return !IsLocalShadowCasterInView(*a_owner, a_frame) || a_owner->hidden || a_owner->radius <= 0.0f || a_frame < a_owner->rejectUntilFrame;
 }
 
-int32_t LightLimitFix::AcquireLocalShadowSlice(RE::BSShadowLight* a_light, uint32_t a_frame)
+LightLimitFix::LocalShadowCaster* LightLimitFix::FindReclaimableLocalShadow(const LocalShadowCaster& a_for, uint32_t a_frame)
 {
-	int32_t evictSlice = -1;
-	uint32_t evictFrame = UINT32_MAX;
-	for (size_t slice = 0; slice < localShadowSliceOwner.size(); slice++) {
-		auto owner = localShadowSliceOwner[slice];
-		auto* ownerCaster = owner ? FindLocalShadowCaster(owner) : nullptr;
-		if (!ownerCaster) {
-			localShadowSliceOwner[slice] = a_light;
-			return static_cast<int32_t>(slice);
-		}
-		if (!IsLocalShadowSliceReclaimable(ownerCaster, a_frame))
-			continue;
-		if (ownerCaster->lastRenderedFrame < evictFrame) {
-			evictFrame = ownerCaster->lastRenderedFrame;
-			evictSlice = static_cast<int32_t>(slice);
-		}
+	LocalShadowCaster* oldest = nullptr;
+	for (auto* owner : localShadowSlotOwner) {
+		auto* caster = owner ? FindLocalShadowCaster(owner) : nullptr;
+		if (caster && caster != &a_for && IsLocalShadowReclaimable(caster, a_frame) && (!oldest || caster->lastRenderedFrame < oldest->lastRenderedFrame))
+			oldest = caster;
 	}
-
-	auto* acquirer = FindLocalShadowCaster(a_light);
-	if (acquirer && !IsLocalShadowCasterOnScreen(*acquirer, a_frame))
-		return -1;
-	if (evictSlice < 0 && acquirer && acquirer->dynamic) {
-		bool victimInView = true;
-		float victimImportance = FLT_MAX;
-		for (size_t slice = 0; slice < localShadowSliceOwner.size(); slice++) {
-			auto* ownerCaster = FindLocalShadowCaster(localShadowSliceOwner[slice]);
-			if (!ownerCaster || ownerCaster->dynamic || ownerCaster->lastRenderedFrame == a_frame)
-				continue;
-			const bool inView = IsLocalShadowCasterInView(*ownerCaster, a_frame);
-			if (evictSlice < 0 || (victimInView && !inView) || (inView == victimInView && ownerCaster->importance < victimImportance)) {
-				evictSlice = static_cast<int32_t>(slice);
-				victimInView = inView;
-				victimImportance = ownerCaster->importance;
-			}
-		}
-	}
-
-	if (evictSlice < 0)
-		return -1;
-
-	if (auto* evicted = FindLocalShadowCaster(localShadowSliceOwner[evictSlice])) {
-		evicted->slice = -1;
-		evicted->lastRenderedFrame = 0;
-	}
-	localShadowSliceOwner[evictSlice] = a_light;
-	return evictSlice;
+	return oldest;
 }
 
-void LightLimitFix::CopyLocalShadowMaps()
+LightLimitFix::LocalShadowCaster* LightLimitFix::FindDisplaceableLocalShadow(const LocalShadowCaster& a_for, uint32_t a_frame)
 {
-	localShadowStatRendered = 0;
-	localShadowStatCached = 0;
+	if (!IsLocalShadowCasterOnScreen(a_for, a_frame))
+		return nullptr;
+	LocalShadowCaster* least = nullptr;
+	for (auto* owner : localShadowSlotOwner) {
+		auto* caster = owner ? FindLocalShadowCaster(owner) : nullptr;
+		if (caster && caster != &a_for && caster->acquiredFrame != a_frame && (!least || caster->importance < least->importance))
+			least = caster;
+	}
+	return least && a_for.importance > least->importance * LOCAL_SHADOW_DISPLACE_RATIO ? least : nullptr;
+}
 
-	auto smState = globals::game::smState;
-	auto renderer = globals::game::renderer;
-	if (!smState || !renderer)
-		return;
-	auto shadowSceneNode = smState->shadowSceneNode[0];
-	if (!shadowSceneNode)
-		return;
+void LightLimitFix::DropLocalShadow(LocalShadowCaster& a_caster)
+{
+	if (a_caster.slot >= 0 && static_cast<size_t>(a_caster.slot) < localShadowSlotOwner.size())
+		localShadowSlotOwner[a_caster.slot] = nullptr;
+	if (a_caster.tile)
+		localShadowAtlas.Free(*a_caster.tile);
+	FreeLocalShadowStill(a_caster);
+	a_caster.slot = -1;
+	a_caster.tile.reset();
+	a_caster.lastRenderedFrame = 0;
+	a_caster.signatureValid = false;
+	a_caster.signatureEpoch++;
+}
 
-	auto& depthStencil = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS];
-	if (!depthStencil.texture || !depthStencil.depthSRV)
-		return;
+bool LightLimitFix::AcquireLocalShadowMap(LocalShadowCaster& a_caster, uint32_t a_frame)
+{
+	if (!AcquireLocalShadowSlot(a_caster, a_frame) || !AcquireLocalShadowTile(a_caster, a_frame)) {
+		DropLocalShadow(a_caster);
+		return false;
+	}
+	a_caster.acquiredFrame = a_frame;
+	return true;
+}
 
-	EnsureLocalShadowResources(REX::W32::AsReal(depthStencil.texture));
-	if (!localShadowCache || !localShadowBuffer || (!localShadowDirectCopy && (!localShadowCopyCS || !localShadowCopyCB)))
-		return;
+bool LightLimitFix::AcquireLocalShadowSlot(LocalShadowCaster& a_caster, uint32_t a_frame)
+{
+	if (a_caster.slot >= 0)
+		return true;
 
-	auto context = globals::d3d::context;
-	const uint32_t frame = localShadowFrame;
-	auto& runtimeData = shadowSceneNode->GetRuntimeData();
-	auto* sunLight = static_cast<RE::BSShadowLight*>(runtimeData.sunShadowDirLight);
-	const uint32_t scale = std::max(localShadowEngineResolution / localShadowCacheResolution, 1u);
-	assert(std::has_single_bit(scale));
-	const uint32_t threadsPerTexel = std::min(scale, LOCAL_SHADOW_COPY_GROUP_SIZE);
-	const uint32_t groups = (localShadowCacheResolution * threadsPerTexel + LOCAL_SHADOW_COPY_GROUP_SIZE - 1) / LOCAL_SHADOW_COPY_GROUP_SIZE;
+	auto free = std::ranges::find(localShadowSlotOwner, nullptr);
+	if (free == localShadowSlotOwner.end()) {
+		if (!IsLocalShadowCasterOnScreen(a_caster, a_frame))
+			return false;
+		auto* victim = FindReclaimableLocalShadow(a_caster, a_frame);
+		if (!victim)
+			victim = FindDisplaceableLocalShadow(a_caster, a_frame);
+		if (!victim)
+			return false;
+		free = localShadowSlotOwner.begin() + victim->slot;
+		DropLocalShadow(*victim);
+	}
+	*free = a_caster.light;
+	a_caster.slot = static_cast<int32_t>(free - localShadowSlotOwner.begin());
+	return true;
+}
 
-	bool computeBound = false;
-	static Util::OnceFlag loggedMapping;
+float LightLimitFix::GetLocalShadowHalvings(const LocalShadowCaster& a_caster) const
+{
+	const float nearest = std::max(a_caster.position.GetDistance(localShadowCameraPosition) - a_caster.radius, 1.0f);
+	const float pixel = nearest * 2.0f * std::tan(Util::GetVerticalFOVRad() * 0.5f) / static_cast<float>(globals::game::graphicsState->screenHeight);
+	// Half a map's side spans the half circle around a point light
+	const float neededSide = 2.0f * std::numbers::pi_v<float> * a_caster.radius / (pixel * LOCAL_SHADOW_TEXEL_PIXELS);
+	return std::max(std::log2(static_cast<float>(localShadowCacheResolution) / std::max(neededSide, 1.0f)), 0.0f);
+}
 
-	const uint32_t engineSliceCount = std::min(ENGINE_SHADOW_MAP_SLICES, localShadowEngineSlices);
+uint32_t LightLimitFix::GetLocalShadowLevel(const LocalShadowCaster& a_caster) const
+{
+	const float smallest = static_cast<float>(localShadowAtlas.Levels() - 1);
+	const float halvings = GetLocalShadowHalvings(a_caster) + localShadowReduction;
+	if (a_caster.tile) {
+		const float current = static_cast<float>(a_caster.tile->level);
+		if (halvings > current - LOCAL_SHADOW_SIZE_HYSTERESIS && (current >= smallest || halvings < current + 1.0f + LOCAL_SHADOW_SIZE_HYSTERESIS))
+			return a_caster.tile->level;
+	}
+	return static_cast<uint32_t>(std::min(halvings, smallest));
+}
 
-	struct PendingLocalShadowCopy
-	{
-		RE::BSShadowLight* light;
-		LocalShadowCaster* caster;
-		LocalShadowRenderInfo info;
+bool LightLimitFix::AcquireLocalShadowTile(LocalShadowCaster& a_caster, uint32_t a_frame)
+{
+	const uint32_t wanted = GetLocalShadowLevel(a_caster);
+	if (a_caster.tile && a_caster.tile->level == wanted)
+		return true;
+
+	const auto assign = [&](const ShadowAtlas::Tile& a_tile) {
+		a_caster.tile = a_tile;
+		a_caster.signatureValid = false;
+		a_caster.signatureEpoch++;
+		return true;
 	};
-	static eastl::vector<PendingLocalShadowCopy> pending;
-	pending.clear();
-	uint32_t sliceClaims[ENGINE_SHADOW_MAP_SLICES] = {};
-
-	for (auto& entry : runtimeData.activeShadowLights) {
-		auto* light = entry.get();
-		if (!light || light == sunLight || !IsShadowMapRendered(shadowSceneNode, light))
-			continue;
-
-		auto* caster = FindLocalShadowCaster(light);
-		if (!caster || caster->lastRenderedFrame == frame)
-			continue;
-
-		LocalShadowRenderInfo info{};
-		if (!ReadLocalShadowRenderInfo(light, info))
-			continue;
-
-		if (info.renderTarget != static_cast<int32_t>(RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS))
-			continue;
-
-		if (info.engineSlice >= engineSliceCount) {
-			static Util::FrameThrottle missingSliceLog{ LOCAL_SHADOW_LOG_INTERVAL_FRAMES };
-			if (missingSliceLog.Ready(frame))
-				logger::debug("[LLF] Shadow caster without a usable engine slice (shadowmapIndex {}, maskIndex {}, renderTarget {})", info.engineSlice, info.maskIndex, info.renderTarget);
-			continue;
-		}
-		if (loggedMapping.First())
-			logger::info("[LLF] Local shadow slice mapping: shadowmapIndex {}, maskIndex {}, renderTarget {}, parabolic {}, shadowMapCount {}", info.engineSlice, info.maskIndex, info.renderTarget, light->GetIsParabolicLight(), light->shadowMapCount);
-
-		sliceClaims[info.engineSlice]++;
-		pending.push_back({ light, caster, info });
+	// A smaller map fits in the tile it replaces, so a full atlas can always shrink
+	if (a_caster.tile && a_caster.tile->level < wanted) {
+		localShadowAtlas.Free(*a_caster.tile);
+		return assign(*localShadowAtlas.Allocate(wanted));
 	}
 
-	for (auto& entry : pending) {
-		auto* light = entry.light;
-		auto* caster = entry.caster;
-		const auto& info = entry.info;
-		const uint32_t engineSlice = info.engineSlice;
-
-		if (sliceClaims[engineSlice] > 1) {
-			static Util::FrameThrottle collisionLog{ LOCAL_SHADOW_LOG_INTERVAL_FRAMES };
-			if (collisionLog.Ready(frame))
-				logger::debug("[LLF] Engine shadow slice {} claimed by {} casters this frame; skipping the copy", engineSlice, sliceClaims[engineSlice]);
-			continue;
-		}
-
-		if (caster->slice < 0) {
-			caster->slice = AcquireLocalShadowSlice(light, frame);
-			if (caster->slice < 0) {
-				caster->slotDeniedFrame = frame;
-				continue;
+	const uint32_t end = a_caster.tile ? a_caster.tile->level : localShadowAtlas.Levels();
+	while (true) {
+		for (uint32_t level = wanted; level < end; ++level) {
+			if (const auto tile = localShadowAtlas.Allocate(level)) {
+				if (a_caster.tile)
+					localShadowAtlas.Free(*a_caster.tile);
+				return assign(*tile);
 			}
 		}
-		globals::profiler->BeginPass("LightLimitFix::LocalShadowCopy");
-		if (localShadowDirectCopy) {
-			context->CopySubresourceRegion(localShadowCache->resource.get(), D3D11CalcSubresource(0, static_cast<UINT>(caster->slice), 1), 0, 0, 0,
-				REX::W32::AsReal(depthStencil.texture), D3D11CalcSubresource(0, engineSlice, localShadowEngineMipLevels), nullptr);
-		} else {
-			if (!computeBound) {
-				ID3D11ShaderResourceView* srv = REX::W32::AsReal(depthStencil.depthSRV);
-				ID3D11UnorderedAccessView* uav = localShadowCache->uav.get();
-				ID3D11Buffer* buffer = localShadowCopyCB->CB();
-				context->CSSetShaderResources(0, 1, &srv);
-				context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-				context->CSSetConstantBuffers(0, 1, &buffer);
-				context->CSSetShader(localShadowCopyCS, nullptr, 0);
-				computeBound = true;
-			}
+		if (a_caster.tile)
+			return true;
+		auto* victim = FindReclaimableLocalShadow(a_caster, a_frame);
+		if (!victim)
+			return false;
+		DropLocalShadow(*victim);
+	}
+}
 
-			LocalShadowCopyCB copyData{ engineSlice, static_cast<uint32_t>(caster->slice), scale, localShadowCacheResolution };
-			localShadowCopyCB->Update(copyData);
-			context->Dispatch(groups, groups, 1);
+void LightLimitFix::UpdateLocalShadowReduction()
+{
+	if (!localShadowAtlas.Pages())
+		return;
+	static eastl::vector<float> sizes;
+	sizes.clear();
+	for (const auto& caster : localShadowCasters) {
+		if (!caster.hidden && caster.radius > 0.0f)
+			sizes.push_back(GetLocalShadowHalvings(caster));
+	}
+	const float smallest = static_cast<float>(localShadowAtlas.Levels() - 1);
+	const auto share = [&](float a_reduction) {
+		float used = 0.0f;
+		for (const float size : sizes)
+			used += std::exp2(-2.0f * std::floor(std::min(size + a_reduction, smallest)));
+		return used / static_cast<float>(localShadowAtlas.Pages());
+	};
+	while (localShadowReduction < smallest && share(localShadowReduction) > LOCAL_SHADOW_SHARE_MAX)
+		localShadowReduction += LOCAL_SHADOW_REDUCTION_STEP;
+	while (localShadowReduction > 0.0f && share(localShadowReduction - LOCAL_SHADOW_REDUCTION_STEP) < LOCAL_SHADOW_SHARE_RELEASE)
+		localShadowReduction -= LOCAL_SHADOW_REDUCTION_STEP;
+}
+
+void LightLimitFix::FreeLocalShadowStill(LocalShadowCaster& a_caster)
+{
+	if (a_caster.stillTile)
+		localShadowStillAtlas.Free(*a_caster.stillTile);
+	a_caster.stillTile.reset();
+	a_caster.stillStored = 0;
+}
+
+bool LightLimitFix::AcquireLocalShadowStill(LocalShadowCaster& a_caster)
+{
+	const uint32_t level = a_caster.tile->level;
+	if (a_caster.stillTile && a_caster.stillTile->level != level)
+		FreeLocalShadowStill(a_caster);
+	while (!a_caster.stillTile) {
+		a_caster.stillTile = localShadowStillAtlas.Allocate(level);
+		if (a_caster.stillTile)
+			break;
+		LocalShadowCaster* oldest = nullptr;
+		for (auto& caster : localShadowCasters) {
+			if (caster.stillTile && localShadowFrame - caster.stillUsedFrame > LOCAL_SHADOW_STILL_HOLD_FRAMES && (!oldest || caster.stillUsedFrame < oldest->stillUsedFrame))
+				oldest = &caster;
 		}
-		globals::profiler->EndPass();
+		if (!oldest)
+			return false;
+		FreeLocalShadowStill(*oldest);
+	}
+	a_caster.stillUsedFrame = localShadowFrame;
+	return true;
+}
 
-		DirectX::XMMATRIX projection = DirectX::XMLoadFloat4x4(&info.lightTransform);
-		DirectX::XMStoreFloat4x4(&caster->shadowProj, projection);
-
-		uint32_t type = LOCAL_SHADOW_TYPE_SPOT;
-		float spotFalloff = LOCAL_SHADOW_DEFAULT_SPOT_FALLOFF;
-		if (light->GetIsParabolicLight()) {
-			type = light->shadowMapCount == 2 ? LOCAL_SHADOW_TYPE_OMNI : LOCAL_SHADOW_TYPE_HEMISPHERE;
-		} else if (light->GetIsFrustumLight()) {
-			const float falloff = static_cast<RE::BSShadowFrustumLight*>(light)->GetShadowFrustumLightRuntimeData().falloff;
-			if (std::isfinite(falloff) && falloff > 0.0f)
-				spotFalloff = falloff;
-		}
-
-		const float biasTexelScale = static_cast<float>(scale);
-		caster->shadowParams = { static_cast<float>(type), caster->radius, info.biasScale * LOCAL_SHADOW_DEPTH_BIAS * biasTexelScale, 1.0f };
-		caster->shadowParams2 = { spotFalloff, 0.0f, 0.0f, 0.0f };
-		if (caster->lastRenderedFrame != 0)
-			caster->intervalEma += LOCAL_SHADOW_INTERVAL_EMA_WEIGHT * (std::min(static_cast<float>(frame - caster->lastRenderedFrame), LOCAL_SHADOW_INTERVAL_EMA_MAX) - caster->intervalEma);
-		else
-			caster->shadowReadyFrame = frame;
-		caster->lastRenderedFrame = frame;
-		caster->renderedPosition = caster->position;
-		caster->renderedRotation = caster->rotation;
-		caster->rejectStreak = 0;
-		localShadowStatRendered++;
+bool LightLimitFix::PrepareLocalShadowLayers(RE::BSShadowLight* a_light, LocalShadowCaster& a_caster, ID3D11ShaderResourceView* a_engineShadowMaps)
+{
+	auto& gpuShadows = globals::features::gpuShadows;
+	a_caster.stillParts = 0;
+	const auto& maps = a_light->GetRuntimeData().shadowmapDescriptors;
+	const auto casters = localShadowStill && a_caster.tile ? gpuShadows.GetStillKey(*a_light) : std::nullopt;
+	if (!casters || maps.empty() || !maps[0].camera) {
+		a_caster.stillSeen = 0;
+		return false;
 	}
 
-	if (localShadowStatRendered < localShadowEngineBudget) {
-		for (auto* allowed : localShadowAllowed) {
-			auto* caster = FindLocalShadowCaster(allowed);
-			if (!caster || caster->lastRenderedFrame == frame || caster->slotDeniedFrame == frame)
-				continue;
-			caster->rejectStreak = std::min(caster->rejectStreak + 1, LOCAL_SHADOW_REJECT_MAX_STREAK);
-			caster->rejectUntilFrame = frame + std::min(LOCAL_SHADOW_REJECT_BASE_FRAMES << caster->rejectStreak, LOCAL_SHADOW_REJECT_MAX_FRAMES);
-		}
+	uint64_t key = *casters;
+	const auto add = [&key](const void* a_data, size_t a_size) {
+		using namespace ankerl::unordered_dense::detail;
+		key = wyhash::hash(key ^ wyhash::hash(a_data, a_size)) | 1;
+	};
+	const auto& camera = *maps[0].camera;
+	add(&camera.world, sizeof(camera.world));
+	add(&camera.GetRuntimeData2().viewFrustum, offsetof(RE::NiFrustum, bOrtho));
+	add(&a_light->light->GetLightRuntimeData().radius.x, sizeof(float));
+	add(&a_caster.tile->level, sizeof(uint32_t));
+
+	if (a_caster.stillTile && a_caster.stillStored == key) {
+		a_caster.stillUsedFrame = localShadowFrame;
+		gpuShadows.SetLayers(GPUShadows::Layers::kMoving);
+		return true;
+	}
+	// A light or neighbourhood that changes between renders would be stored for nothing
+	const bool settled = std::exchange(a_caster.stillSeen, key) == key && localShadowFrame - a_caster.lastRenderedFrame < LOCAL_SHADOW_ANIMATED_FRAMES;
+	if (settled && AcquireLocalShadowStill(a_caster)) {
+		a_caster.stillStored = 0;
+		gpuShadows.SetLayers(GPUShadows::Layers::kStillFirst, [=, this, &a_caster] { StoreLocalShadowStill(a_light, a_caster, a_engineShadowMaps); });
+	}
+	return false;
+}
+
+void LightLimitFix::StoreLocalShadowStill(RE::BSShadowLight* a_light, LocalShadowCaster& a_caster, ID3D11ShaderResourceView* a_engineShadowMaps)
+{
+	auto* context = globals::d3d::context;
+	LocalShadowRenderInfo info{};
+	// A point light's halves share the map, and the first already holds its moving casters when the second gets here
+	D3D11_VIEWPORT viewport{};
+	UINT count = 1;
+	context->RSGetViewports(&count, &viewport);
+	if (!count || !ReadLocalShadowRenderInfo(a_light, info))
+		return;
+	a_caster.stillParts++;
+
+	const auto& tile = *a_caster.stillTile;
+	const float size = static_cast<float>(localShadowCacheResolution >> tile.level);
+	const float toTile = size / static_cast<float>(localShadowEngineResolution);
+	const auto lowTexel = [&](float a_edge) { return static_cast<uint32_t>(std::clamp(std::floor(a_edge * toTile), 0.0f, size)); };
+	const auto highTexel = [&](float a_edge) { return static_cast<uint32_t>(std::clamp(std::ceil(a_edge * toTile), 0.0f, size)); };
+	const uint32_t left = lowTexel(viewport.TopLeftX);
+	const uint32_t top = lowTexel(viewport.TopLeftY);
+
+	winrt::com_ptr<ID3D11RenderTargetView> color;
+	winrt::com_ptr<ID3D11DepthStencilView> depth;
+	context->OMGetRenderTargets(1, color.put(), depth.put());
+	context->OMSetRenderTargets(0, nullptr, nullptr);
+	CopyLocalShadowMap(a_engineShadowMaps, info.engineSlice, tile, *localShadowStill, nullptr, { left, top, highTexel(viewport.TopLeftX + viewport.Width) - left, highTexel(viewport.TopLeftY + viewport.Height) - top });
+	ID3D11RenderTargetView* colorView = color.get();
+	context->OMSetRenderTargets(colorView ? 1 : 0, colorView ? &colorView : nullptr, depth.get());
+}
+
+void LightLimitFix::CopyLocalShadowMap(ID3D11ShaderResourceView* a_engineShadowMaps, uint32_t a_slice, const ShadowAtlas::Tile& a_tile, const Texture2D& a_target, const ShadowAtlas::Tile* a_still, const std::array<uint32_t, 4>& a_region)
+{
+	TracyD3D11Zone(globals::state->tracyCtx, "LightLimitFix Shadow Copy");
+	auto* context = globals::d3d::context;
+	const uint32_t size = localShadowCacheResolution >> a_tile.level;
+	const uint32_t scale = localShadowEngineResolution / size;
+	assert(std::has_single_bit(scale));
+
+	LocalShadowCopyCB copyData{ a_slice, a_tile.page, scale, NO_LOCAL_SHADOW_STILL, { a_tile.x * size, a_tile.y * size } };
+	if (a_still) {
+		copyData.StillSlice = a_still->page;
+		copyData.StillOffset[0] = a_still->x * size;
+		copyData.StillOffset[1] = a_still->y * size;
+	}
+	std::copy_n(a_region.begin(), 2, copyData.RegionOffset);
+	std::copy_n(a_region.begin() + 2, 2, copyData.RegionSize);
+	copyData.SignatureIndex = static_cast<uint32_t>(localShadowCopied.size());
+	localShadowCopyCB->Update(copyData);
+
+	// Only what lights sample is compared between frames
+	std::array<ID3D11UnorderedAccessView*, 2> outputs{ a_target.uav.get(), &a_target == localShadowCache.get() ? localShadowSignatures->uav.get() : nullptr };
+	std::array<ID3D11ShaderResourceView*, 2> inputs{ a_engineShadowMaps, a_still ? localShadowStill->srv.get() : nullptr };
+	ID3D11Buffer* buffer = localShadowCopyCB->CB();
+	context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
+	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+	context->CSSetConstantBuffers(0, 1, &buffer);
+	context->CSSetShader(localShadowCopyCS, nullptr, 0);
+	const uint32_t threadsPerTexel = std::min(scale, LOCAL_SHADOW_COPY_GROUP_SIZE);
+	const auto groups = [&](uint32_t a_texels) { return (a_texels * threadsPerTexel + LOCAL_SHADOW_COPY_GROUP_SIZE - 1) / LOCAL_SHADOW_COPY_GROUP_SIZE; };
+	globals::profiler->BeginPass("LightLimitFix::LocalShadowCopy");
+	context->Dispatch(groups(a_region[2]), groups(a_region[3]), 1);
+	globals::profiler->EndPass();
+
+	inputs = {};
+	outputs = {};
+	buffer = nullptr;
+	context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
+	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+	context->CSSetConstantBuffers(0, 1, &buffer);
+	context->CSSetShader(nullptr, nullptr, 0);
+}
+
+bool LightLimitFix::StoreLocalShadowMap(RE::BSShadowLight* a_light, LocalShadowCaster& a_caster, ID3D11ShaderResourceView* a_engineShadowMaps, bool a_merge)
+{
+	LocalShadowRenderInfo info{};
+	if (!a_caster.tile || localShadowCopied.size() >= MAX_LOCAL_SHADOW_UPDATES || !ReadLocalShadowRenderInfo(a_light, info) ||
+		info.renderTarget != static_cast<int32_t>(RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS) || info.engineSlice >= std::min(ENGINE_SHADOW_MAP_SLICES, localShadowEngineSlices)) {
+		static Util::FrameThrottle missingSliceLog{ LOCAL_SHADOW_LOG_INTERVAL_FRAMES };
+		if (missingSliceLog.Ready(localShadowFrame))
+			logger::debug("[LLF] Shadow caster without a usable engine slice (shadowmapIndex {}, maskIndex {}, renderTarget {})", info.engineSlice, info.maskIndex, info.renderTarget);
+		return false;
 	}
 
-	if (computeBound) {
-		ID3D11ShaderResourceView* nullSrv = nullptr;
-		ID3D11UnorderedAccessView* nullUav = nullptr;
-		ID3D11Buffer* nullBuffer = nullptr;
-		context->CSSetShaderResources(0, 1, &nullSrv);
-		context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
-		context->CSSetConstantBuffers(0, 1, &nullBuffer);
-		context->CSSetShader(nullptr, nullptr, 0);
+	ZoneScoped;
+	const uint32_t frame = localShadowFrame;
+	const auto& tile = *a_caster.tile;
+	const uint32_t size = localShadowCacheResolution >> tile.level;
+
+	constexpr UINT zero[4]{};
+	if (localShadowCopied.empty())
+		globals::d3d::context->ClearUnorderedAccessViewUint(localShadowSignatures->uav.get(), zero);
+	CopyLocalShadowMap(a_engineShadowMaps, info.engineSlice, tile, *localShadowCache, a_merge ? &*a_caster.stillTile : nullptr, { 0, 0, size, size });
+	localShadowStatMerged += a_merge;
+
+	uint32_t type = LOCAL_SHADOW_TYPE_SPOT;
+	float spotFalloff = LOCAL_SHADOW_DEFAULT_SPOT_FALLOFF;
+	if (a_light->GetIsParabolicLight()) {
+		type = a_light->shadowMapCount == 2 ? LOCAL_SHADOW_TYPE_OMNI : LOCAL_SHADOW_TYPE_HEMISPHERE;
+	} else if (a_light->GetIsFrustumLight()) {
+		const float falloff = static_cast<RE::BSShadowFrustumLight*>(a_light)->GetShadowFrustumLightRuntimeData().falloff;
+		if (std::isfinite(falloff) && falloff > 0.0f)
+			spotFalloff = falloff;
 	}
 
 	const auto& eye = globals::game::frameBufferCached.GetCameraPosAdjust();
-	const float frameTime = globals::game::deltaTime ? std::clamp(*globals::game::deltaTime, 0.0f, LOCAL_SHADOW_MAX_FRAME_TIME) : 0.0f;
-	// Unwritten slots are left undefined by WRITE_DISCARD; no light flagged LocalShadow points at them.
-	D3D11_MAPPED_SUBRESOURCE mapped{};
-	DX::ThrowIfFailed(context->Map(localShadowBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-	auto* upload = static_cast<LocalShadowData*>(mapped.pData);
-	for (auto& caster : localShadowCasters) {
-		if (caster.slice < 0 || caster.lastRenderedFrame == 0 || static_cast<uint32_t>(caster.slice) >= localShadowCacheSlots)
+	auto& data = a_caster.data;
+	std::memcpy(&data.ShadowProj, &info.lightTransform, sizeof(data.ShadowProj));
+	for (int column = 0; column < 4; column++)
+		data.ShadowProj.m[3][column] = static_cast<float>(static_cast<double>(eye.x) * info.lightTransform.m[0][column] + static_cast<double>(eye.y) * info.lightTransform.m[1][column] + static_cast<double>(eye.z) * info.lightTransform.m[2][column] + static_cast<double>(info.lightTransform.m[3][column]));
+	// Depths are in units of the map's radius, the bias in units of the light's
+	const float depthBias = info.biasScale * LOCAL_SHADOW_DEPTH_BIAS * static_cast<float>(localShadowEngineResolution / size) * a_caster.radius / a_caster.mapRadius;
+	data.Params = { static_cast<float>(type), a_caster.mapRadius, depthBias, 1.0f };
+	data.Params2 = { spotFalloff, 0.0f, static_cast<float>(tile.page), 1.0f / static_cast<float>(size) };
+	data.Origin = { eye.x, eye.y, eye.z, 0.0f };
+	data.Tile = { static_cast<float>(tile.x) * tile.Scale(), static_cast<float>(tile.y) * tile.Scale(), tile.Scale(), 0.0f };
+
+	if (a_caster.lastRenderedFrame == 0)
+		a_caster.shadowReadyFrame = frame;
+	if (a_caster.lastRenderedFrame == 0 || !a_caster.dynamic)
+		a_caster.intervalEma = 1.0f;
+	else
+		a_caster.intervalEma += LOCAL_SHADOW_INTERVAL_EMA_WEIGHT * (std::min(static_cast<float>(frame - a_caster.lastRenderedFrame), LOCAL_SHADOW_INTERVAL_EMA_MAX) - a_caster.intervalEma);
+	a_caster.lastRenderedFrame = frame;
+	a_caster.renderedPosition = a_caster.position;
+	a_caster.renderedRotation = a_caster.rotation;
+	if (std::exchange(a_caster.renderedMapRadius, a_caster.mapRadius) != a_caster.mapRadius) {
+		a_caster.signatureValid = false;
+		a_caster.signatureEpoch++;
+	}
+	a_caster.rejectStreak = 0;
+	localShadowCopied.push_back({ a_light, a_caster.signatureEpoch });
+	return true;
+}
+
+void LightLimitFix::ReadLocalShadowSignatures()
+{
+	if (!localShadowSignatureReadback)
+		return;
+	localShadowSignatureReadback->Poll([&](const std::vector<LocalShadowSignature>& a_copied, std::span<const uint32_t> a_signatures) {
+		for (size_t i = 0; i < a_copied.size(); ++i) {
+			auto* caster = FindLocalShadowCaster(a_copied[i].light);
+			if (!caster || caster->signatureEpoch != a_copied[i].epoch)
+				continue;
+			if (caster->signatureValid && caster->signature != a_signatures[i]) {
+				caster->lastChangedFrame = localShadowFrame;
+				localShadowStatChanges++;
+			}
+			caster->signature = a_signatures[i];
+			caster->signatureValid = true;
+		}
+	});
+}
+
+void LightLimitFix::CopyEngineShadowMaps()
+{
+	auto shadowSceneNode = globals::game::smState->shadowSceneNode[0];
+	if (!shadowSceneNode)
+		return;
+
+	const auto& shadowMaps = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS];
+	const uint32_t frame = localShadowFrame;
+
+	static eastl::vector<RE::BSShadowLight*> rendered;
+	rendered.clear();
+	uint32_t sliceClaims[ENGINE_SHADOW_MAP_SLICES] = {};
+	for (auto& entry : shadowSceneNode->GetRuntimeData().activeShadowLights) {
+		auto* light = entry.get();
+		if (!light || light->GetIsDirectionalLight() || !IsShadowMapRendered(shadowSceneNode, light))
 			continue;
-		LocalShadowData data{};
-		data.ShadowProj = caster.shadowProj;
-		for (int column = 0; column < 4; column++)
-			data.ShadowProj.m[3][column] = static_cast<float>(static_cast<double>(eye.x) * caster.shadowProj.m[0][column] + static_cast<double>(eye.y) * caster.shadowProj.m[1][column] + static_cast<double>(eye.z) * caster.shadowProj.m[2][column] + static_cast<double>(caster.shadowProj.m[3][column]));
-		data.Params = caster.shadowParams;
-		if (static_cast<uint32_t>(caster.shadowParams.x) != LOCAL_SHADOW_TYPE_SPOT)
+		LocalShadowRenderInfo info{};
+		if (!ReadLocalShadowRenderInfo(light, info) || info.engineSlice >= ENGINE_SHADOW_MAP_SLICES)
+			continue;
+		sliceClaims[info.engineSlice]++;
+		rendered.push_back(light);
+	}
+
+	for (auto* light : rendered) {
+		auto* caster = FindLocalShadowCaster(light);
+		if (!caster || caster->lastRenderedFrame == frame || sliceClaims[light->GetRuntimeData().shadowmapDescriptors[0].shadowmapIndex] > 1)
+			continue;
+		if (!AcquireLocalShadowMap(*caster, frame))
+			caster->slotDeniedFrame = frame;
+		else if (!StoreLocalShadowMap(light, *caster, REX::W32::AsReal(shadowMaps.depthSRV)))
+			DropLocalShadow(*caster);
+	}
+
+	if (localShadowCopied.size() >= localShadowBudget)
+		return;
+	for (auto* allowed : localShadowAllowed) {
+		auto* caster = FindLocalShadowCaster(allowed);
+		if (!caster || caster->lastRenderedFrame == frame || caster->slotDeniedFrame == frame)
+			continue;
+		caster->rejectStreak = std::min(caster->rejectStreak + 1, LOCAL_SHADOW_REJECT_MAX_STREAK);
+		caster->rejectUntilFrame = frame + std::min(LOCAL_SHADOW_REJECT_BASE_FRAMES << caster->rejectStreak, LOCAL_SHADOW_REJECT_MAX_FRAMES);
+	}
+}
+
+void LightLimitFix::UploadLocalShadowData()
+{
+	const uint32_t frame = localShadowFrame;
+	const float frameTime = globals::game::deltaTime ? std::clamp(*globals::game::deltaTime, 0.0f, LOCAL_SHADOW_MAX_FRAME_TIME) : 0.0f;
+	uint32_t first = localShadowCacheSlots;
+	uint32_t end = 0;
+	localShadowStatCached = 0;
+	for (auto& caster : localShadowCasters) {
+		if (caster.slot < 0 || caster.lastRenderedFrame == 0)
+			continue;
+		localShadowStatCached++;
+		auto& data = caster.data;
+		if (static_cast<uint32_t>(data.Params.x) != LOCAL_SHADOW_TYPE_SPOT)
 			data.Params.w = GetLocalShadowFadeIn(caster, frame);
-		data.Params2 = caster.shadowParams2;
+		data.Params2.y = 0.0f;
 		if (caster.dynamic) {
 			const float expectedInterval = std::max(caster.intervalEma, static_cast<float>(frame - caster.lastRenderedFrame) + 1.0f);
 			data.Params2.y = std::min((expectedInterval - 1.0f) * (caster.actorSpeed + LOCAL_SHADOW_ANIMATION_SPEED * frameTime), LOCAL_SHADOW_MAX_SLACK);
 		}
-		data.Origin = { eye.x, eye.y, eye.z, 0.0f };
-		upload[caster.slice] = data;
-		localShadowStatCached++;
+		const auto slot = static_cast<uint32_t>(caster.slot);
+		if (std::memcmp(&localShadowUploaded[slot], &data, sizeof(data)) == 0)
+			continue;
+		localShadowUploaded[slot] = data;
+		first = std::min(first, slot);
+		end = std::max(end, slot + 1);
 	}
-	context->Unmap(localShadowBuffer->resource.get(), 0);
+	localShadowStatUploaded = end > first ? end - first : 0;
+	UploadElements(*localShadowBuffer, localShadowUploaded.data(), first, localShadowStatUploaded);
 }
 
 void LightLimitFix::BindLocalShadowResources()
@@ -2027,7 +2449,27 @@ void LightLimitFix::EarlyPrepass()
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "LightLimitFix Local Shadows");
 	globals::state->BeginPerfEvent("LightLimitFix Local Shadows");
-	CopyLocalShadowMaps();
+	const auto& shadowMaps = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS];
+	if (shadowMaps.texture && shadowMaps.depthSRV) {
+		// Recreating the atlas forgets this frame's maps, which leaves the shadows to the next frame
+		EnsureLocalShadowResources(REX::W32::AsReal(shadowMaps.texture));
+		if (localShadowCache) {
+			if (!localShadowManagedFrame)
+				CopyEngineShadowMaps();
+			UploadLocalShadowData();
+		}
+	}
+	localShadowStatRendered = static_cast<uint32_t>(localShadowCopied.size());
+	localShadowStatRenders += localShadowCopied.size();
+	TracyPlot("LLF shadow casters", static_cast<int64_t>(localShadowStatTracked));
+	TracyPlot("LLF shadow maps cached", static_cast<int64_t>(localShadowStatCached));
+	TracyPlot("LLF shadow maps drawn", static_cast<int64_t>(localShadowStatRendered));
+	TracyPlot("LLF shadow maps merged", static_cast<int64_t>(localShadowStatMerged));
+	TracyPlot("LLF shadow atlas bytes", static_cast<int64_t>(localShadowCache ? GetLocalShadowAtlasBytes() : 0));
+	if (!localShadowCopied.empty()) {
+		localShadowSignatureReadback->Request(localShadowSignatures->resource.get(), std::move(localShadowCopied));
+		localShadowCopied.clear();
+	}
 	BindLocalShadowResources();
 	globals::state->EndPerfEvent();
 }
@@ -2035,9 +2477,18 @@ void LightLimitFix::EarlyPrepass()
 void LightLimitFix::Hooks::CalculateActiveShadowCasterLights::thunk()
 {
 	auto& lightLimitFix = globals::features::lightLimitFix;
+	// Lights still queued were never drawn, so their new tiles hold nothing of theirs
+	for (const auto& light : lightLimitFix.localShadowQueue) {
+		if (auto* caster = lightLimitFix.FindLocalShadowCaster(light.get()))
+			lightLimitFix.DropLocalShadow(*caster);
+	}
+	lightLimitFix.localShadowQueue.clear();
 	lightLimitFix.ScheduleLocalShadowCasters();
+	lightLimitFix.localShadowManagedFrame = lightLimitFix.localShadowSelection == LocalShadowSelection::kExcluded;
 	func();
-	lightLimitFix.localShadowSelecting = false;
+	if (lightLimitFix.localShadowManagedFrame)
+		lightLimitFix.PrepareManagedShadowCasters();
+	lightLimitFix.localShadowSelection = LocalShadowSelection::kEngine;
 }
 
 void LightLimitFix::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
@@ -2051,6 +2502,8 @@ void LightLimitFix::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 bool LightLimitFix::Hooks::BSShadowParabolicLight_UpdateCamera::thunk(RE::BSShadowLight* This, const RE::NiCamera* a_camera)
 {
 	auto& lightLimitFix = globals::features::lightLimitFix;
+	if (lightLimitFix.localShadowSelection == LocalShadowSelection::kExcluded)
+		return false;
 	RE::NiPoint3 saved;
 	auto* pinned = lightLimitFix.PinLocalShadowOrigin(This, saved);
 	const bool result = func(This, a_camera);
@@ -2062,6 +2515,8 @@ bool LightLimitFix::Hooks::BSShadowParabolicLight_UpdateCamera::thunk(RE::BSShad
 bool LightLimitFix::Hooks::BSShadowFrustumLight_UpdateCamera::thunk(RE::BSShadowLight* This, const RE::NiCamera* a_camera)
 {
 	auto& lightLimitFix = globals::features::lightLimitFix;
+	if (lightLimitFix.localShadowSelection == LocalShadowSelection::kExcluded)
+		return false;
 	RE::NiPoint3 saved;
 	auto* pinned = lightLimitFix.PinLocalShadowOrigin(This, saved);
 	const bool result = func(This, a_camera);

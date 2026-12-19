@@ -49,6 +49,9 @@ struct SoftBody : Feature
 	/** @brief Whether the Utility pass can draw curved triangles. */
 	static bool CanCurveUtility(uint32_t a_descriptor);
 
+	/** @brief Whether a skinned geometry draws with published vertices, as of the last frame. Safe while no frame begins. */
+	bool Deforms(const RE::BSGeometry& a_geometry) const;
+
 	struct Settings
 	{
 		float PressureBlanch = 0.35f;
@@ -181,7 +184,8 @@ private:
 	/** @brief Finds a published shape with the same vertex buffer and skeleton. */
 	/// The CPU records of a kind a shape was published with; shapes of one publication given the same records share them.
 	static const void* RecordsOf(const SoftBodyProviders::Shape& a_shape, size_t a_kind);
-	const FrameShape* FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton);
+	const FrameShape* FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton) const;
+	const FrameShape* FindOwn(const void* a_geometry) const;
 	const FrameShape* FindLayer(const void* a_geometry) const;
 	const CurveStages& GetCurveStages(const RE::BSShader& a_shader, uint32_t a_descriptor);
 

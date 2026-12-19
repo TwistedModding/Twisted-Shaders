@@ -769,6 +769,7 @@ std::pair<ID3D11ShaderResourceView*, ID3D11Buffer*> ViewAtmosphere::PrepareLocal
 		shadow.Params = { static_cast<float>(type), light->light->GetLightRuntimeData().radius.x, lightData.shadowBiasScale * LightLimitFix::LOCAL_SHADOW_DEPTH_BIAS, 1.0f };
 		shadow.Params2 = { falloff, 0.0f, static_cast<float>(descriptor.shadowmapIndex - firstSlice), texel };
 		shadow.Origin = { eye.x, eye.y, eye.z, 0.0f };
+		shadow.Tile = { 0.0f, 0.0f, 1.0f, 0.0f };
 	}
 	if (!engineLocalShadowCB)
 		engineLocalShadowCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<decltype(shadows)>(), "ViewAtmosphere::EngineLocalShadows");

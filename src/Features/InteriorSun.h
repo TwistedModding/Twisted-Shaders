@@ -1,6 +1,8 @@
 ﻿#pragma once
 #include "ShaderCache.h"
 
+#include <unordered_set>
+
 struct InteriorSun : Feature
 {
 public:
@@ -41,6 +43,13 @@ public:
 	/** @brief Swaps in the window caster pixel shader for draws into the cascade that has window entries. */
 	void OnDraw() override;
 	bool WantsRenderPassSkipHook() const override { return true; }
+	/**
+	 * @brief Binds the window entries of the shadow map being drawn, which its casters are clipped against.
+	 * @return False when the map has none.
+	 */
+	bool BindWindowEntries();
+	/** @brief The panes already rasterized into those entries, which must not cast. Valid after BindWindowEntries returns true. */
+	const std::unordered_set<const RE::BSGeometry*>& GetMappedPanes() const;
 	/** @brief Skips mapped window panes in the cascade they were rasterized into, so the panes never block the sun. */
 	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
 	void ClearShaderCache() override;
@@ -103,6 +112,16 @@ public:
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	/** @brief True while shadow maps are drawn double-sided. */
+	bool ForcesDoubleSided() const { return isInteriorWithSun && settings.ForceDoubleSidedRendering; }
+
+	/** @brief Whether a shape with these flags is then drawn double-sided. */
+	static bool IsDrawnDoubleSided(const REX::TEnumSet<RE::BSShaderProperty::EShaderPropertyFlag, std::uint64_t>& flags)
+	{
+		using enum RE::BSShaderProperty::EShaderPropertyFlag;
+		return flags.all(kTwoSided) || flags.none(kAssumeShadowmask, kSkinned);
+	}
+
 	/**
 	 * @brief Conditionally disables backface culling for shadow rendering in interior sun cells.
 	 * @param pass The current render pass being processed.
@@ -110,9 +129,8 @@ public:
 	 */
 	void UpdateRasterStateCullMode(const RE::BSRenderPass* pass, const uint32_t technique) const
 	{
-		if (isInteriorWithSun && settings.ForceDoubleSidedRendering && technique & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmap)) {
-			const auto flags = pass->shaderProperty->flags;
-			const auto renderTwoSided = flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided) || flags.none(RE::BSShaderProperty::EShaderPropertyFlag::kAssumeShadowmask, RE::BSShaderProperty::EShaderPropertyFlag::kSkinned);
+		if (ForcesDoubleSided() && technique & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmap)) {
+			const bool renderTwoSided = IsDrawnDoubleSided(pass->shaderProperty->flags);
 			if (renderTwoSided && *rasterStateCullMode != 0) {
 				*rasterStateCullMode = 0;
 				globals::game::stateUpdateFlags->set(RE::BSGraphics::DIRTY_RASTER_CULL_MODE);

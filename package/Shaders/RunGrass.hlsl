@@ -870,7 +870,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (SharedData::lightLimitFixSettings.LightsVisualisationMode < 2) {
 			outputColor = Color::TurboColormap(0);
 		} else {
-			outputColor = Color::TurboColormap((float)lightCount / MAX_CLUSTER_LIGHTS);
+			outputColor = Color::TurboColormap((float)lightCount / CLUSTER_HEAT_MAP_LIGHTS);
 		}
 	}
 #				endif
@@ -1304,7 +1304,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		} else if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 1) {
 			diffuseColor.xyz = Color::TurboColormap(0);
 		} else {
-			diffuseColor.xyz = Color::TurboColormap((float)lightCount / MAX_CLUSTER_LIGHTS);
+			diffuseColor.xyz = Color::TurboColormap((float)lightCount / CLUSTER_HEAT_MAP_LIGHTS);
 		}
 	} else {
 		psout.Diffuse = float4(diffuseColor, 1);

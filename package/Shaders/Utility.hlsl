@@ -3,6 +3,7 @@
 #include "Common/LodLandscape.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
+#include "Common/ShadowBias.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
 
@@ -465,28 +466,7 @@ float SampleShadowTent(Texture2DArray<float4> tex, SamplerComparisonState samp, 
 	return visibility / (axisWeight * axisWeight);
 }
 
-#	if defined(RENDER_SHADOWMASK_ANY)
-// Unit geometric normal from screen derivatives, zero where they are degenerate. Call it outside any branch.
-float3 GetGeometricNormal(float3 position)
-{
-	const float3 normal = cross(ddx(position), ddy(position));
-	const float lengthSquared = dot(normal, normal);
-	return lengthSquared < 1e-12 ? 0 : normal * rsqrt(lengthSquared);
-}
-
-// How far to move a shadow lookup toward the light so that its own surface stays behind it. Across
-// the footprint, a shadow texel and the filter around it, the surface's stored depth changes by the
-// footprint times the surface's slope as the light sees it. Moving along the ray to the light keeps
-// the lookup on the same shadow map texels, so the edges other casters draw stay where they are on
-// every triangle. normal is the geometric normal, toLight unit length and in the same space, and
-// footprint in the units of the position.
-float3 GetShadowBiasOffset(float3 normal, float3 toLight, float footprint)
-{
-	const float NdotL = abs(dot(normal, toLight));
-	const float slope = (sqrt(saturate(1.0 - NdotL * NdotL)) + 0.15) / max(NdotL, 0.15);
-	return dot(normal, normal) > 0 ? toLight * (footprint * slope * SharedData::lightLimitFixSettings.ShadowNormalOffset) : 0;
-}
-
+#	if defined(RENDER_SHADOWMASK_ANY) && !defined(RENDER_SHADOWMASK)
 float2 GetShadowMapSize()
 {
 	uint width, height, elements;
@@ -507,9 +487,7 @@ float GetShadowFootprintUV(float resolution)
 #		endif
 	return footprint;
 }
-#	endif
 
-#	if defined(RENDER_SHADOWMASK_ANY) && !defined(RENDER_SHADOWMASK)
 // For a point light, which sits at the origin of its light space. A paraboloid map is a stereographic
 // projection, moving 0.5 / (1 + cos) of UV per radian off its axis, so a texel spans
 // distance * 2 * (1 + cos) / resolution. The dual paraboloid fits each half in half the height.
@@ -518,20 +496,16 @@ float3 ApplyPointShadowBias(float3 positionLS, float resolution)
 	const float distance = length(positionLS);
 	const float3 direction = positionLS / max(distance, 1e-4);
 	const float footprint = distance * 2.0 * (1.0 + abs(direction.z)) * GetShadowFootprintUV(resolution);
-	return positionLS + GetShadowBiasOffset(GetGeometricNormal(positionLS), -direction, footprint);
+	return positionLS + ShadowBias::GetOffset(ShadowBias::GetGeometricNormal(positionLS), -direction, footprint);
 }
 #	endif
 
 #	if defined(RENDER_SHADOWMASK)
-float SampleCascadeShadow(float3 positionMS, float3 normal, uint cascadeIndex, float depthBias)
+// The engine draws the cascades with a constant and slope-scaled raster bias, which keeps casters
+// behind their own surfaces, so the lookup needs no offset of its own.
+float SampleCascadeShadow(float3 positionMS, uint cascadeIndex, float depthBias)
 {
-	const float3x4 projection = transpose(ShadowMapProj[cascadeIndex]);
-
-	// Orthographic, so UV per world unit is the length of the cascade's first row
-	const float footprint = GetShadowFootprintUV(GetShadowMapSize().x) / max(length(projection[0].xyz), 1e-8);
-	positionMS += GetShadowBiasOffset(normal, -normalize(projection[2].xyz), footprint);
-
-	float3 positionLS = mul(projection, float4(positionMS, 1)).xyz;
+	float3 positionLS = mul(transpose(ShadowMapProj[cascadeIndex]), float4(positionMS, 1)).xyz;
 	float shadowMapCompareValue = positionLS.z - depthBias;
 
 #		if SHADOWFILTER == 0
@@ -677,9 +651,6 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 
 #		if defined(RENDER_SHADOWMASK)
-	// Ahead of the cascade branches, where the derivatives are defined for the whole quad
-	const float3 geometricNormal = GetGeometricNormal(positionMS.xyz);
-
 	if (SharedData::InInterior)
 		shadowColor = float4(0, 0, 0, 0);
 
@@ -704,14 +675,14 @@ PS_OUTPUT main(PS_INPUT input)
 		DirectionalShadows::SelectCascades(startSplits, endSplits, cascadeCount, shadowMapDepth, cascadeIndex, nextCascade, cascadeBlend);
 
 		float shadowMapThreshold = cascadeIndex == 0 ? AlphaTestRef.y : AlphaTestRef.z;
-		float shadowVisibility = SampleCascadeShadow(positionMS.xyz, geometricNormal, cascadeIndex, shadowMapThreshold) * GetWindowVisibility(positionMS.xyz, cascadeIndex);
+		float shadowVisibility = SampleCascadeShadow(positionMS.xyz, cascadeIndex, shadowMapThreshold) * GetWindowVisibility(positionMS.xyz, cascadeIndex);
 		float fadeIn = DirectionalShadows::GetLane(cascadeFade, cascadeIndex);
 
 		// Vanilla blends only cascade 0 into 1; every boundary is blended the same way here.
 		if (cascadeBlend > 0) {
 			shadowMapThreshold = AlphaTestRef.z;
 			cascadeBlend = smoothstep(0, 1, cascadeBlend);
-			float nextVisibility = SampleCascadeShadow(positionMS.xyz, geometricNormal, nextCascade, shadowMapThreshold) * GetWindowVisibility(positionMS.xyz, nextCascade);
+			float nextVisibility = SampleCascadeShadow(positionMS.xyz, nextCascade, shadowMapThreshold) * GetWindowVisibility(positionMS.xyz, nextCascade);
 			shadowVisibility = lerp(shadowVisibility, nextVisibility, cascadeBlend);
 			fadeIn = lerp(fadeIn, DirectionalShadows::GetLane(cascadeFade, nextCascade), cascadeBlend);
 		}
@@ -745,7 +716,7 @@ PS_OUTPUT main(PS_INPUT input)
 	const float3 yw = cross(rowY, rowW), wx = cross(rowW, rowX), xy = cross(rowX, rowY);
 	const float3 lightPositionMS = -(shadowMapProj[0].w * yw + shadowMapProj[1].w * wx + shadowMapProj[3].w * xy) / dot(rowX, yw);
 	const float3 toLight = normalize(lightPositionMS - positionMS.xyz);
-	const float3 lookupPositionMS = positionMS.xyz + GetShadowBiasOffset(GetGeometricNormal(positionMS.xyz), toLight, footprint);
+	const float3 lookupPositionMS = positionMS.xyz + ShadowBias::GetOffset(ShadowBias::GetGeometricNormal(positionMS.xyz), toLight, footprint);
 	float4 positionLS = mul(shadowMapProj, float4(lookupPositionMS, 1));
 	positionLS.xyz /= positionLS.w;
 	float2 shadowMapUv = positionLS.xy * 0.5 + 0.5;

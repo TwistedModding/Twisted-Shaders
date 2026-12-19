@@ -1,12 +1,6 @@
 #ifndef __LLF_COMMON_DEPENDENCY_HLSL__
 #define __LLF_COMMON_DEPENDENCY_HLSL__
 
-#define NUMTHREAD_X 16
-#define NUMTHREAD_Y 16
-#define NUMTHREAD_Z 4
-#define GROUP_SIZE (NUMTHREAD_X * NUMTHREAD_Y * NUMTHREAD_Z)
-#define MAX_CLUSTER_LIGHTS 256
-
 namespace LightFlags
 {
 	static const uint PortalStrict = (1 << 0);
@@ -23,17 +17,13 @@ namespace LightFlags
 	static const uint Linear = (1 << 11);
 }
 
-struct ClusterAABB
-{
-	float4 minPoint;
-	float4 maxPoint;
-};
+// Lights in a cluster at which the heat map is hottest
+#define CLUSTER_HEAT_MAP_LIGHTS 256
 
 struct LightGrid
 {
 	uint offset;
 	uint lightCount;
-	uint pad0[2];
 };
 
 struct Light

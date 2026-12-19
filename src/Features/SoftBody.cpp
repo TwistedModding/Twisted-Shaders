@@ -470,10 +470,10 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 		return;
 	const void* skeleton = skin->rootParent;
 
-	const auto it = std::ranges::lower_bound(shapes, geometry, std::less<const void*>{},
-		[](const FrameShape& a_entry) { return a_entry.shape->geometry; });
-	const bool own = it != shapes.end() && it->shape->geometry == geometry;
-	const auto* entry = own ? &*it : FindLayer(geometry);
+	const auto* entry = FindOwn(geometry);
+	const bool own = entry != nullptr;
+	if (!own)
+		entry = FindLayer(geometry);
 	if (!entry && !own)
 		entry = FindShared(skin, skeleton);
 	if (!entry)
@@ -582,7 +582,20 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 		layerTiming.emplace(*globals::profiler, "SoftBody::Layers");
 }
 
-const SoftBody::FrameShape* SoftBody::FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton)
+bool SoftBody::Deforms(const RE::BSGeometry& a_geometry) const
+{
+	const auto* skin = a_geometry.GetGeometryRuntimeData().skinInstance.get();
+	return skin && !shapes.empty() && (FindOwn(&a_geometry) || FindLayer(&a_geometry) || FindShared(skin, skin->rootParent));
+}
+
+const SoftBody::FrameShape* SoftBody::FindOwn(const void* a_geometry) const
+{
+	const auto it = std::ranges::lower_bound(shapes, a_geometry, std::less<const void*>{},
+		[](const FrameShape& a_entry) -> const void* { return a_entry.shape->geometry; });
+	return it != shapes.end() && it->shape->geometry == a_geometry ? &*it : nullptr;
+}
+
+const SoftBody::FrameShape* SoftBody::FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton) const
 {
 	const auto* partition = a_skin->skinPartition.get();
 	if (!a_skeleton || !partition || !partition->numPartitions || !partition->partitions[0].buffData)

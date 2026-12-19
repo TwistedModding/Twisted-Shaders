@@ -16,6 +16,7 @@
 #include "Features/ExtendedTranslucency.h"
 #include "Features/FootstepParticles.h"
 #include "Features/FurShells.h"
+#include "Features/GPUShadows.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -105,6 +106,7 @@ namespace globals
 		TerrainVariation terrainVariation{};
 		SkySync skySync{};
 		SoftBody softBody{};
+		GPUShadows gpuShadows{};
 		BodyFluids bodyFluids{};
 		SubsurfaceScattering subsurfaceScattering{};
 		TerrainBlending terrainBlending{};

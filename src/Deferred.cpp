@@ -15,6 +15,7 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
+#include "Features/LightLimitFix.h"
 #include "Features/OrderIndependentTransparency.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
@@ -823,6 +824,9 @@ void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 	if (enabled)
 		Feature::ForEachLoadedFeature("PreShadowMaps", [](Feature* feature) { feature->PreShadowMaps(); }, true, &Feature::WantsPreShadowMapsHook);
 	func();
+	// Before the features that take part in shadow map rendering clean up
+	if (globals::features::lightLimitFix.loaded)
+		globals::features::lightLimitFix.RenderManagedShadowMaps();
 	if (enabled)
 		Feature::ForEachLoadedFeature("PostShadowMaps", [](Feature* feature) { feature->PostShadowMaps(); }, true, &Feature::WantsPostShadowMapsHook);
 	globals::deferred->EarlyPrepasses();
