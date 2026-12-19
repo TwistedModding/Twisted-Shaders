@@ -474,15 +474,6 @@ void State::Reset()
 	globals::shaderCache->TickActiveShaderCapture(globals::menu->ShouldSwallowInput());
 	globals::shaderCache->ProcessPendingClear();
 
-	if (auto* imageSpaceManager = globals::game::imageSpaceManager) {
-		auto& BSImagespaceShaderApplyReflections = imageSpaceManager->GetRuntimeData().BSImagespaceShaderApplyReflections;
-
-		// Disable reflections being applied to things other than water
-		if (BSImagespaceShaderApplyReflections.get()) {
-			BSImagespaceShaderApplyReflections->active = false;
-		}
-	}
-
 	// Disable "improved" snow shader, unsupported
 	static RE::Setting* improvedSnow = nullptr;
 	if (!improvedSnow)
