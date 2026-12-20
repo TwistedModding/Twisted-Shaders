@@ -16,7 +16,7 @@ namespace WindowShadow
 	Texture2D<float> Entry0 : register(t99);
 	Texture2D<float> Entry1 : register(t100);
 	Texture2D<float> Entry2 : register(t101);
-	Texture2D<float> Entry3 : register(t105);
+	Texture2D<float> Entry3 : register(t59);
 	Texture2D<float> CasterEntry : register(t58);
 #endif
 

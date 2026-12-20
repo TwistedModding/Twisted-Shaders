@@ -2,7 +2,6 @@
 
 #include "EngineFixes/EffectShaderNoDecalsFix.h"
 #include "EngineFixes/EmptyOverlayCullFix.h"
-#include "EngineFixes/LODBlendRingFix.h"
 #include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/LightListSearchFix.h"
 #include "EngineFixes/RegionLightEmittanceFix.h"
@@ -32,7 +31,6 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 		&effectShaderNoDecalsFix,
 		&emptyOverlayCullFix,
 		&LandscapeSeamsFix::GetInstance(),
-		&LODBlendRingFix::GetInstance(),
 		&lightListSearchFix,
 		&regionLightEmittanceFix,
 		&shadowCascadeExtension,

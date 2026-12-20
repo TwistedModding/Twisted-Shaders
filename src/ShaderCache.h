@@ -736,9 +736,13 @@ namespace SIE
 		*/
 		bool Clear(const std::string& a_path);
 
-		/** @brief Publishes a_blob as this task's result. Returns false if the compile
-		 *  failed, a_taskGeneration is stale, or Clear(path) evicted this key mid-flight. */
-		bool AddCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, winrt::com_ptr<ID3DBlob> a_blob, bool fromDisk = false, std::optional<uint64_t> a_taskGeneration = std::nullopt);
+		/**
+		 * @brief Publishes a_blob as this task's result.
+		 * @param a_key The key ClaimCompilation was given; empty recomputes it from the current defines, which a
+		 *        runtime define change since the claim would make differ and leave the claimed key Pending.
+		 * @return False if the compile failed, a_taskGeneration is stale, or Clear(path) evicted this key mid-flight.
+		 */
+		bool AddCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, winrt::com_ptr<ID3DBlob> a_blob, bool fromDisk = false, std::optional<uint64_t> a_taskGeneration = std::nullopt, const std::string& a_key = {});
 
 		enum class ClaimResult
 		{
@@ -1034,7 +1038,7 @@ namespace SIE
 			// Community Shaders start
 			TruePbr = 1 << 3,
 			Deferred = 1 << 4,
-			LandscapeSeams = 1 << 5,
+			LandscapeSeams = 1 << 5,  // Runtime pixel bit: stripped from lookups, read by Lighting.hlsl
 			OIT = 1 << 6,
 			SoftBody = 1 << 7,
 			// Community Shaders end

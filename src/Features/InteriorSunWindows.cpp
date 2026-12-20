@@ -19,7 +19,7 @@ namespace
 	// One entry map per sun cascade; the shadow cascade extension allows up to four.
 	constexpr size_t kCascadeCount = 4;
 	// Mirrors the Entry0-3 and CasterEntry registers in Common/WindowShadow.hlsli.
-	constexpr std::array<UINT, kCascadeCount> kPixelReceiverSlots{ 99, 100, 101, 105 };
+	constexpr std::array<UINT, kCascadeCount> kPixelReceiverSlots{ 99, 100, 101, 59 };
 	constexpr std::array<UINT, kCascadeCount> kComputeReceiverSlots{ 80, 81, 82, 83 };
 	constexpr UINT kCasterSlot = 58;
 	constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";

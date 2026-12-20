@@ -15,6 +15,7 @@
 #include "State.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Logging.h"
+#include "Utils/VersionedRelocation.h"
 
 #include <bit>
 #include <numbers>
@@ -1444,7 +1445,7 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		RE::NiPoint3 origin = niLight->world.translate;
 		bool pinned = false;
 		float reach = 0.0f;
-		if (flickerAmplitude > 0.0f && niLight->parent) {
+		if ((managed || localShadowPinInstalled) && flickerAmplitude > 0.0f && niLight->parent) {
 			const auto& parentWorld = niLight->parent->world;
 			reach = flickerAmplitude * LOCAL_SHADOW_FLICKER_REACH * parentWorld.scale + 1.0f;
 			if (parentWorld.translate.GetSquaredDistance(origin) <= reach * reach) {
@@ -1716,7 +1717,13 @@ bool LightLimitFix::PrepareManagedShadowCaster(RE::ShadowSceneNode* a_node, Loca
 		return false;
 	}
 
-	a_node->EnableLight(light);
+	{
+		RE::NiPoint3 saved;
+		auto* pinned = PinLocalShadowOrigin(light, saved);
+		a_node->EnableLight(light);
+		if (pinned)
+			pinned->world.translate = saved;
+	}
 	// Past the last bit of activeLightMask the engine culls without marking geometry as lit by this light, which only its
 	// own shadow mask reads. The count is this call's alone, so the engine's lights keep theirs.
 	uint32_t count = ENGINE_MASKED_SHADOW_LIGHTS;
@@ -1808,10 +1815,11 @@ float LightLimitFix::GetFlickerAmplitude(RE::NiLight* a_niLight)
 	if (runtimeData->flags.none(LightFlags::Initialised) || !runtimeData->lighFormId)
 		return 0.0f;
 	const auto* ligh = RE::TESForm::LookupByID<RE::TESObjectLIGH>(runtimeData->lighFormId);
-	if (!ligh || !ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kFlicker, RE::TES_LIGHT_FLAGS::kFlickerSlow, RE::TES_LIGHT_FLAGS::kPulse, RE::TES_LIGHT_FLAGS::kPulseSlow))
+	// The game never moves a kFlickerSlow light.
+	if (!ligh || !ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kFlicker, RE::TES_LIGHT_FLAGS::kPulse, RE::TES_LIGHT_FLAGS::kPulseSlow))
 		return 0.0f;
-	const float amplitude = ligh->data.flickerMovementAmplitude;
-	return std::isfinite(amplitude) && amplitude > 0.0f ? amplitude : 0.0f;
+	const float amplitude = std::abs(ligh->data.flickerMovementAmplitude);
+	return std::isfinite(amplitude) ? amplitude : 0.0f;
 }
 
 void LightLimitFix::ReleaseLocalShadowResources()
@@ -2525,6 +2533,15 @@ bool LightLimitFix::Hooks::BSShadowFrustumLight_UpdateCamera::thunk(RE::BSShadow
 	return lightLimitFix.FilterLocalShadowCaster(This, a_camera, result);
 }
 
+void LightLimitFix::Hooks::ShadowSceneNode_EnableLight::thunk(RE::ShadowSceneNode* This, RE::BSShadowLight* a_light)
+{
+	RE::NiPoint3 saved;
+	auto* pinned = globals::features::lightLimitFix.PinLocalShadowOrigin(a_light, saved);
+	func(This, a_light);
+	if (pinned)
+		pinned->world.translate = saved;
+}
+
 void LightLimitFix::Hooks::Install()
 {
 	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
@@ -2546,6 +2563,14 @@ void LightLimitFix::Hooks::InstallLocalShadows()
 	stl::write_vfunc<0x10, BSShadowParabolicLight_UpdateCamera>(RE::VTABLE_BSShadowParabolicLight[0]);
 	stl::write_vfunc<0x10, BSShadowFrustumLight_UpdateCamera>(RE::VTABLE_BSShadowFrustumLight[0]);
 	stl::detour_thunk<Main_RenderFirstPersonView>(REL::RelocationID(100411, 107129));
+
+	const auto enableLightCall = REL::RelocationID(100419, 107137).address() + Util::VersionedRelocation::Select(0x259, 0x259, 0x239);
+	if (Util::VersionedRelocation::IsCallHookedByPlugin(enableLightCall) || Util::VersionedRelocation::IsCallTo(enableLightCall, REL::RelocationID(99708, 106342).address())) {
+		stl::write_thunk_call<ShadowSceneNode_EnableLight>(enableLightCall);
+		globals::features::lightLimitFix.localShadowPinInstalled = true;
+	} else {
+		logger::warn("[LLF] Unexpected code at the shadow light enable call, flickering shadows are not pinned");
+	}
 
 	logger::info("[LLF] Installed local shadow hooks");
 }
