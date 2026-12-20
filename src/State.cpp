@@ -447,6 +447,13 @@ void State::Reset()
 {
 	globals::profiler->EndFrame();
 
+	if (static bool deviceLossLogged = false; !deviceLossLogged && globals::d3d::device) {
+		if (const HRESULT reason = globals::d3d::device->GetDeviceRemovedReason(); FAILED(reason)) {
+			deviceLossLogged = true;
+			logger::critical("[D3D11] The graphics device was lost: 0x{:08X} ({})", static_cast<uint32_t>(reason), std::system_category().message(reason));
+		}
+	}
+
 	// Cache menu open states once per frame to avoid repeated IsMenuOpen calls
 	// (each call constructs a BSFixedString, which is expensive at scale).
 	if (auto ui = globals::game::ui) {
