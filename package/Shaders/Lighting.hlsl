@@ -1060,7 +1060,7 @@ float3 GetWorldMapBaseColor(float3 sampledBaseColor, float3 workingBaseColor, fl
 // Terrain Blending through the terrain virtual texture: static objects fade into the ground material they stand on.
 // Actors walk over the ground, so skinned meshes keep their own. Skinned tangent-space meshes reach the pixel shader
 // without SKINNED; TerrainBlending flags those, and loose items, TerrainNoBlend per draw.
-#	if defined(TERRAIN_BLENDING_OBJECTS) && defined(EM_TERRAIN_VT) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE) && !defined(LOD) && !defined(SKINNED)
+#	if defined(TERRAIN_BLENDING_OBJECTS) && defined(EM_TERRAIN_VT) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE) && !defined(LOD) && !defined(SKINNED) && !defined(BODY_FLUIDS_VOLUME)
 #		define EM_TERRAIN_VT_OBJECTS
 // World units above the ground over which an object fades into it.
 #		define EM_TERRAIN_OBJECT_BLEND 12.0
