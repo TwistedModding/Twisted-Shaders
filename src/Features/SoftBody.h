@@ -132,6 +132,9 @@ private:
 		std::optional<uint> lastDrawn;
 		bool resetMotion = false;
 		uint seen = 0;
+		std::optional<float> curveDepth;  // MeasureCurveDepth's answer, once the shape is drawn
+		bool curved = true;               // this frame, in every pass but the shadow maps
+		bool curvedShadow = true;
 	};
 
 	struct FrameShape
@@ -177,6 +180,8 @@ private:
 	void BeginFrame();
 	void AllocateSurfaceRanges();
 	void FreeSurfaceRange(const Slot& a_slot);
+	/** @brief Decides once a frame whether a shape's curve is deep enough to show, on screen and in shadow maps. */
+	void ChooseCurve(const FrameShape& a_entry, const RE::BSGeometry& a_geometry);
 	/** @brief Grows the pool for one kind of CPU record. */
 	void GrowPool(Kind a_kind, uint32_t a_records);
 	/** @brief Updates a range of a pool. */
@@ -204,9 +209,9 @@ private:
 	std::optional<Profiler::ScopedPass> layerTiming;
 	uint frame = UINT_MAX;
 	bool bound = false;
-	uint32_t variant = 0;       // descriptor bit of the SOFT_BODY variants bound for this draw, 0 when none are
-	bool pixelVariant = false;  // the pixel shader was switched too
-	bool curvePending = false;  // the shape bound for this draw has surface records
+	uint32_t variant = 0;           // descriptor bit of the SOFT_BODY variants bound for this draw, 0 when none are
+	bool pixelVariant = false;      // the pixel shader was switched too
+	bool curvePending = false;      // the shape bound for this draw is to be curved
 	uint32_t curveVertexFlags = 0;  // descriptor bits of the vertex shader bound over this build's for the current draw
 	float curveStrength = 0.0f;
 	std::map<std::pair<RE::BSShader::Type, uint32_t>, CurveStages> curveStages;  // nodes stay put while their compiles run

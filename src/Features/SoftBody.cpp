@@ -42,6 +42,10 @@ namespace
 	// A shadow map is cut finer than the screen: what its flat pieces miss of the curve must stay inside the shadow bias
 	constexpr float kShadowSegmentScale = 0.5f;
 
+	// A shape is drawn flat where the curve leaves its triangles by less than this: in pixels on screen, in world units in a shadow map
+	constexpr float kFlatPixels = 0.5f;
+	constexpr float kFlatShadowDepth = 0.05f;
+
 	constexpr auto kUtilityShadowMap = static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmap);
 	constexpr auto kCurvedUtilityPasses = static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderDepth) | kUtilityShadowMap;
 	// Utility passes that keep flat triangles: Utility.hlsl has no domain shader for them
@@ -65,6 +69,58 @@ namespace
 		default:
 			return static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SoftBody);
 		}
+	}
+
+	/** @brief How far a curve of full strength leaves the middle of a triangle at rest, in shape units: what 99 of 100 triangles stay under. */
+	/// FLT_MAX when the mesh has no readable positions. Mirrors SoftBody::GetBulge in SoftBody.hlsli.
+	float MeasureCurveDepth(const RE::NiSkinPartition& a_skin, const SoftBodyProviders::SurfaceRecords& a_surfaces)
+	{
+		using Vertex = RE::BSGraphics::Vertex;
+		struct Corner
+		{
+			RE::NiPoint3 position;
+			RE::NiPoint3 normal;
+			float weight;
+		};
+
+		std::vector<float> depths;
+		for (uint32_t i = 0; i < a_skin.numPartitions; ++i) {
+			const auto& partition = a_skin.partitions[i];
+			const auto* mesh = partition.buffData;
+			// Texture coordinates from byte 16 on mean the positions before them are whole floats
+			if (!mesh || !mesh->rawVertexData || !mesh->rawIndexData || !mesh->vertexDesc.HasFlag(Vertex::VF_VERTEX) ||
+				mesh->vertexDesc.GetAttributeOffset(Vertex::VA_TEXCOORD0) < 16)
+				return FLT_MAX;
+			const size_t stride = (std::bit_cast<uint64_t>(mesh->vertexDesc) & 0xF) * sizeof(uint32_t);
+
+			for (uint32_t triangle = 0; triangle < partition.triangles; ++triangle) {
+				std::array<Corner, 3> corners;
+				for (uint32_t corner = 0; corner < 3; ++corner) {
+					const uint32_t vertex = mesh->rawIndexData[triangle * 3 + corner];
+					if (vertex >= a_surfaces.size())
+						return FLT_MAX;
+					auto& [position, normal, weight] = corners[corner];
+					std::memcpy(&position, mesh->rawVertexData + vertex * stride, sizeof(position));
+					const auto& surface = a_surfaces[vertex];
+					normal = { static_cast<float>(surface.normal[0]), static_cast<float>(surface.normal[1]), static_cast<float>(surface.normal[2]) };
+					normal.Unitize();
+					weight = surface.curve / 255.0f;
+				}
+				const auto middle = (corners[0].position + corners[1].position + corners[2].position) / 3.0f;
+				RE::NiPoint3 bulge;
+				float weight = 0.0f;
+				for (const auto& corner : corners) {
+					bulge += corner.normal * (middle - corner.position).Dot(corner.normal);
+					weight += corner.weight;
+				}
+				depths.push_back(bulge.Length() * weight / 9.0f);
+			}
+		}
+		if (depths.empty())
+			return FLT_MAX;
+		const auto high = depths.begin() + (depths.size() - 1) * 99 / 100;
+		std::ranges::nth_element(depths, high);
+		return *high;
 	}
 }
 
@@ -117,7 +173,7 @@ void SoftBody::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("curve"), "Curved Surface"));
 	ImGui::Checkbox(T(TKEY("curved"), "Curve Triangles"), &settings.Curved);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("curved_tooltip"), "Draws each triangle of a published shape as a curved surface made of smaller triangles, which rounds its outline up close. Needs a plugin that publishes surface data."));
+		ImGui::Text("%s", T(TKEY("curved_tooltip"), "Draws each triangle of a published shape as a curved surface made of smaller triangles, which rounds its outline up close. A shape is drawn flat where the curve is too small to see. Needs a plugin that publishes surface data."));
 	}
 	{
 		auto _ = Util::DisableGuard(!settings.Curved);
@@ -542,6 +598,8 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	if (slot.lastDrawn != frame) {
 		slot.resetMotion = !continued;
 		slot.lastDrawn = frame;
+		if (curveStrength > 0.0f && hasSurfaces)
+			ChooseCurve(*entry, *geometry);
 	}
 	const ShapeBufferData shapeData{
 		shape.vertexCount,
@@ -576,10 +634,31 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	variant = variantBit;
 	pixelVariant = pixelShader != nullptr;
 	bound = true;
-	curvePending = curveStrength > 0.0f && hasSurfaces;
+	const bool shadowMap = type == RE::BSShader::Type::Utility && (state->modifiedVertexDescriptor & kUtilityShadowMap);
+	curvePending = curveStrength > 0.0f && hasSurfaces && (shadowMap ? slot.curvedShadow : slot.curved);
 	// Spans the draw until EndDraw: what a layer costs on top of the shape it lies on
 	if (!own && sharedDraws <= kTimedLayerDraws)
 		layerTiming.emplace(*globals::profiler, "SoftBody::Layers");
+}
+
+void SoftBody::ChooseCurve(const FrameShape& a_entry, const RE::BSGeometry& a_geometry)
+{
+	auto& slot = *a_entry.slot;
+	const auto* skin = a_geometry.GetGeometryRuntimeData().skinInstance.get();
+	if (!slot.curveDepth)
+		slot.curveDepth = skin->skinPartition ? MeasureCurveDepth(*skin->skinPartition, *a_entry.shape->surfaces) : FLT_MAX;
+
+	// The main camera decides for every pass but the shadow maps, so depth and lighting always agree
+	slot.curved = slot.curvedShadow = true;
+	const auto* camera = RE::Main::WorldRootCamera();
+	if (!camera || *slot.curveDepth == FLT_MAX)
+		return;
+	const float depth = *slot.curveDepth * curveStrength * (skin->rootParent ? skin->rootParent->world.scale : 1.0f);
+	const auto& sphere = a_geometry.worldBound;
+	const float distance = sphere.center.GetDistance(camera->world.translate) - sphere.radius;
+	const float pixelsAtOneUnit = globals::game::graphicsState->screenHeight / (2.0f * std::abs(camera->GetRuntimeData2().viewFrustum.fTop));
+	slot.curved = !(sphere.radius > 0.0f && depth * pixelsAtOneUnit < kFlatPixels * distance);
+	slot.curvedShadow = slot.curved && depth > kFlatShadowDepth;
 }
 
 bool SoftBody::Deforms(const RE::BSGeometry& a_geometry) const
