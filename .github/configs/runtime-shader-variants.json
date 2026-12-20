@@ -113,6 +113,11 @@
             },
             { "profile": "ps_5_0", "entry": "PSColorGrading", "defines": ["TONEMAP_FUNC=Reinhard"] }
         ],
+        "LODShadows/Caster.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "vs_5_0", "defines": ["INSTANCED_TREE"] },
+            { "profile": "ps_5_0", "defines": [] }
+        ],
         "GPUShadows/Caster.hlsl": [
             { "profile": "vs_5_0", "defines": ["CASCADE"] },
             { "profile": "vs_5_0", "defines": ["CASCADE", "ALPHA_TEST"] },
