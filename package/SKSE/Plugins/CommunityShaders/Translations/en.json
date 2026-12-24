@@ -5371,6 +5371,8 @@
     "feature.water_effects.key_feature_4": "Improved water visual fidelity",
     "feature.water_effects.key_feature_5": "Atmospheric underwater effects",
     "feature.water_effects.name": "Water Effects",
+    "feature.water_effects.reflected_caustics": "Reflected Caustics",
+    "feature.water_effects.reflected_caustics_tooltip": "Sun, moon and nearby lights cast rippling light from the water onto banks, walls and ceilings.",
     "feature.wetness_effects.active_preset": "Active Preset: %s",
     "feature.wetness_effects.advanced": "Advanced",
     "feature.wetness_effects.applied_puddle_wetness": "Puddle Wetness: %.2f (default %.2f × %.1fx)",
