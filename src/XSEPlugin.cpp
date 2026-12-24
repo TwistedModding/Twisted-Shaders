@@ -132,7 +132,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				globals::OnDataLoaded();
 				State::RegisterSceneTransitions();
 				HardwareCursor::OnDataLoaded();
-				UnifiedPresetCatalog::GetSingleton().ShowBaselineConflicts();
+				UnifiedPresetCatalog::GetSingleton().ShowStartupConflicts();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 
@@ -230,7 +230,8 @@ bool Load()
 		L"Data/SKSE/Plugins/NMN_DeformableTerrain.dll",
 		L"Data/SKSE/Plugins/NativeMeshLightFlickerFix.dll",
 		L"Data/SKSE/Plugins/DripSim.dll",
-		L"Data/SKSE/Plugins/DripSimRain.dll"
+		L"Data/SKSE/Plugins/DripSimRain.dll",
+		L"Data/SKSE/Plugins/FasterLighting.dll"
 	};
 
 	for (const auto dll : incompatibleDLLs) {

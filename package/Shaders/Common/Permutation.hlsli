@@ -89,6 +89,7 @@ namespace Permutation
 		static const uint ProjectedTextureIsSRGB = (1 << 12);
 		static const uint GrassPBR = (1 << 13);
 		static const uint WaterFlowmapAtlas = (1 << 15);
+		static const uint HairNormalFlow = (1 << 16);
 #if defined(SNOW_COVER) && defined(PSHADER)
 		static const uint SnowInactive = (1u << 21);
 		static const uint SnowLODTree = (1u << 22);

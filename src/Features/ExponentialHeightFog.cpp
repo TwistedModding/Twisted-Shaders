@@ -76,13 +76,13 @@ namespace
 void ExponentialHeightFog::RestoreDefaultSettings()
 {
 	settings = {};
-	disableInWorldMap = false;
+	disableInWorldMap = kDefaultDisableInWorldMap;
 }
 
 void ExponentialHeightFog::LoadSettings(json& o_json)
 {
 	settings = o_json;
-	disableInWorldMap = o_json.value("disableInWorldMap", false);
+	disableInWorldMap = o_json.value("disableInWorldMap", kDefaultDisableInWorldMap);
 }
 
 void ExponentialHeightFog::SaveSettings(json& o_json)

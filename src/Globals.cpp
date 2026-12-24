@@ -3,6 +3,7 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
+#include "Features/AtmosphericOptics.h"
 #include "Features/BodyFluids.h"
 #include "Features/CSEditor.h"
 #include "Features/CloudShadows.h"
@@ -36,7 +37,7 @@
 #include "Features/FoliageLighting.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
 #include "Features/ScreenSpaceGI.h"
@@ -99,7 +100,7 @@ namespace globals
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
 		ProceduralSun proceduralSun{};
-		RainRefraction rainRefraction{};
+		RealRain realRain{};
 		ScreenSpaceGI screenSpaceGI{};
 		ScreenSpaceShadows screenSpaceShadows{};
 		Skylighting skylighting{};
@@ -145,6 +146,7 @@ namespace globals
 		FootstepParticles footstepParticles{};
 		SnowCover snowCover{};
 		FurShells furShells{};
+		AtmosphericOptics atmosphericOptics{};
 
 		namespace llf
 		{

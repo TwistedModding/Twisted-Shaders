@@ -335,17 +335,14 @@ namespace SIE
 		static void InvalidateSourceState();
 		/** @brief Formats a millisecond duration into a human-readable time string. */
 		static std::string GetHumanTime(double a_totalMs);
-		/** @brief Estimates remaining compilation time based on completed task throughput. */
-		double GetEta();
-		/** @brief Returns a formatted summary of compilation progress and timing. */
-		std::string GetStatsString(bool a_timeOnly = false, bool a_elapsedOnly = false);
+		/** @brief Returns elapsed time alone or with the compilation statistics. */
+		std::string GetStatsString(bool a_timeOnly = false);
 		std::atomic<uint64_t> completedTasks = 0;
 		std::atomic<uint64_t> totalTasks = 0;
 		std::atomic<uint64_t> failedTasks = 0;
 		std::atomic<uint32_t> dispatchedTasksInFlight = 0;  // Admission budget enforced by TryTakeNext()
 		std::atomic<uint64_t> cacheHitTasks = 0;            // number of compiles of a previously seen shader combo
 		std::atomic<uint64_t> diskHitTasks = 0;             // tasks resolved from disk cache rather than compiled
-		std::atomic<uint64_t> diskHitPriorityWeight = 0;    // cumulative priority weight of disk-hit tasks
 		std::atomic<uint64_t> digestComputeCount = 0;       // content-digest computations performed (disk-cache checks + post-compile manifest writes)
 		std::atomic<int64_t> digestComputeTimeUs = 0;       // cumulative microseconds spent computing content digests
 		std::atomic<uint64_t> digestHitTasks = 0;           // disk-cache validity checks where the manifest digest confirmed the cached blob is still valid
@@ -354,10 +351,7 @@ namespace SIE
 		std::atomic<uint64_t> previousReuseTasks = 0;       // blobs copied from the previous cache because their recorded content key matches
 		std::atomic<uint64_t> digestMissTasks = 0;          // disk-cache validity checks where the manifest digest marked the cached blob stale (recompile)
 		std::atomic<uint64_t> contentStoreHitTasks = 0;     // compiles skipped because the content store already held an identical blob
-		LARGE_INTEGER compilationPhaseStart{};              // time of first non-disk-hit task dispatch
 		std::atomic<bool> compilationPhaseStarted = false;  // set when first actual compilation begins
-		std::atomic<uint64_t> totalPriorityWeight = 0;      // sum of (GetPriority()+1) for all queued tasks
-		std::atomic<uint64_t> completedPriorityWeight = 0;  // sum of (GetPriority()+1) for completed/failed tasks
 		std::atomic<uint32_t> heavyTasksInFlight = 0;       // number of dispatched heavy (>= kHeavyPriorityThreshold) tasks still running
 		std::atomic<uint64_t> generation = 0;               // bumped by Clear(); tags tasks so a post-Clear() Complete() can detect staleness
 		static constexpr unsigned kTypeEpochBits = 24;
@@ -762,7 +756,7 @@ namespace SIE
 		 *  Completed/Failed. A task whose key vanished between publish and this call was
 		 *  evicted mid-flight (see ApplyDeferredEviction), not merely failed. */
 		bool IsShaderKeyAbsent(const std::string& a_key);
-		std::string GetShaderStatsString(bool a_timeOnly = false, bool a_elapsedOnly = false);
+		std::string GetShaderStatsString(bool a_timeOnly = false);
 
 		/** Requests a vertex shader; optional startup precompiles are skipped in background mode. */
 		RE::BSGraphics::VertexShader* GetVertexShader(const RE::BSShader& shader, uint32_t descriptor, bool a_precompile = false);
@@ -1023,6 +1017,13 @@ namespace SIE
 			return static_cast<LightingShaderTechniques>(SShaderCache::GetTechnique(a_descriptor));
 		}
 
+		/** @brief Whether a Lighting descriptor draws loaded terrain. */
+		static constexpr bool IsTerrainDescriptor(uint32_t a_descriptor)
+		{
+			const auto technique = GetLightingTechnique(a_descriptor);
+			return technique == LightingShaderTechniques::MTLand || technique == LightingShaderTechniques::MTLandLODBlend;
+		}
+
 		/** @brief Decodes the lighting technique from a Lighting shader pass enum. */
 		static constexpr LightingShaderTechniques GetLightingPassTechnique(uint32_t a_passEnum)
 		{
@@ -1034,13 +1035,14 @@ namespace SIE
 			VC = 1 << 0,
 			Skinned = 1 << 1,
 			ModelSpaceNormals = 1 << 2,
-			// flags 3 to 8 are unused by vanilla
+			// Bits 3-8 hold light counts in raw techniques and are free in vanilla shader descriptors.
 			// Community Shaders start
 			TruePbr = 1 << 3,
 			Deferred = 1 << 4,
 			LandscapeSeams = 1 << 5,  // Runtime pixel bit: stripped from lookups, read by Lighting.hlsl
 			OIT = 1 << 6,
 			SoftBody = 1 << 7,
+			PbrMato = LandscapeSeams,  // Pixel descriptor only. Shares the bit: terrain never takes a projected material
 			// Community Shaders end
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,
@@ -1399,6 +1401,8 @@ namespace SIE
 		std::stop_source ssource;
 		std::mutex vertexShadersMutex;
 		std::mutex pixelShadersMutex;
+		// Bumped under the shader mutexes on every insert, replace and erase; per-thread lookup caches trust an entry only while its epoch matches.
+		std::atomic<uint64_t> shaderMapEpoch{ 1 };
 		std::mutex computeShadersMutex;
 		CompilationSet compilationSet;
 		ankerl::unordered_dense::map<std::string, ShaderCacheResult> shaderMap{};

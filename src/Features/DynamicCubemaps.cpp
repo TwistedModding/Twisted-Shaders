@@ -11,6 +11,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/Serialize.h"
 
 DynamicCubemaps::Settings DynamicCubemaps::GetCommonBufferData() const
 {
@@ -127,12 +128,21 @@ void DynamicCubemaps::LoadSettings(json& o_json)
 {
 	const auto previousSSR = settings.EnabledSSR;
 	settings = o_json;
+	if (auto it = o_json.find("CubemapColor"); it != o_json.end() && it->is_array() && it->size() == 4) {
+		auto& color = settings.CubemapColor;
+		it->get_to(color);
+		color.x = std::clamp(color.x, 0.0f, 1.0f);
+		color.y = std::clamp(color.y, 0.0f, 1.0f);
+		color.z = std::clamp(color.z, 0.0f, 1.0f);
+		color.w = std::clamp(color.w, 0.0f, 1.0f);
+	}
 	recompileFlag |= bootSettingsApplied && previousSSR != settings.EnabledSSR;
 }
 
 void DynamicCubemaps::SaveSettings(json& o_json)
 {
 	o_json = settings;
+	o_json["CubemapColor"] = settings.CubemapColor;
 }
 
 void DynamicCubemaps::RestoreDefaultSettings()

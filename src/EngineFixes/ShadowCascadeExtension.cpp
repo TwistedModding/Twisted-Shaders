@@ -295,7 +295,7 @@ void ShadowCascadeExtension::FixupVolumetricLightingConstants()
 	if (count == 0)
 		return;
 
-	// CPU staging block for ISVolumetricLightingGenerateCS PerTechnique: float4x3 cascade
+	// CPU staging block for ISVolumetricLightingAccumulateCS PerTechnique: float4x3 cascade
 	// matrices at +0x80, split constants at +0x110.
 	static REL::Relocation<float*> staging{ REL::RelocationID(527948, 414886) };
 	float* block = staging.get();
