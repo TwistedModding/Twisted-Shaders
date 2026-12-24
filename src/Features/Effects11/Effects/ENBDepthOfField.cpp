@@ -4,6 +4,7 @@
 #include "../SettingManager.h"
 #include "../TextureManager.h"
 #include "State.h"
+#include "Utils/Game.h"
 
 static constexpr std::array<std::string_view, 3> FocusTechniques = { "Aperture", "ReadFocus", "Focus" };
 
@@ -115,6 +116,8 @@ void ENBDepthOfField::UpdateEffectVariables()
 	dofParameters.w = focusValid ? blendFactor(idFocusingTime) : 1.0f;
 
 	SetVectorVariable("DofParameters", &dofParameters, sizeof(dofParameters));
+	const auto depthRemap = Util::GetReferenceDepthRemap();
+	SetVectorVariable("CSDepthRemap", &depthRemap, sizeof(depthRemap));
 }
 
 ID3D11ShaderResourceView* ENBDepthOfField::GetApertureSRV() const

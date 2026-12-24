@@ -1,5 +1,14 @@
 [
     {
+        "file": "enbdepthoffield.fx",
+        "patches": [
+            {
+                "find": "#define LinearizeDepth(x) x *= rcp(mad(x,-2999.0,3000.0))",
+                "replace": "float2 CSDepthRemap = float2(1.0, 0.0);\n#define LinearizeDepth(d) { d = clamp(mad(d - 1.0, CSDepthRemap.x, 1.0 - CSDepthRemap.y), 1e-6, 1.0); d *= rcp(mad(d, -2999.0, 3000.0)); }"
+            }
+        ]
+    },
+    {
         "file": "enbeffect.fx",
         "patches": [
             {

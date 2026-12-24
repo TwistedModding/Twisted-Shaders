@@ -32,6 +32,8 @@ namespace Util
 
 	float4 TryGetWaterData(float offsetX, float offsetY);
 	float4 GetCameraData();
+	// Maps 1 - device depth to the same view distance under Skyrim's reference projection.
+	float2 GetReferenceDepthRemap();
 	bool GetTemporal();
 	// Toggle the ISTemporalAA scene-resolve flag (companion to GetTemporal).
 	void SetTemporal(bool enabled);

@@ -37,6 +37,7 @@ cbuffer PerFrame : register(b1)
 	uint SampleCount;
 	uint3 SettingsPadding;
 	float ContactMaxDepth;
+	float2 DepthWindow;
 };
 
 [numthreads(WAVE_SIZE, 1, 1)] void main(
@@ -58,6 +59,7 @@ cbuffer PerFrame : register(b1)
 	parameters.BilinearThreshold = BilinearThreshold;
 	parameters.ShadowContrast = ShadowContrast;
 	parameters.ContactMaxDepth = ContactMaxDepth;
+	parameters.DepthWindow = DepthWindow;
 
 	parameters.DynamicRes = DynamicRes;
 

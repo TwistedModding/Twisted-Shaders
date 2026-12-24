@@ -7,6 +7,7 @@
 #include "I18n/I18n.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/Game.h"
 
 #define I18N_KEY_PREFIX "feature.screen_space_shadows."
 
@@ -341,6 +342,8 @@ void ScreenSpaceShadows::DrawShadows()
 	};
 
 	auto lightProjectionF = CalculateLightProjection();
+	const auto depthRemap = Util::GetReferenceDepthRemap();
+	const float2 depthWindow{ 1e-4f / depthRemap.x, depthRemap.y / depthRemap.x };
 
 	float2 renderSize = Util::ConvertToDynamic(float2{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight });
 	int viewportSize[2] = { (int)renderSize.x, (int)renderSize.y };
@@ -414,6 +417,7 @@ void ScreenSpaceShadows::DrawShadows()
 
 				data.settings = bendSettings;
 				data.ContactMaxDepth = contactMaxDepth;
+				data.DepthWindow = depthWindow;
 
 				raymarchCB->Update(data);
 			}

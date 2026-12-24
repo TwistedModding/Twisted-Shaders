@@ -47,6 +47,7 @@ struct DispatchParameters
 	// All shadow computation is performed in non-linear depth space (not in world space), so tuned value choices will depend on scene depth distribution (as determined by the Projection Matrix setup).
 
 	float ContactMaxDepth;  // Depth past which no shadow is cast; 0 disables the limit.
+	float2 DepthWindow;     // Minimum depth scale and far-plane offset in the active projection.
 
 	half SurfaceThickness;  // This is the assumed thickness of each pixel for shadow-casting, measured as a percentage of the difference in non-linear depth between the sample and FarDepthValue.
 							// Recommended starting value: 0.005 (0.5%)
@@ -92,6 +93,7 @@ struct DispatchParameters
 	void SetDefaults()
 	{
 		ContactMaxDepth = 0.0;
+		DepthWindow = float2(1e-4, 0.0);
 		SurfaceThickness = 0.005;
 		BilinearThreshold = 0.02;
 		ShadowContrast = 4;
@@ -258,7 +260,7 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 	bool is_edge = false;
 	bool skip_pixel = false;
 
-	static const half kDepthThicknessFloor = 1e-4h;  // Prevents division by zero in depth_scale when depth is at the far clip plane
+	const float2 window = inParameters.DepthWindow;
 
 	[unroll] for (i = 0; i < READ_COUNT; i++)
 	{
@@ -284,7 +286,7 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 		depths.y = SampleDepth(inParameters, read_xy + offset_xy);
 
 		// Depth thresholds (bilinear/shadow thickness) are based on a fractional ratio of the difference between sampled depth and the far clip depth
-		half depth_thickness_scale = max(abs(inParameters.FarDepthValue - depths.x), kDepthThicknessFloor);
+		half depth_thickness_scale = max(abs(inParameters.FarDepthValue - depths.x) + window.y, window.x);
 
 		// If depth variance is more than a specific threshold, then just use point filtering
 		bool use_point_filter = abs(depths.x - depths.y) > depth_thickness_scale * inParameters.BilinearThreshold;
@@ -340,7 +342,12 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 	if (inParameters.ContactMaxDepth > 0.0 && start_depth >= inParameters.ContactMaxDepth)
 		return;
 
-	half depth_thickness_scale = max(abs(inParameters.FarDepthValue - start_depth), kDepthThicknessFloor);
+	// Keep the edge test independent of the receiver's precision limit. Near depth 1,
+	// give the default 2% contact window at least 32 representable depth steps.
+	const float minScale = 32.0 / (16777216.0 * 0.02);
+	const float receiverScale = max(abs(inParameters.FarDepthValue - start_depth) + window.y, window.x);
+	const float depth_thickness_scale = max(receiverScale, minScale);
+	const float roundingBias = (2.0 / 32.0) * saturate(1.0 - receiverScale / minScale);
 
 	// lerp away from far depth by a tiny fraction?
 	if (inParameters.UsePrecisionOffset)
@@ -367,7 +374,7 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 	// depth window. Reversing it gives back-facing/transmissive receivers a ray
 	// origin on the other side of that window, preventing their own continuous
 	// surface from shadowing the whole back side.
-	half scaled_start_depth = start_depth * depth_scale;
+	half scaled_start_depth = start_depth * depth_scale - roundingBias * z_sign;
 	half front_start_depth = scaled_start_depth - z_sign;
 	half back_start_depth = scaled_start_depth + z_sign;
 

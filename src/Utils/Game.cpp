@@ -202,6 +202,20 @@ namespace Util
 		return cameraData;
 	}
 
+	float2 GetReferenceDepthRemap()
+	{
+		const auto camera = GetCameraData();
+		const double nearPlane = camera.y;
+		const double farPlane = camera.x;
+		if (!(nearPlane > 0.0 && farPlane > nearPlane && std::isfinite(farPlane)))
+			return { 1.0f, 0.0f };
+
+		// The distance from the depth clear is affine in reciprocal view distance.
+		constexpr double referenceRange = 1.0 / 15.0 - 1.0 / 353840.0;
+		return { static_cast<float>((1.0 / nearPlane - 1.0 / farPlane) / referenceRange),
+			static_cast<float>((1.0 / farPlane - 1.0 / 353840.0) / referenceRange) };
+	}
+
 	bool GetTemporal()
 	{
 		auto* imageSpaceManager = globals::game::imageSpaceManager;
