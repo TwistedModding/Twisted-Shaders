@@ -4,6 +4,7 @@
 #include "Deferred.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/Serialize.h"
 
 #define I18N_KEY_PREFIX "feature.sss."
 
@@ -14,6 +15,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SubsurfaceScattering::Settings,
 	EnableCharacterLighting,
 	CharacterLightingStrength,
+	CharacterLightingMode,
+	CharacterLightingAmbientStrength,
+	CharacterLightingHumanoidOnly,
+	CharacterLightingEquipment,
 	SSMode,
 	ScatterMode,
 	BaseProfile,
@@ -26,10 +31,25 @@ void SubsurfaceScattering::DrawSettings()
 {
 	ImGui::Checkbox(T(TKEY("enable_character_lighting"), "Enable Character Lighting"), (bool*)&settings.EnableCharacterLighting);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("enable_character_lighting_tooltip"), "Vanilla feature."));
+		ImGui::Text("%s", T(TKEY("enable_character_lighting_tooltip"), "Adds fill light to characters. Vanilla adds white light. Ambient follows the color and brightness of the surroundings."));
 	}
 	if (settings.EnableCharacterLighting) {
-		ImGui::SliderFloat(T(TKEY("strength"), "Strength"), &settings.CharacterLightingStrength, 0, 5, "%.2f");
+		ImGui::RadioButton(T(TKEY("character_lighting_vanilla"), "Vanilla"), &settings.CharacterLightingMode, kVanilla);
+		ImGui::SameLine();
+		ImGui::RadioButton(T(TKEY("character_lighting_ambient"), "Ambient (Bottled)"), &settings.CharacterLightingMode, kAmbient);
+		if (settings.CharacterLightingMode == kAmbient) {
+			ImGui::SliderFloat(T(TKEY("ambient_strength"), "Ambient Strength"), &settings.CharacterLightingAmbientStrength, 0, 3, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::Checkbox(T(TKEY("character_lighting_humanoid_only"), "Humanoid Races Only"), &settings.CharacterLightingHumanoidOnly);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("character_lighting_humanoid_only_tooltip"), "Limit the fill to races with a FaceGen head, including Khajiit and Argonians."));
+			}
+			ImGui::SliderFloat(T(TKEY("character_lighting_equipment"), "Armor and Weapons"), &settings.CharacterLightingEquipment, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("character_lighting_equipment_tooltip"), "Controls how much of the ambient fill reaches worn armor and held weapons."));
+			}
+		} else {
+			ImGui::SliderFloat(T(TKEY("strength"), "Strength"), &settings.CharacterLightingStrength, 0, 5, "%.2f");
+		}
 	}
 
 	ImGui::RadioButton(T(TKEY("separable_sss"), "Separable SSS"), &settings.SSMode, 0);
@@ -434,8 +454,13 @@ void SubsurfaceScattering::Reset()
 	skinBounds.Clear();
 
 	auto shaderManager = globals::game::smState;
-	auto shaderCache = globals::shaderCache;
-	shaderManager->characterLightEnabled = shaderCache->IsEnabled() ? settings.EnableCharacterLighting : true;
+	const bool enabled = globals::shaderCache->IsEnabled();
+	auto& permutation = globals::state->permutationData;
+	permutation.UseAmbientCharacterLight = enabled && settings.EnableCharacterLighting && settings.CharacterLightingMode == kAmbient &&
+	                                      globals::state->ShaderEnabled(RE::BSShader::Type::Lighting);
+	const auto& params = shaderManager->characterLightParams;
+	permutation.CharacterLightSecondaryWeight = permutation.UseAmbientCharacterLight ? std::clamp(params[1] / std::max(params[0], 1e-6f), 0.0f, 1.0f) : 0.0f;
+	shaderManager->characterLightEnabled = !enabled || (settings.EnableCharacterLighting && !permutation.UseAmbientCharacterLight);
 	if (shaderManager->characterLightEnabled) {
 		if (CharacterLightingStrengthOriginal == -1.0f) {
 			CharacterLightingStrengthOriginal = shaderManager->characterLightParams[2];
@@ -459,6 +484,10 @@ void SubsurfaceScattering::RestoreDefaultSettings()
 void SubsurfaceScattering::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	if (settings.CharacterLightingMode != kAmbient)
+		settings.CharacterLightingMode = kVanilla;
+	settings.CharacterLightingAmbientStrength = Util::ClampFinite(settings.CharacterLightingAmbientStrength, 1.0f, 0.0f, 3.0f);
+	settings.CharacterLightingEquipment = Util::ClampFinite(settings.CharacterLightingEquipment, 0.5f, 0.0f, 1.0f);
 	settings.ScatterMode = std::clamp(settings.ScatterMode, (int)kPreScatter, (int)kPreAndPostScatter);
 	updateKernels = true;
 }
@@ -549,29 +578,48 @@ void SubsurfaceScattering::PostPostLoad()
 
 void SubsurfaceScattering::BSLightingShader_SetupSkin(RE::BSRenderPass* a_pass)
 {
-	auto deferred = globals::deferred;
-	auto state = globals::state;
+	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+	auto& permutation = globals::state->permutationData;
+	permutation.CharacterLightFill = 0.0f;
+	const bool deferred = globals::deferred->deferredPass;
+	if ((!deferred && !permutation.UseAmbientCharacterLight) || !a_pass || !a_pass->shaderProperty)
+		return;
 
-	if (deferred->deferredPass) {
+	const auto* property = a_pass->shaderProperty;
+	const bool skin = property->flags.any(Flag::kFace, Flag::kFaceGenRGBTint);
+	const auto& params = globals::game::smState->characterLightParams;
+	const bool ambient = permutation.UseAmbientCharacterLight && settings.CharacterLightingAmbientStrength > 0 && params[0] + params[1] > 0;
+	RE::TESRace* race = nullptr;
+	if ((ambient || (deferred && skin && isBeastRaceKeyword)) && a_pass->geometry) {
+		auto* owner = a_pass->geometry->GetUserData();
+		if (auto* actor = owner ? owner->As<RE::Actor>() : nullptr)
+			race = actor->GetRace();
+	}
+
+	if (ambient && (!settings.CharacterLightingHumanoidOnly || !race || race->data.flags.any(RE::RACE_DATA::Flag::kFaceGenHead))) {
+		const float fill = 0.5f * settings.CharacterLightingAmbientStrength;
+		if (property->flags.any(Flag::kCharacterLighting)) {
+			permutation.CharacterLightFill = fill;
+		} else if (race && !property->flags.any(Flag::kLODObjects, Flag::kLODLandscape, Flag::kHDLODObjects) &&
+		           (!property->material || property->material->GetFeature() != RE::BSShaderMaterial::Feature::kEye)) {
+			if (skin)
+				permutation.CharacterLightFill = fill;
+			else if (!property->flags.any(Flag::kDecal, Flag::kDynamicDecal))
+				permutation.CharacterLightFill = fill * settings.CharacterLightingEquipment;
+		}
+	}
+
+	if (deferred) {
 		// Same predicate as the shader's mask write
 		const auto technique = SIE::ShaderCache::GetLightingPassTechnique(a_pass->passEnum);
 		if (technique == SIE::ShaderCache::LightingShaderTechniques::Facegen || technique == SIE::ShaderCache::LightingShaderTechniques::FacegenRGBTint)
 			skinBounds.Add(a_pass->geometry);
 
-		if (a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kFace, RE::BSShaderProperty::EShaderPropertyFlag::kFaceGenRGBTint)) {
-			bool isBeastRace = true;
-
-			auto geometry = a_pass->geometry;
-			if (isBeastRaceKeyword)
-				if (auto userData = geometry->GetUserData())
-					if (auto actor = userData->As<RE::Actor>())
-						if (auto race = actor->GetRace())
-							isBeastRace = race->HasKeyword(isBeastRaceKeyword);
-
-			if (isBeastRace)
-				state->permutationData.ExtraShaderDescriptor |= (uint)State::ExtraShaderDescriptors::IsBeastRace;
+		if (skin) {
+			if (!race || !isBeastRaceKeyword || race->HasKeyword(isBeastRaceKeyword))
+				permutation.ExtraShaderDescriptor |= (uint)State::ExtraShaderDescriptors::IsBeastRace;
 			else
-				state->permutationData.ExtraShaderDescriptor &= ~(uint)State::ExtraShaderDescriptors::IsBeastRace;
+				permutation.ExtraShaderDescriptor &= ~(uint)State::ExtraShaderDescriptors::IsBeastRace;
 		}
 	}
 }

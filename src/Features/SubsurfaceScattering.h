@@ -24,10 +24,20 @@ public:
 		kPreAndPostScatter = 2,
 	};
 
+	enum CharacterLightMode : int
+	{
+		kVanilla = 0,
+		kAmbient = 1,
+	};
+
 	struct Settings
 	{
 		uint EnableCharacterLighting = false;
 		float CharacterLightingStrength = 1.0f;
+		int CharacterLightingMode = kVanilla;
+		float CharacterLightingAmbientStrength = 1.0f;
+		bool CharacterLightingHumanoidOnly = true;
+		float CharacterLightingEquipment = 0.5f;
 		int SSMode = 1;
 		int ScatterMode = kPreAndPostScatter;
 		DiffusionProfile BaseProfile{ 1.0f, 1.0f, { 0.48f, 0.41f, 0.28f }, { 0.56f, 0.56f, 0.56f } };
