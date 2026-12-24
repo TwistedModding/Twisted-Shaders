@@ -18,7 +18,7 @@ namespace GrassCollision
 	SamplerState DeformationSampler : register(s15);
 
 	// Field placement for the vertex stage; must match GrassCollision::VertexData.
-	cbuffer GrassCollisionPerFrame : register(b5)
+	cbuffer GrassCollisionPerFrame : register(b11)
 	{
 		float2 PosOffset;   // cell origin in camera space
 		uint2 ArrayOrigin;  // xy: array origin (clipmap wrapping)

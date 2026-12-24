@@ -10,6 +10,42 @@
             { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": [] },
             { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": ["TERRAIN_VARIATION"] }
         ],
+        "GrassOptimizations/GrassCullingCS.hlsl": [
+            { "defines": [] },
+            { "defines": ["GRASS_COLLISION"] },
+            {
+                "defines": [
+                    "GRASS_COLLISION",
+                    "GRASS_LIGHTING",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "CLOUD_SHADOWS",
+                    "TERRAIN_SHADOWS"
+                ]
+            },
+            {
+                "defines": [
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "CLOUD_SHADOWS",
+                    "TERRAIN_SHADOWS"
+                ]
+            },
+            {
+                "defines": [
+                    "GRASS_COLLISION",
+                    "GRASS_LIGHTING",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "CLOUD_SHADOWS",
+                    "TERRAIN_SHADOWS",
+                    "LOD_SHADOWS"
+                ]
+            }
+        ],
         "ScreenSpaceGI/prefilterDepths.cs.hlsl": [
             { "defines": ["LINEAR_FILTER"] },
             { "defines": ["LINEAR_FILTER", "HALF_RES"] },

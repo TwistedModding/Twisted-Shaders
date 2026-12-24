@@ -40,8 +40,10 @@ Texture2D<float4> PreviousDeformation : register(t2);
 Texture2D<float2> PreviousVelocity : register(t3);
 RWTexture2D<float4> Deformation : register(u0);
 RWTexture2D<float2> Velocity : register(u1);
+RWTexture2D<unorm float> DeformationTileMask : register(u2);
 
 groupshared BoundingBoxPacked SharedBoundingBoxes[64];
+groupshared uint SharedTileActive;
 
 float2 ClosestPointOnSegment(float2 position, float2 pointA, float2 pointB)
 {
@@ -57,6 +59,8 @@ float2 ClosestPointOnSegment(float2 position, float2 pointA, float2 pointB)
 [numthreads(8, 8, 1)] void main(
 	uint3 groupId : SV_GroupID, uint3 dispatchThreadId : SV_DispatchThreadID,
 	uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex) {
+	if (groupIndex == 0)
+		SharedTileActive = 0;
 	if (groupIndex < BoundingBoxCount)
 		SharedBoundingBoxes[groupIndex] = CollisionBoundingBoxes[groupIndex];
 	GroupMemoryBarrierWithGroupSync();
@@ -76,10 +80,12 @@ float2 ClosestPointOnSegment(float2 position, float2 pointA, float2 pointB)
 	float2 bend = 0.0;
 	float2 velocity = 0.0;
 	float compression = 0.0;
+	float2 previousBend = 0.0;
+	float previousCompression = 0.0;
 	if (isValid) {
 		float4 previousState = PreviousDeformation.Load(int3(dispatchThreadId.xy, 0));
-		bend = previousState.xy;
-		compression = previousState.z;
+		bend = previousBend = previousState.xy;
+		compression = previousCompression = previousState.z;
 		velocity = PreviousVelocity.Load(int3(dispatchThreadId.xy, 0));
 	}
 
@@ -137,4 +143,14 @@ float2 ClosestPointOnSegment(float2 position, float2 pointA, float2 pointB)
 	compression = clamp(max(compression, collisionCompression * maximumCompression), 0.0, maximumCompression);
 	Deformation[dispatchThreadId.xy] = float4(bend, compression, 0.0);
 	Velocity[dispatchThreadId.xy] = velocity;
+
+	// Below this the deformation moves a 256-unit blade by less than 0.03 units.
+	const float ACTIVE_DEFORMATION = 1e-4;
+	if (max(max(length(bend), length(previousBend)), max(compression, previousCompression)) > ACTIVE_DEFORMATION)
+		InterlockedOr(SharedTileActive, 1u);
+
+	GroupMemoryBarrierWithGroupSync();
+
+	if (groupIndex == 0)
+		DeformationTileMask[groupId.xy] = SharedTileActive ? 1.0 : 0.0;
 }

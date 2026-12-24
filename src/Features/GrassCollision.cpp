@@ -399,7 +399,7 @@ void GrassCollision::QueueCollisions()
 	queuedCollisions = std::move(collisionsData);
 }
 
-void GrassCollision::Update()
+void GrassCollision::UpdateCollisionData()
 {
 	static Util::FrameChecker frameChecker;
 	if (frameChecker.IsNewFrame()) {
@@ -474,9 +474,21 @@ void GrassCollision::Update()
 		prevCellID = cellID;
 		fieldInitialized = true;
 	}
+}
 
+void GrassCollision::Update()
+{
+	UpdateCollisionData();
 	// Rebound for every grass draw: other features use these vertex slots between draws.
 	BindDeformationResources();
+}
+
+void GrassCollision::BindCullCollisionResources(ID3D11DeviceContext* context) const
+{
+	ID3D11Buffer* buffer = perFrame->CB();
+	context->CSSetConstantBuffers(3, 1, &buffer);
+	ID3D11ShaderResourceView* srv = deformationTileMask->srv.get();
+	context->CSSetShaderResources(5, 1, &srv);
 }
 
 void GrassCollision::BindDeformationResources()
@@ -488,7 +500,7 @@ void GrassCollision::BindDeformationResources()
 		deformationTextures[currentTextureIndex ^ 1]->srv.get()
 	};
 	ID3D11SamplerState* samplers[] = { deformationSampler.get() };
-	context->VSSetConstantBuffers(5, ARRAYSIZE(buffers), buffers);
+	context->VSSetConstantBuffers(11, ARRAYSIZE(buffers), buffers);
 	context->VSSetShaderResources(100, ARRAYSIZE(srvs), srvs);
 	context->VSSetSamplers(15, ARRAYSIZE(samplers), samplers);
 }
@@ -588,6 +600,23 @@ void GrassCollision::SetupResources()
 
 		globals::d3d::context->ClearUnorderedAccessViewFloat(deformationTextures[textureIndex]->uav.get(), clearValue);
 		globals::d3d::context->ClearUnorderedAccessViewFloat(velocityTextures[textureIndex]->uav.get(), clearValue);
+	}
+
+	{
+		const D3D11_TEXTURE2D_DESC texDesc = {
+			.Width = FIELD_TEXTURE_SIZE / 8,
+			.Height = FIELD_TEXTURE_SIZE / 8,
+			.MipLevels = 1,
+			.ArraySize = 1,
+			.Format = DXGI_FORMAT_R8_UNORM,
+			.SampleDesc = { .Count = 1 },
+			.Usage = D3D11_USAGE_DEFAULT,
+			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS
+		};
+		deformationTileMask = new Texture2D(texDesc, "GrassCollision::DeformationTileMask");
+		deformationTileMask->CreateSRV({ .Format = texDesc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MipLevels = 1 } });
+		deformationTileMask->CreateUAV({ .Format = texDesc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D });
+		globals::d3d::context->ClearUnorderedAccessViewFloat(deformationTileMask->uav.get(), clearValue);
 	}
 
 	D3D11_SAMPLER_DESC samplerDesc{};
@@ -698,6 +727,7 @@ void GrassCollision::UpdateCollisionTexture()
 			context->ClearUnorderedAccessViewFloat(deformationTextures[textureIndex]->uav.get(), clearColor);
 			context->ClearUnorderedAccessViewFloat(velocityTextures[textureIndex]->uav.get(), clearColor);
 		}
+		context->ClearUnorderedAccessViewFloat(deformationTileMask->uav.get(), clearColor);
 		globals::profiler->EndPass();
 		return;
 	}
@@ -717,7 +747,8 @@ void GrassCollision::UpdateCollisionTexture()
 
 	ID3D11UnorderedAccessView* uavs[] = {
 		deformationTextures[outputTextureIndex]->uav.get(),
-		velocityTextures[outputTextureIndex]->uav.get()
+		velocityTextures[outputTextureIndex]->uav.get(),
+		deformationTileMask->uav.get()
 	};
 	context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 

@@ -42,34 +42,24 @@ namespace GrassCollision
 	/**
 	 * Bends the blade about its root, weighted by height squared, and compresses it vertically.
 	 * Positions and the root share the space worldMatrix maps to camera-relative world space.
+	 * vertexHeight is the vertex's scaled height above the root.
 	 */
-	void ApplySampledDeformation(
-		VS_INPUT input, float3 currentPosition, float3 previousPosition, float3 instanceRoot,
-		float4 currentField, float4 previousField, float4x4 worldMatrix, float4x4 previousWorldMatrix,
-		out float3 displacement, out float3 previousDisplacement,
+	float3 GetDisplacement(
+		float3 position, float3 instanceRoot, float heightWeight, float vertexHeight, float4 field, float4x4 worldMatrix,
 		out float3 bendAxis, out float bendAngle)
 	{
-		float normalizedHeight = saturate(input.Color.w);
+		float normalizedHeight = saturate(heightWeight);
 		float bendWeight = normalizedHeight * normalizedHeight;
 		float compressionReach = max(CompressionHeight, 0.1);
 		float compressionWeight = smoothstep(0.0, compressionReach, normalizedHeight);
 		// Undo the vertex-height weight to estimate the scaled height of the whole grass blade.
-		float instanceUpScale = length(float3(input.InstanceData2.z, input.InstanceData3.z, input.InstanceData3.w));
-		float vertexHeight = abs(input.Position.z * (input.InstanceData4.y * ScaleMask.z + 1.0)) * instanceUpScale;
 		float bladeHeight = vertexHeight / max(normalizedHeight, EPSILON_WIND_HEIGHT);
 		float maximumCompressibleHeight = max(MaximumCompressibleGrassHeight, 1.0);
 		float heightFade = min(maximumCompressibleHeight * 0.25, 16.0);
 		compressionWeight *= 1.0 - smoothstep(
 									   maximumCompressibleHeight - heightFade, maximumCompressibleHeight, bladeHeight);
 
-		displacement = CalculateDisplacement(
-			currentPosition, instanceRoot, currentField, bendWeight, compressionWeight,
-			worldMatrix, bendAxis, bendAngle);
-		float3 previousBendAxis;
-		float previousBendAngle;
-		previousDisplacement = CalculateDisplacement(
-			previousPosition, instanceRoot, previousField, bendWeight, compressionWeight,
-			previousWorldMatrix, previousBendAxis, previousBendAngle);
+		return CalculateDisplacement(position, instanceRoot, field, bendWeight, compressionWeight, worldMatrix, bendAxis, bendAngle);
 	}
 
 	/** Engine draws: the instance root is in model space and World/PreviousWorld map it to camera-relative space. */
@@ -80,8 +70,13 @@ namespace GrassCollision
 	{
 		float4 currentField = SampleCurrentDeformation(mul(World, float4(input.InstanceData1.xyz, 1.0)).xyz);
 		float4 previousField = SamplePreviousDeformation(mul(PreviousWorld, float4(input.InstanceData1.xyz, 1.0)).xyz);
-		ApplySampledDeformation(input, currentPosition, previousPosition, input.InstanceData1.xyz,
-			currentField, previousField, World, PreviousWorld,
-			displacement, previousDisplacement, bendAxis, bendAngle);
+		float instanceUpScale = length(float3(input.InstanceData2.z, input.InstanceData3.z, input.InstanceData3.w));
+		float vertexHeight = abs(input.Position.z * (input.InstanceData4.y * ScaleMask.z + 1.0)) * instanceUpScale;
+		displacement = GetDisplacement(currentPosition, input.InstanceData1.xyz, input.Color.w, vertexHeight,
+			currentField, World, bendAxis, bendAngle);
+		float3 previousBendAxis;
+		float previousBendAngle;
+		previousDisplacement = GetDisplacement(previousPosition, input.InstanceData1.xyz, input.Color.w, vertexHeight,
+			previousField, PreviousWorld, previousBendAxis, previousBendAngle);
 	}
 }

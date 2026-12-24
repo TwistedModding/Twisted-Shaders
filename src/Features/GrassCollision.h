@@ -104,7 +104,7 @@ public:
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
-	/** @brief Vertex shader constants (VS b5) locating the current and previous bend fields. */
+	/** @brief Vertex shader constants (VS b11) locating the current and previous bend fields. */
 	struct alignas(16) VertexData
 	{
 		float2 PosOffset;
@@ -139,6 +139,8 @@ public:
 
 	Texture2D* deformationTextures[2] = {};
 	Texture2D* velocityTextures[2] = {};
+	// One texel per 8x8 field tile, set while the tile bends or compresses grass.
+	Texture2D* deformationTileMask = nullptr;
 	uint currentTextureIndex = 0;
 	bool fieldsFlat = true;
 	winrt::com_ptr<ID3D11SamplerState> deformationSampler;
@@ -166,14 +168,18 @@ public:
 	 * MAX_COLLISIONS_PER_BOUNDING_BOX capsules each.
 	 */
 	void QueueCollisions();
+	/** @brief Uploads queued collision data and updates the collision texture once per frame. */
+	void UpdateCollisionData();
 	/**
-	 * @brief Uploads queued collision data, steps the bend field once per frame and binds it for grass vertex shaders.
+	 * @brief Updates the collision data and binds the bend field for grass vertex shaders.
 	 *
 	 * Called from the grass shader setup geometry hook before every grass draw.
 	 */
 	void Update();
-	/** @brief Binds the bend field constants (b5), the current and previous fields (t100, t101) and their sampler (s15) to the vertex shader stage. */
+	/** @brief Binds the bend field constants (b11), the current and previous fields (t100, t101) and their sampler (s15) to the vertex shader stage. */
 	void BindDeformationResources();
+	/** @brief Binds the field placement (b3) and the active tile mask (t5) to the culling shader. */
+	void BindCullCollisionResources(ID3D11DeviceContext* context) const;
 
 	/** @brief Direction grass leans: the shared wind's, or the engine's when the setting or the feature is off. */
 	[[nodiscard]] float2 GetWindDirection(float2 a_engineDirection) const;
