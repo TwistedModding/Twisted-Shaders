@@ -169,6 +169,17 @@ void VolumetricLighting::RestoreDefaultSettings()
 
 void VolumetricLighting::DataLoaded()
 {
+	auto* cache = globals::shaderCache;
+	if (!cache->IsEnabled() || !cache->IsAsync() || !cache->IsDiskCacheActive() || cache->backgroundCompilation ||
+		!globals::state->enableCShaders || !globals::state->ShaderEnabled(RE::BSShader::Type::ImageSpace) ||
+		(!settings.ExteriorEnabled && !settings.InteriorEnabled))
+		return;
+
+	// Load the shaders before the first dispatch needs them. The engine's compute objects are filled in there.
+	for (auto* shader : { GetOrCreateGenerateCS(nullptr), GetOrCreateRaymarchCS(nullptr), GetOrCreateBlurHCS(nullptr), GetOrCreateBlurVCS(nullptr) }) {
+		if (shader)
+			cache->GetComputeShader(*shader, 0);
+	}
 }
 
 void VolumetricLighting::PostPostLoad()
@@ -197,8 +208,10 @@ void VolumetricLighting::EarlyPrepass()
 	int32_t height = static_cast<int32_t>(globals::game::graphicsState->screenHeight);
 
 	if (width != fullScreenX || height != fullScreenY) {
-		blurHCS = nullptr;
-		blurVCS = nullptr;
+		if (blurHCS && blurHCS->computeShader)
+			blurHCS = nullptr;
+		if (blurVCS && blurVCS->computeShader)
+			blurVCS = nullptr;
 	}
 
 	fullScreenX = width;
@@ -259,6 +272,8 @@ void VolumetricLighting::SetVLQuality(VolumetricLightingDescriptor& descriptor, 
 RE::BSImagespaceShader* VolumetricLighting::CreateShader(const std::string_view& name, const std::string_view& fileName, RE::BSComputeShader* computeShader)
 {
 	auto shader = RE::BSImagespaceShader::Create();
+	if (!shader)
+		return nullptr;
 	shader->shaderType = RE::BSShader::Type::ImageSpace;
 	shader->fxpFilename = fileName.data();
 	shader->name = name.data();
@@ -268,33 +283,37 @@ RE::BSImagespaceShader* VolumetricLighting::CreateShader(const std::string_view&
 	return shader;
 }
 
+namespace
+{
+	RE::BSImagespaceShader* GetOrCreateShader(RE::BSImagespaceShader*& shader, std::string_view name, std::string_view fileName, RE::BSComputeShader* computeShader)
+	{
+		if (!shader)
+			shader = VolumetricLighting::CreateShader(name, fileName, computeShader);
+		else if (!shader->computeShader)
+			shader->computeShader = computeShader;
+		return shader;
+	}
+}
+
 RE::BSImagespaceShader* VolumetricLighting::GetOrCreateGenerateCS(RE::BSComputeShader* computeShader)
 {
 	// Not named after the game's shader: files or cached bytecode of a per-slice version must never run as a one-pass dispatch
-	if (generateCS == nullptr)
-		generateCS = CreateShader("BSImagespaceShaderVolumetricLightingGenerateCS", "ISVolumetricLightingAccumulateCS", computeShader);
-	return generateCS;
+	return GetOrCreateShader(generateCS, "BSImagespaceShaderVolumetricLightingGenerateCS", "ISVolumetricLightingAccumulateCS", computeShader);
 }
 
 RE::BSImagespaceShader* VolumetricLighting::GetOrCreateRaymarchCS(RE::BSComputeShader* computeShader)
 {
-	if (raymarchCS == nullptr)
-		raymarchCS = CreateShader("BSImagespaceShaderVolumetricLightingRaymarchCS", "ISVolumetricLightingRaymarchCS", computeShader);
-	return raymarchCS;
+	return GetOrCreateShader(raymarchCS, "BSImagespaceShaderVolumetricLightingRaymarchCS", "ISVolumetricLightingRaymarchCS", computeShader);
 }
 
 RE::BSImagespaceShader* VolumetricLighting::GetOrCreateBlurHCS(RE::BSComputeShader* computeShader)
 {
-	if (blurHCS == nullptr)
-		blurHCS = CreateShader("BSImagespaceShaderVolumetricLightingBlurHCS", BlurHCSFileName, computeShader);
-	return blurHCS;
+	return GetOrCreateShader(blurHCS, "BSImagespaceShaderVolumetricLightingBlurHCS", BlurHCSFileName, computeShader);
 }
 
 RE::BSImagespaceShader* VolumetricLighting::GetOrCreateBlurVCS(RE::BSComputeShader* computeShader)
 {
-	if (blurVCS == nullptr)
-		blurVCS = CreateShader("BSImagespaceShaderVolumetricLightingBlurVCS", BlurVCSFileName, computeShader);
-	return blurVCS;
+	return GetOrCreateShader(blurVCS, "BSImagespaceShaderVolumetricLightingBlurVCS", BlurVCSFileName, computeShader);
 }
 
 void VolumetricLighting::SetDimensionsCB() const
