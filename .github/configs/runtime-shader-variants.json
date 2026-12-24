@@ -155,6 +155,14 @@
             },
             { "profile": "ps_5_0", "entry": "PSColorGrading", "defines": ["TONEMAP_FUNC=Reinhard"] }
         ],
+        "WaterEffects/ReflectedCausticsClassifyCS.hlsl": [
+            { "entry": "ClassifyMain", "defines": ["WATER_EFFECTS"] },
+            { "entry": "ClassifyMain", "defines": ["WATER_EFFECTS", "TERRAIN_BLENDING"] }
+        ],
+        "WaterEffects/ReflectedCausticsTraceCS.hlsl": [
+            { "entry": "TraceMain", "defines": ["WATER_EFFECTS"] },
+            { "entry": "TraceMain", "defines": ["WATER_EFFECTS", "TERRAIN_BLENDING"] }
+        ],
         "RealRain/DropSkyLight.hlsl": [
             { "profile": "vs_5_0", "defines": [] },
             { "profile": "ps_5_0", "defines": [] }
