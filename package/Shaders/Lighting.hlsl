@@ -2835,10 +2835,6 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #		endif
 #	endif
 
-	// Taken in uniform flow: the glint precompute below runs only where the per-pixel glint density enables it
-	float2 uvOriginal_ddx = ddx(uvOriginal);
-	float2 uvOriginal_ddy = ddy(uvOriginal);
-
 	MaterialProperties material = (MaterialProperties)0;
 
 	material.F0 = 0;
