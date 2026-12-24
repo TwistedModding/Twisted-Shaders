@@ -213,6 +213,8 @@ void EffectManager::RegisterSettings()
 	settingManager.RegisterBoolSetting("EnableLens", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnablePostPassShader", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableProceduralSun", "EFFECT", false, false);
+	settingManager.RegisterBoolSetting("EnableVolumetricClouds", "EFFECT", false, false);
+	settingManager.RegisterBoolSetting("EnableExponentialHeightFog", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableCloudShadows", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableCloudsScattering", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableImageBasedLighting", "EFFECT", false, false);
@@ -377,6 +379,25 @@ void EffectManager::RegisterSettings()
 	settingManager.RegisterTimeOfDaySetting("MotionStretch", "RAIN", 0.28f, 0.0f, 1.0f, 0.01f, true);
 	settingManager.RegisterTimeOfDaySetting("MotionTransparency", "RAIN", 0.1f, 0.0f, 1.0f, 0.01f, true);
 
+	settingManager.RegisterTimeOfDaySetting("Coverage", "VOLUMETRICCLOUDS", 0.45f, 0.f, 1.f, 0.01f, true);
+	settingManager.RegisterTimeOfDaySetting("Density", "VOLUMETRICCLOUDS", 0.75f, 0.f, 2.f, 0.01f, true);
+	settingManager.RegisterTimeOfDaySetting("BaseHeight", "VOLUMETRICCLOUDS", 550.f, 100.f, 3000.f, 10.f, true);
+	settingManager.RegisterTimeOfDaySetting("Thickness", "VOLUMETRICCLOUDS", 1600.f, 200.f, 4000.f, 10.f, true);
+	settingManager.RegisterTimeOfDaySetting("TopExpansion", "VOLUMETRICCLOUDS", 0.f, 0.f, 1.f, 0.01f, true);
+	settingManager.RegisterTimeOfDaySetting("MiddleDensity", "VOLUMETRICCLOUDS", 0.005f, 0.f, 0.1f, 0.001f, true);
+	settingManager.RegisterTimeOfDaySetting("CirrusDensity", "VOLUMETRICCLOUDS", 0.5f, 0.f, 2.f, 0.01f, true);
+	settingManager.RegisterTimeOfDaySetting("WindSpeed", "VOLUMETRICCLOUDS", 5.f, 0.f, 50.f, 0.1f, true);
+	settingManager.RegisterTimeOfDaySetting("Brightness", "VOLUMETRICCLOUDS", 1.f, 0.f, 5.f, 0.01f, true);
+	settingManager.RegisterTimeOfDaySetting("AmbientStrength", "VOLUMETRICCLOUDS", 1.f, 0.f, 3.f, 0.01f, true);
+	settingManager.RegisterColorTimeOfDaySetting("ColorFilter", "VOLUMETRICCLOUDS", { 1.f, 1.f, 1.f }, true);
+
+	settingManager.RegisterTimeOfDaySetting("FogDensity", "EXPONENTIALHEIGHTFOG", 0.005f, 0.f, 1.f, 0.001f, true);
+	settingManager.RegisterTimeOfDaySetting("FogHeight", "EXPONENTIALHEIGHTFOG", 0.f, -22000.f, 22000.f, 100.f, true);
+	settingManager.RegisterTimeOfDaySetting("FogHeightFalloff", "EXPONENTIALHEIGHTFOG", 0.2f, 0.001f, 2.f, 0.001f, true);
+	settingManager.RegisterTimeOfDaySetting("StartDistance", "EXPONENTIALHEIGHTFOG", 0.f, 0.f, 100000.f, 10.f, true);
+	settingManager.RegisterTimeOfDaySetting("WeatherColorAmount", "EXPONENTIALHEIGHTFOG", 0.85f, 0.f, 1.f, 0.01f, true);
+	settingManager.RegisterTimeOfDaySetting("DirectionalInscattering", "EXPONENTIALHEIGHTFOG", 0.5f, 0.f, 10.f, 0.01f, true);
+
 	settingManager.RegisterTimeOfDaySetting("Amount", "CLOUDSHADOWS", 0.5f, 0.0f, 4.0f, 0.01f, true);
 
 	settingManager.RegisterTimeOfDaySetting("Intensity", "GAMEVOLUMETRICRAYS", 1.0f, 0.0f, 1000.0f, 0.01f, true);
@@ -402,6 +423,8 @@ void EffectManager::RegisterSettings()
 	settingManager.SetCategoryDependency("LENS", "EnableLens", "EFFECT");
 	settingManager.SetCategoryDependency("ADAPTATION", "EnableAdaptation", "EFFECT");
 	settingManager.SetCategoryDependency("PROCEDURALSUN", "EnableProceduralSun", "EFFECT");
+	settingManager.SetCategoryDependency("VOLUMETRICCLOUDS", "EnableVolumetricClouds", "EFFECT");
+	settingManager.SetCategoryDependency("EXPONENTIALHEIGHTFOG", "EnableExponentialHeightFog", "EFFECT");
 	settingManager.SetCategoryDependency("CLOUDSHADOWS", "EnableCloudShadows", "EFFECT");
 	settingManager.SetCategoryDependency("SKYSCATTERING", "EnableCloudsScattering", "EFFECT");
 	settingManager.SetCategoryDependency("IMAGEBASEDLIGHTING", "EnableImageBasedLighting", "EFFECT");
@@ -416,6 +439,8 @@ void EffectManager::RegisterSettings()
 
 	settingManager.SetCategoryExteriorOnly("RAIN", true);
 	settingManager.SetCategoryExteriorOnly("SKYLIGHTING", true);
+	settingManager.SetCategoryExteriorOnly("VOLUMETRICCLOUDS", true);
+	settingManager.SetCategoryExteriorOnly("EXPONENTIALHEIGHTFOG", true);
 	settingManager.SetCategoryExteriorOnly("CLOUDSHADOWS", true);
 	settingManager.SetCategoryExteriorOnly("IMAGEBASEDLIGHTING", true);
 	settingManager.SetCategoryExteriorOnly("VOLUMETRICRAYS", true);

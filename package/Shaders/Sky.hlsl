@@ -43,7 +43,7 @@ bool IsProceduralSunActive()
 /** @brief True when Physical Sky replaces the vanilla cloud layers, which then draw nothing. */
 bool AreVanillaCloudsHidden()
 {
-	return SharedData::physSkyData.enabled && !SharedData::physSkyData.enableVanillaClouds;
+	return (SharedData::physSkyData.enabled || SharedData::physSkyData.enableVolumetricClouds) && !SharedData::physSkyData.enableVanillaClouds;
 }
 #endif
 
@@ -868,6 +868,18 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 #		endif
 	}
+#		if defined(EFFECTS11) && !defined(CLOUDS) && !defined(MOONMASK) && !defined(OCCLUSION)
+	else if (SharedData::physSkyData.enableVolumetricClouds && (inReflection || !SharedData::PostWaterComposite)) {
+		// The dome receives cloud radiance once. Celestial layers only transmit through it.
+		const float2 uv = input.Position.xy * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+		const float3 direction = normalize(input.WorldPosition.xyz);
+#			if defined(DITHER) && !defined(TEX)
+		psout.Color.rgb = inReflection ? PhysSky::CompositeVolumetricCloudsCube(psout.Color.rgb, direction, PhysSky::SampSv) : PhysSky::CompositeVolumetricCloudsUv(psout.Color.rgb, uv, PhysSky::SampSv);
+#			else
+		psout.Color.rgb = inReflection ? ColorManagement::SceneColor::ScaleByLinear(psout.Color.rgb, PhysSky::TexVolCubeTr.SampleLevel(PhysSky::SampSv, direction, 0)) : PhysSky::ApplyVolumetricCloudTransmittanceUv(psout.Color.rgb, uv, PhysSky::SampSv);
+#			endif
+	}
+#		endif
 #	endif
 
 #	if defined(EXP_HEIGHT_FOG)

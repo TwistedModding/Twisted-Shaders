@@ -292,10 +292,10 @@ PS_OUTPUT main(PS_INPUT input)
 #			endif
 
 #			if defined(PHYSICAL_SKY)
-		if (SharedData::physSkyData.enabled) {
+		if (SharedData::physSkyData.enabled)
 			diffuseColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+		if (SharedData::physSkyData.enableVolumetricClouds)
 			diffuseColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampShadowMaskSampler, true);
-		}
 #			endif
 	}
 
@@ -346,10 +346,10 @@ PS_OUTPUT main(PS_INPUT input)
 #			endif
 
 #			if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled) {
+	if (SharedData::physSkyData.enabled)
 		diffuseColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+	if (SharedData::physSkyData.enableVolumetricClouds)
 		diffuseColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampShadowMaskSampler, true);
-	}
 #			endif
 
 	diffuseColor += directionalAmbientColor;

@@ -189,7 +189,9 @@ namespace GrassInstance
 #	endif
 #	if defined(PHYSICAL_SKY)
 		if (SharedData::physSkyData.enabled)
-			attenuation *= PhysSky::SampleDirLightTr(linearClamp) * PhysSky::GetDirlightTransmittance(eyeRel + cameraPos, linearClamp, true);
+			attenuation *= PhysSky::SampleDirLightTr(linearClamp);
+		if (SharedData::physSkyData.enableVolumetricClouds)
+			attenuation *= PhysSky::GetDirlightTransmittance(eyeRel + cameraPos, linearClamp, true);
 #	endif
 #	if !defined(LOD_SHADOWS)
 		// LOD Shadows needs the main view, which PerFrame may not hold here, so the pixel shader applies it.

@@ -314,7 +314,7 @@ void ViewAtmosphere::Render()
 	auto& lights = globals::features::lightLimitFix;
 	auto& cubemaps = globals::features::dynamicCubemaps;
 	auto* environment = cubemaps.loaded && cubemaps.cubemapValid[0] && cubemaps.envTextureBC6H ? cubemaps.envTextureBC6H->srv.get() : nullptr;
-	const bool localLights = data.flags.y && fog.settings.volumetricFogEnabled && lights.loaded && lights.lights && lights.lightGrid && lights.lightIndexList;
+	const bool localLights = data.flags.y && fog.RenderSettings().volumetricFogEnabled && lights.loaded && lights.lights && lights.lightGrid && lights.lightIndexList;
 	const bool localShadows = localLights && lights.IsLocalShadowCacheActive() && lights.localShadowBuffer && lights.localShadowCache;
 	auto [engineShadows, engineShadowCB] = PrepareLocalShadows(localLights);
 	const bool useIBL = data.flags.y && ibl.loaded && ibl.settings.EnableIBL && !ibl.IsDisabledForCurrentScene() && ibl.envIBLTexture && ibl.skyIBLTexture;
@@ -603,7 +603,7 @@ bool ViewAtmosphere::CompositeEnabled()
 		return false;
 	const auto& sky = globals::features::physicalSky;
 	const auto& fog = globals::features::exponentialHeightFog;
-	if (!(sky.loaded && sky.cbData.enabled) && !(fog.loaded && fog.settings.enabled))
+	if (!(sky.loaded && sky.HasSkyOrClouds()) && !fog.IsActive())
 		return false;
 	if (!mediumShaderRequested) {
 		mediumShaderRequested = true;
@@ -656,7 +656,7 @@ void ViewAtmosphere::CompositeAfterWater()
 	ID3D11Buffer* sharedBuffers[] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 	context->CSSetConstantBuffers(5, 2, sharedBuffers);
 	auto& sky = globals::features::physicalSky;
-	if (sky.loaded && sky.cbData.enabled && sky.cbData.enableVolumetricClouds)
+	if (sky.loaded && sky.cbData.enableVolumetricClouds)
 		sky.RenderVolumetricClouds(PhysicalSky::VolumetricCloudPass::kMainViewAndCubemap);
 
 	const std::array<uint32_t, 7> inheritedSlots = { 19, 22, 31, 76, 77, 78, 79 };

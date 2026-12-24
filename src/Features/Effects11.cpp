@@ -1175,6 +1175,8 @@ void Effects11::DrawVolumetricRays()
 
 	if (!raymarchVolumetricRaysPS) {
 		std::vector<std::pair<const char*, const char*>> defines;
+		if (Feature::FindFeatureByShortName("PhysicalSky"))
+			defines.push_back({ "PHYSICAL_SKY", nullptr });
 		if (globals::features::cloudShadows.loaded)
 			defines.push_back({ "CLOUD_SHADOWS", nullptr });
 		if (globals::features::terrainShadows.loaded)
@@ -1383,6 +1385,8 @@ bool Effects11::EnsureSunRaysResources(uint32_t a_width, uint32_t a_height)
 		if (a_shader)
 			return true;
 		std::vector<std::pair<const char*, const char*>> defines = { { a_mode, nullptr } };
+		if (Feature::FindFeatureByShortName("PhysicalSky") && std::string_view(a_mode) == "MASK")
+			defines.push_back({ "PHYSICAL_SKY", nullptr });
 		if (a_cloudShadows)
 			defines.push_back({ "CLOUD_SHADOWS", nullptr });
 		a_shader = static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\SunRaysPS.hlsl", defines, "ps_5_0"));

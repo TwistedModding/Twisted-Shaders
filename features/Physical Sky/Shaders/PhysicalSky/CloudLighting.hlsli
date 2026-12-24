@@ -8,10 +8,19 @@ float CloudLightProbeJitter(float2 positionMeters)
 	return frac((seed.y + seed.x + scramble * 2.0) * (scramble + seed.x));
 }
 
+// The preset already draws a solar halo. Roll off only the narrow forward lobe.
+float CloudDiscPhase(float phase)
+{
+	if (!UseEffects11CloudLighting())
+		return phase;
+	const float peak = max(phase - 0.25, 0.0);
+	return min(phase, 0.25) + peak / (1.0 + 1.5 * peak);
+}
+
 // Jendersie and d'Eon, An Approximate Mie Scattering Function (2023).
 float CloudLowPhase(float3 viewDir)
 {
-	return SampleLightDiscPhase(viewDir, CloudDisc(), CloudDiskIndex()).x;
+	return CloudDiscPhase(SampleLightDiscPhase(viewDir, CloudDisc(), CloudDiskIndex()).x);
 }
 
 #if defined(CLOUD_MAIN_DISPATCH) || defined(CLOUD_VOXEL_VIEW)
@@ -39,7 +48,7 @@ float ApplyCloudForwardPeakOcclusion(float phase)
 	static const float kPeakWidth = 0.08726646;  // 5 deg past the disc edge
 	const uint index = CloudDiskIndex();
 	const float edgeCosine = cos(SharedData::physSkyData.diskAngularRadius[index] + kPeakWidth);
-	const float peakFloor = lerp(DISK_PHASE_ISOTROPIC.x, SampleDiskPhase(edgeCosine, index).x, CloudDisc().w);
+	const float peakFloor = CloudDiscPhase(lerp(DISK_PHASE_ISOTROPIC.x, SampleDiskPhase(edgeCosine, index).x, CloudDisc().w));
 	[branch] if (phase > peakFloor) return lerp(peakFloor, phase, GetCloudLightScreenVisibility());
 #endif
 	return phase;
@@ -47,7 +56,7 @@ float ApplyCloudForwardPeakOcclusion(float phase)
 
 float CloudCirrusPhase(float3 viewDir)
 {
-	return SampleLightDiscPhase(viewDir, CloudDisc(), CloudDiskIndex()).y;
+	return CloudDiscPhase(SampleLightDiscPhase(viewDir, CloudDisc(), CloudDiskIndex()).y);
 }
 
 struct CloudAmbient

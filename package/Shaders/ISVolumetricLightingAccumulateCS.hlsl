@@ -130,7 +130,7 @@ float GetScattering(float3 positionWS, float shadowContribution)
 #	endif
 
 #	if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled)
+	if (SharedData::physSkyData.enableVolumetricClouds)
 		shadowContribution *= PhysSky::GetDirlightTransmittance(positionWS + PosAdjust, ShadowmapSampler, true).x;
 #	endif
 

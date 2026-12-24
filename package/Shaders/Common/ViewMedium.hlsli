@@ -47,7 +47,7 @@ namespace ViewMedium
 		ViewAtmosphere::Medium medium = SampleHeightMedium(position, screenUV, samplerState);
 
 #ifdef PHYSICAL_SKY
-		if (!SharedData::physSkyData.enabled || !SharedData::physSkyData.enableVolumetricClouds)
+		if (!SharedData::physSkyData.enableVolumetricClouds)
 			return medium;
 		const float2 uv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUV);
 		uint2 dimensions;

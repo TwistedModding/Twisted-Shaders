@@ -77,7 +77,7 @@ float SampleDirectionalWorldShadow(float3 positionWS)
 
 	float worldShadow = ShadowSampling::GetWorldShadow(positionWS, FrameBuffer::CameraPosAdjust.xyz);
 #if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled)
+	if (SharedData::physSkyData.enableVolumetricClouds)
 		worldShadow *= dot(PhysSky::GetDirlightTransmittance(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler, true), 1.0f.xxx / 3.0f);
 #endif
 	return worldShadow;

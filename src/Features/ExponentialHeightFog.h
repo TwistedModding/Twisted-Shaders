@@ -27,6 +27,7 @@ public:
 
 	/** @brief Draws the ImGui settings UI for fog parameters and volumetric fog options. */
 	virtual void DrawSettings() override;
+	void Reset() override;
 	/** @brief Creates samplers and the volumetric fog constant buffer. */
 	virtual void SetupResources() override;
 	/** @brief Releases all cached volumetric fog compute shaders so they can be recompiled. */
@@ -91,8 +92,9 @@ public:
 	bool disableInWorldMap = kDefaultDisableInWorldMap;
 
 	Settings GetCommonBufferData() const;
+	const Settings& RenderSettings() const;
 	/** @brief Reports whether height fog contributes in the current scene. */
-	bool IsActive() const { return loaded && settings.enabled && !IsSuppressed() && !IsHiddenInWorldMap(); }
+	bool IsActive() const { return loaded && RenderSettings().enabled && !IsHiddenInWorldMap(); }
 
 private:
 	struct VolumetricFogCB
@@ -112,8 +114,7 @@ private:
 	};
 	STATIC_ASSERT_ALIGNAS_16(VolumetricFogCB);
 
-	/** @brief Shaders see height fog as disabled: an ENB preset replaces it without handing it back to CS, or the flat world map is open. */
-	bool IsSuppressed() const;
+	Settings effects11Settings;
 	/** @brief The world map is open and the user chose not to draw height fog there. Accumulation is unaffected. */
 	bool IsHiddenInWorldMap() const;
 	void EnsureVolumetricResources();

@@ -14,6 +14,7 @@
 #include "CloudShadows.h"
 #include "Deferred.h"
 #include "Effects11.h"
+#include "Effects11/SettingManager.h"
 #include "Features/ViewAtmosphere.h"
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
@@ -622,19 +623,72 @@ void PhysicalSky::Settings::ApplyAerosolOptics()
 	aerosolPhaseG = optics.phaseG;
 }
 
+void PhysicalSky::UpdateEffects11Clouds()
+{
+	auto& effects = globals::features::effects11;
+	useEffects11Clouds = false;
+	if (PostProcessingMode::Get() != PostProcessingMode::Mode::Effects11 || !effects.IsActive() || IsCurrentCellInterior())
+		return;
+	effects.CheckCommonData();
+	auto& manager = SettingManager::GetSingleton();
+	if (!effects.OwnsFeature(E11Handoff::Feature::PhysicalSky) || !manager.GetValue<bool>("EnableVolumetricClouds", "EFFECT"))
+		return;
+
+	const auto value = [&](std::string_view key) { return manager.GetInterpolatedTimeOfDayValue(key, "VOLUMETRICCLOUDS"); };
+	auto& layer = effects11Layer;
+	layer.low.densityScale = value("Density");
+	layer.middle.densityScale = value("MiddleDensity");
+	layer.cirrus.densityScale = value("CirrusDensity");
+	if (layer.low.densityScale <= 0.f && layer.middle.densityScale <= 0.f && layer.cirrus.densityScale <= 0.f)
+		return;
+
+	useEffects11Clouds = true;
+	layer.low.curvatureRadius = 1000.f;
+	layer.low.ndfAltitudeOffset = value("BaseHeight");
+	layer.low.ndfAltitudeScale = value("Thickness");
+	layer.low.topExpansionScale = value("TopExpansion");
+	layer.middle.enabled = true;
+	layer.middle.altitude = layer.low.ndfAltitudeOffset + layer.low.ndfAltitudeScale + 500.f;
+	layer.cirrus.uvSize = 4.f;
+	layer.lighting.brightness = value("Brightness");
+	layer.lighting.ambientStrength = value("AmbientStrength");
+	layer.wind.lowVelocity.x = value("WindSpeed");
+	layer.wind.highVelocity.x = layer.wind.lowVelocity.x * 2.f;
+
+	// Move the noise thresholds continuously so weather fronts grow in place.
+	const float coverage = std::clamp(value("Coverage"), 0.f, 1.f);
+	auto& map = effects11Map.procedural.parameters;
+	map.primary.range = { std::lerp(.45f, -.85f, coverage), std::lerp(1.f, .1f, coverage), 0.f, std::min(coverage * 4.f, std::lerp(.55f, 1.f, coverage)) };
+	map.secondary.range = { -.2f, .8f, std::max(coverage - .5f, 0.f), coverage * .8f };
+}
+
 bool PhysicalSky::IsActive() const
 {
-	// Needs Linear Lighting, which only Post Processing mode runs. Interiors run only when forced on.
-	return loaded && settings.enabled && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing &&
+	if (!loaded)
+		return false;
+	if (PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11) {
+		const auto& effects = globals::features::effects11;
+		return !IsCurrentCellInterior() && VolumetricCloudsEnabled() &&
+		       (useEffects11Clouds || (effects.enableEffect && effects.IsHandedOff(E11Handoff::Feature::PhysicalSky) && settings.enabled));
+	}
+	return settings.enabled && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing &&
 	       (settings.forceEnableAllInteriorCells || !IsCurrentCellInterior());
 }
 
 void PhysicalSky::DrawSettings()
 {
+	if (PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11) {
+		if (globals::features::effects11.IsHandedOff(E11Handoff::Feature::PhysicalSky)) {
+			ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.enabled);
+			SettingsClouds();
+		} else {
+			Util::Text::WrappedSecondary("%s", T(TKEY("effects11_clouds"), "Edit volumetric cloud weather in Effects 11 under Sky. Physical Sky supplies the rendering quality settings. Sky Sync must be enabled."));
+			DrawCloudQualitySection();
+		}
+		return;
+	}
 	const Util::LockedSection modeLock(PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing,
-		globals::features::effects11.OwnsFeature(E11Handoff::Feature::PhysicalSky) ?
-			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
-			T(TKEY("requires_post_processing"), "Physical Sky requires Post Processing mode, which runs Linear Lighting. Select Post Processing on the Post Processing page."));
+		T(TKEY("requires_post_processing"), "Physical Sky requires Post Processing mode, which runs Linear Lighting. Select Post Processing on the Post Processing page."));
 
 	if (SceneWidgetInterceptor::IsArmed())
 		ImGui::TextWrapped("%s", T(TKEY("scene_settings_hint"), "Scene settings control sunlight, atmosphere and the cloud weather: coverage, altitude, shape, motion, lighting and cirrus. Map source, noise and rendering quality stay global and are hidden while editing a scene. Interior settings require Physical Sky to be enabled for interiors."));
@@ -1331,8 +1385,8 @@ void PhysicalSky::DrawCloudWeatherPreview(bool middle, bool standalone)
 		}
 	}
 	if (standalone || showCloudWeatherPreview[layer]) {
-		const auto& live = globals::features::physicalSky;
-		if (!loaded || !live.cbData.enabled || !live.settings.enableVolumetricClouds || (middle && !live.settings.cloudLayer.middle.enabled)) {
+		auto& live = globals::features::physicalSky;
+		if (!loaded || !live.cbData.enableVolumetricClouds || (middle && !live.RenderLayer().middle.enabled)) {
 			Util::Text::WrappedSecondary("%s", T(TKEY("cloud_preview_inactive"), "Enable this cloud layer in the active scene to generate its live weather map."));
 		} else {
 			const char* channels[] = {
@@ -1350,7 +1404,7 @@ void PhysicalSky::DrawCloudWeatherPreview(bool middle, bool standalone)
 				Util::Text::WrappedSecondary("%s", middle ? T(TKEY("cloud_preview_middle_type_legend"), "Black: altostratus (As); white: altocumulus (Ac)") : T(TKEY("cloud_preview_low_type_legend"), "Black to white: increasing cloud type at the top"));
 			else
 				Util::Text::WrappedSecondary("%s", T(TKEY("cloud_preview_height_legend"), "Black: layer base; white: top of the layer's height range"));
-			const auto maps = ndfManager.GetNdf(live.settings.cloudMap, ndfTexManager);
+			const auto maps = ndfManager.GetNdf(live.RenderMap(), ndfTexManager);
 			const auto* id = standalone ? (middle ? "middleWeatherWindow" : "lowWeatherWindow") : (middle ? "middleWeatherInline" : "lowWeatherInline");
 			ID3D11ShaderResourceView* source = middle ? midCloudMapManager.Weather() : channel >= 2 ? maps.height :
 			                                                                                          maps.modeling;
@@ -1965,7 +2019,7 @@ void PhysicalSky::UpdateShaders()
 		CompileShaders();
 		baseShadersQueued = true;
 	}
-	if (!volumetricShadersQueued && IsActive() && settings.enableVolumetricClouds) {
+	if (!volumetricShadersQueued && IsActive() && VolumetricCloudsEnabled()) {
 		CompileVolumetricShaders();
 		volumetricShadersQueued = true;
 	}
@@ -2004,7 +2058,7 @@ bool PhysicalSky::ShadersOK()
 	// dispatch, so readiness is a property of the generation shaders. The render
 	// path still verifies every texture before binding.
 	const bool ndfReady = (ndfManager.texHeight && ndfManager.texModeling && ndfManager.generatorProgram && ndfManager.noiseProgram);
-	const bool cirrusMapsReady = !settings.cloudLayer.cirrus.enabled || cirrusMapManager.ShadersReady(settings.cloudLayer.cirrus);
+	const bool cirrusMapsReady = !RenderLayer().cirrus.enabled || cirrusMapManager.ShadersReady(RenderLayer().cirrus);
 	const bool ambientShadersOk = settings.cloudAmbientSHOnly ||
 	                              (csCloudAmbientLighting && csCloudAmbientDensity && csCloudAmbientBoundary && csCloudAmbientSweep &&
 									  csCloudAmbientSweepFar && csCloudAmbientProject && csCloudAmbientLayout && csCloudAmbientView &&
@@ -2012,8 +2066,9 @@ bool PhysicalSky::ShadersOK()
 	const bool reconstructionShadersOk = csVolFilter &&
 	                                     (settings.cloudFastReconstruction ? csVolReprojectFast && csVolFilterWideFast :
 																			 csVolReproject && csVolFilterWide);
+	const bool weatherShadersOk = csVolMainWeather && csVolShadowWeather && csVolShadowColumns && csCloudShadowMeanWeather;
 	bool volumetricShadersOk = !VolumetricCloudsEnabled() ||
-	                           (vsCloudBoundary && psCloudBoundary && texCloudBoundary && cloudBoundaryCB && cloudBoundaryIndices && cloudBoundaryBlend && cloudBoundaryRasterizer && cloudBoundaryDepth &&
+	                           (weatherShadersOk && vsCloudBoundary && psCloudBoundary && texCloudBoundary && cloudBoundaryCB && cloudBoundaryIndices && cloudBoundaryBlend && cloudBoundaryRasterizer && cloudBoundaryDepth &&
 								   csCloudHeightBounds && csCloudHeightBoundsReduce && texCloudHeightBounds && texCloudHeightBoundsTiles && texCloudWeatherBounds &&
 								   ambientShadersOk && cloudAmbientVolumeCB && reconstructionShadersOk &&
 								   csVolMainView && csUpperView && csUpperSunDepth && texUpperSunDepth && csVolMainWithoutStorm && csVolMainSingleVolcanic && csStormTiles && texStormTiles && csVolCubeReproject && csVolShadowVolume && csVolShadowResample && texShadowVolumeRaw && texShadowVolumeHistory && csCloudShadowMean && csCloudShadowMeanVolcanic && texCloudShadowMean && csVolCubemap && csVolCubemapUpper && cloudReflectionLower && csVolAmbientSH && csCloudAmbientReduce && texVolCloudAmbientSH && texCloudAmbientPartial &&
@@ -2039,6 +2094,7 @@ bool PhysicalSky::SetLocalCloudState(const LocalNdfState& state)
 
 void PhysicalSky::Reset()
 {
+	UpdateEffects11Clouds();
 	UpdateShaders();
 	const auto worldspaceID = GetCurrentWorldspaceEditorID();
 	if (cloudAmbientWorldspace != worldspaceID) {
@@ -2055,8 +2111,9 @@ void PhysicalSky::Reset()
 	const bool volumetricCloudsActive = volumetricCloudsWanted && EnsureVolumetricScreenResources();
 	voxelCloudManager.Update(settings.voxelClouds, worldspaceID, volumetricCloudsActive);
 	if (volumetricCloudsActive)
-		localNdfManager.Update(settings.cloudMap, ndfTexManager, worldspaceID);
-	const float2 lowAltitudeRange = settings.cloudLayer.low.GetNdfAltitudeRangeKm();
+		localNdfManager.Update(RenderMap(), ndfTexManager, worldspaceID);
+	const auto& layer = RenderLayer();
+	const float2 lowAltitudeRange = layer.low.GetNdfAltitudeRangeKm();
 	const auto localAltitude = localNdfManager.GetAltitude();
 	float lowCloudBaseKm = localAltitude.y > 0.f ? std::min(lowAltitudeRange.x, localAltitude.x * 0.001f) : lowAltitudeRange.x;
 	float lowCloudTopKm = localAltitude.y > 0.f ? std::max(lowAltitudeRange.y, (localAltitude.x + localAltitude.y) * 0.001f) : lowAltitudeRange.y;
@@ -2070,20 +2127,21 @@ void PhysicalSky::Reset()
 		lowCloudBaseKm = std::min(lowCloudBaseKm, voxelAltitude.x * 0.001f);
 		lowCloudTopKm = std::max(lowCloudTopKm, voxelAltitude.y * 0.001f);
 	}
-	if (settings.cloudLayer.middle.enabled) {
-		const auto altitude = settings.cloudLayer.middle.GetAltitudeRange();
+	if (layer.middle.enabled) {
+		const auto altitude = layer.middle.GetAltitudeRange();
 		lowCloudBaseKm = std::min(lowCloudBaseKm, altitude.x * .001f);
 		lowCloudTopKm = std::max(lowCloudTopKm, altitude.y * .001f);
 	}
-	const float traceBottomKm = settings.cloudLayer.cirrus.enabled ? std::min(lowCloudBaseKm, settings.cloudLayer.cirrus.GetAltitudeKm()) : lowCloudBaseKm;
-	const float traceTopKm = settings.cloudLayer.cirrus.enabled ? std::max(lowCloudTopKm, settings.cloudLayer.cirrus.GetAltitudeKm()) : lowCloudTopKm;
-	const float shadowBottomKm = settings.cloudLayer.low.GetShadowBottomKm(lowCloudBaseKm, settings.shadowVolumeRange, kShadowVolW);
+	const float traceBottomKm = layer.cirrus.enabled ? std::min(lowCloudBaseKm, layer.cirrus.GetAltitudeKm()) : lowCloudBaseKm;
+	const float traceTopKm = layer.cirrus.enabled ? std::max(lowCloudTopKm, layer.cirrus.GetAltitudeKm()) : lowCloudTopKm;
+	const float shadowBottomKm = layer.low.GetShadowBottomKm(lowCloudBaseKm, settings.shadowVolumeRange, kShadowVolW);
 	const float lowCloudThicknessKm = lowCloudTopKm - shadowBottomKm;
 	auto& skySync = globals::features::skySync;
 	skySync.workingLightColors = std::nullopt;
 
 	auto& linearLighting = globals::features::linearLighting;
 
+	const bool cloudsOnly = PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11;
 	bool allGood = IsActive() && ShadersOK() && skySync.loaded && skySync.settings.Enabled;
 
 	// check worldspace
@@ -2154,8 +2212,11 @@ void PhysicalSky::Reset()
 	// Moonlight never drops below Sky Sync's New Moon Intensity, as the vanilla moonlight it replaces does.
 	// A moon with no direction this frame (hidden) lights nothing.
 	const float newMoonFloor = std::isfinite(skySync.settings.NewMoonIntensity) ? std::clamp(skySync.settings.NewMoonIntensity, 0.f, 1.f) : 0.f;
-	const float3 masserLight = sRGBToWorkingGamut(settings.masserColor) * std::max(moonPhotometry[0].phase, newMoonFloor);
-	const float3 secundaLight = sRGBToWorkingGamut(settings.secundaColor) * std::max(moonPhotometry[1].phase, newMoonFloor);
+	const float3 tint = useEffects11Clouds ?
+	                        SettingManager::GetSingleton().GetInterpolatedColorTimeOfDayValue("ColorFilter", "VOLUMETRICCLOUDS") :
+	                        float3(1.f);
+	const float3 masserLight = sRGBToWorkingGamut(settings.masserColor * tint) * std::max(moonPhotometry[0].phase, newMoonFloor);
+	const float3 secundaLight = sRGBToWorkingGamut(settings.secundaColor * tint) * std::max(moonPhotometry[1].phase, newMoonFloor);
 
 	if (cbData.zBottom != zBottom)
 		cloudAmbientValid = false;
@@ -2167,7 +2228,7 @@ void PhysicalSky::Reset()
 		.frameDim = dynres,
 		.rcpFrameDim = float2(1.0f) / dynres,
 		.sunDir = { sunDir.x, sunDir.y, sunDir.z },
-		.sunlightColor = sRGBToWorkingGamut(settings.sunlightColor),
+		.sunlightColor = sRGBToWorkingGamut(settings.sunlightColor * tint),
 		.trMix = settings.trMix,
 		.masserDir = { masserDir.x, masserDir.y, masserDir.z },
 		.apLumMix = settings.apLumMix,
@@ -2175,8 +2236,8 @@ void PhysicalSky::Reset()
 		.apTrMix = settings.apTrMix,
 		.secundaDir = { secundaDir.x, secundaDir.y, secundaDir.z },
 		.secundaColor = secundaDir.SqrLength() > 0.f ? secundaLight : float3(0.f),
-		.enabled = allGood,
-		.directionalLightEnabled = skySync.active,
+		.enabled = !cloudsOnly,
+		.directionalLightEnabled = !cloudsOnly && skySync.active,
 		.vanillaMix = settings.vanillaMix,
 		.zBottom = zBottom,
 		.rPlanet = planetRadiusKm / Util::Units::GAME_UNIT_TO_KM,
@@ -2195,7 +2256,7 @@ void PhysicalSky::Reset()
 		.ozoneAltitude = settings.ozoneAltitude / Util::Units::GAME_UNIT_TO_KM,
 		.ozoneThickness = settings.ozoneThickness / Util::Units::GAME_UNIT_TO_KM,
 		.ozoneAbsorption = (wideGamut ? settings.ozoneAbsorptionAP1 : settings.ozoneAbsorption) * 1e-3f * Util::Units::GAME_UNIT_TO_KM,
-		.enableVanillaClouds = settings.enableVanillaClouds ? 1u : 0u,
+		.enableVanillaClouds = !useEffects11Clouds && settings.enableVanillaClouds ? 1u : 0u,
 		.cloudRelightMix = settings.cloudRelightMix,
 		.cloudOriginalMix = settings.cloudOriginalMix,
 		.silverLiningMix = settings.silverLiningMix,
@@ -2204,7 +2265,7 @@ void PhysicalSky::Reset()
 		.shadowVolumeRange = settings.shadowVolumeRange / Util::Units::GAME_UNIT_TO_KM,
 		.lowestCloudAltitude = traceBottomKm / Util::Units::GAME_UNIT_TO_KM,
 		.highestCloudAltitude = traceTopKm / Util::Units::GAME_UNIT_TO_KM,
-		.volCloudScatter = float3(std::max(settings.cloudLayer.lighting.sunExtinction, 0.f) * Util::Units::GAME_UNIT_TO_M),
+		.volCloudScatter = float3(std::max(layer.lighting.sunExtinction, 0.f) * Util::Units::GAME_UNIT_TO_M),
 		.volCloudUseSun = 0u,
 		.volCloudAbsorption = float3(0.f),
 		.volCloudLowBottom = shadowBottomKm / Util::Units::GAME_UNIT_TO_KM,
@@ -2222,7 +2283,7 @@ void PhysicalSky::Reset()
 	cbData.lightningColorIntensity.y = lightningColor.y;
 	cbData.lightningColorIntensity.z = lightningColor.z;
 
-	if (settings.overrideDirLight && skySync.active) {
+	if (settings.overrideDirLight && cbData.directionalLightEnabled) {
 		const float pbrCompensationMult = linearLighting.IsLinearLightingActive() ? 1.0f : RE::NI_PI;  // Colors should match PBR values when not using linear lighting
 		auto LightConvFn = [pbrCompensationMult](float3 color) {
 			color /= pbrCompensationMult;
@@ -2313,7 +2374,7 @@ void PhysicalSky::Reset()
 
 void PhysicalSky::EarlyPrepass()
 {
-	if (cbData.enabled) {
+	if (HasSkyOrClouds()) {
 		UpdateDiskPhaseLut();
 		GenerateLuts();
 	}
@@ -2321,7 +2382,7 @@ void PhysicalSky::EarlyPrepass()
 
 void PhysicalSky::ReflectionsPrepass()
 {
-	if (cbData.enabled) {
+	if (HasSkyOrClouds()) {
 		auto* phaseSrv = texDiskPhaseLut->srv.get();
 		globals::d3d::context->PSSetShaderResources(106, 1, &phaseSrv);
 		auto* lightningReflection = texLightningCubeLum ? texLightningCubeLum->srv.get() : nullptr;
@@ -2385,7 +2446,7 @@ void PhysicalSky::Prepass()
 			cloudCrossSectionDirty = true;
 		}
 	}
-	if (cbData.enabled) {
+	if (HasSkyOrClouds()) {
 		auto* phaseSrv = texDiskPhaseLut->srv.get();
 		globals::d3d::context->PSSetShaderResources(106, 1, &phaseSrv);
 		const bool renderVolumetricClouds = VolumetricCloudsEnabled() && ShadersOK();
@@ -2398,16 +2459,18 @@ void PhysicalSky::Prepass()
 			if (cameraDx * cameraDx + cameraDy * cameraDy > 32.f * 32.f)
 				cloudCrossSectionDirty = true;
 
-			auto historyCloudMap = nlohmann::json(settings.cloudMap);
+			const auto& layer = RenderLayer();
+			const auto& map = RenderMap();
+			auto historyCloudMap = nlohmann::json(map);
 			historyCloudMap.erase("localCloud");
 			const auto cloudSettingsKey = nlohmann::json{
 				{ "map", historyCloudMap },
 				{ "skipShapeNoise", settings.cloudNoise.skipShapeNoise },
 				{ "useVoxelNoise", settings.cloudNoise.useVoxelNoise },
-				{ "low", settings.cloudLayer.low },
-				{ "middle", settings.cloudLayer.middle },
-				{ "cirrus", settings.cloudLayer.cirrus },
-				{ "lighting", settings.cloudLayer.lighting },
+				{ "low", layer.low },
+				{ "middle", layer.middle },
+				{ "cirrus", layer.cirrus },
+				{ "lighting", layer.lighting },
 				{ "stormRevision", cloudStormManager.Revision() },
 				{ "range", settings.rayMarchRange },
 				{ "step", settings.marchStepScale },
@@ -2423,25 +2486,25 @@ void PhysicalSky::Prepass()
 				volCloudSettingsKey = cloudSettingsKey;
 				cloudCrossSectionDirty = true;
 			}
-			if (ndfManager.UpdateNdf(settings.cloudMap, ndfTexManager)) {
+			if (ndfManager.UpdateNdf(map, ndfTexManager)) {
 				cloudHeightBoundsDirty = true;
 				cloudCrossSectionDirty = true;
 			}
-			if (settings.cloudLayer.cirrus.enabled)
-				cirrusMapManager.Update(settings.cloudLayer.cirrus, ndfTexManager, ndfManager);
-			if (settings.cloudLayer.middle.enabled && midCloudMapManager.Update(settings.cloudLayer.middle, ndfTexManager, ndfManager))
+			if (layer.cirrus.enabled)
+				cirrusMapManager.Update(layer.cirrus, ndfTexManager, ndfManager);
+			if (layer.middle.enabled && midCloudMapManager.Update(layer.middle, ndfTexManager, ndfManager))
 				middleBoundsDirty = true;
 
 			// Resource/layer switches and reference-frame changes still invalidate
 			// history. Map regeneration and continuous appearance changes do not.
 			auto noiseTopology = nlohmann::json::array();
-			for (const auto& input : settings.cloudMap.procedural.noise) {
+			for (const auto& input : map.procedural.noise) {
 				const auto& noise = input.parameters;
 				noiseTopology.push_back({ input.texturePath, noise.type, noise.seed,
 					noise.frequency, noise.octaves, noise.lacunarity, noise.repetitions });
 			}
 			const auto historyKey = nlohmann::json{
-				{ "ndfSource", { settings.cloudMap.type, settings.cloudMap.texture } },
+				{ "ndfSource", { map.type, map.texture } },
 				{ "noiseTopology", noiseTopology },
 				{ "textures", ndfTexManager.revision },
 				{ "skipShapeNoise", settings.cloudNoise.skipShapeNoise },
@@ -2449,9 +2512,9 @@ void PhysicalSky::Prepass()
 				{ "cloudAmbientSHOnly", settings.cloudAmbientSHOnly },
 				{ "cloudHalfResTrace", settings.cloudHalfResTrace },
 				{ "cloudFastReconstruction", settings.cloudFastReconstruction },
-				{ "middleEnabled", settings.cloudLayer.middle.enabled },
-				{ "middleDetailMode", settings.cloudLayer.middle.detailMode },
-				{ "cirrusEnabled", settings.cloudLayer.cirrus.enabled },
+				{ "middleEnabled", layer.middle.enabled },
+				{ "middleDetailMode", layer.middle.detailMode },
+				{ "cirrusEnabled", layer.cirrus.enabled },
 				{ "stormRevision", cloudStormManager.Revision() },
 				{ "froxel", globals::features::viewAtmosphere.IsPrepared() },
 				{ "planet", settings.planetRadius },
@@ -2468,9 +2531,12 @@ void PhysicalSky::Prepass()
 			RenderVolumetricClouds(VolumetricCloudPass::kShadowVolume);
 		}
 
-		GenerateSkyTail();
-		if (!globals::features::viewAtmosphere.IsPrepared())
-			AccumShadow();
+		// Effects 11 uses the clouds without Physical Sky's aerial perspective.
+		if (cbData.enabled) {
+			GenerateSkyTail();
+			if (!globals::features::viewAtmosphere.IsPrepared())
+				AccumShadow();
+		}
 
 		// Volumetric clouds
 		if (renderVolumetricClouds && !globals::features::viewAtmosphere.CompositeEnabled()) {
@@ -2696,7 +2762,7 @@ void PhysicalSky::ModifySky()
 	auto* featureBuffer = globals::state->featureDataCB->CB();
 	context->VSSetConstantBuffers(6, 1, &featureBuffer);
 
-	if (!cbData.enabled)
+	if (!HasSkyOrClouds())
 		return;
 	context->PSGetSamplers(3, 2, originalPSSamplers);
 	auto samplers = std::array{ sampTr.get(), sampSv.get() };
@@ -2710,7 +2776,7 @@ void PhysicalSky::RestoreSamplers()
 	context->VSSetConstantBuffers(6, 1, &featureBuffer);
 	originalVSSkyFeatureBuffer = nullptr;
 
-	if (!cbData.enabled)
+	if (!HasSkyOrClouds())
 		return;
 	context->PSSetSamplers(3, 2, originalPSSamplers);
 	for (auto*& sampler : originalPSSamplers) {
@@ -2723,7 +2789,7 @@ void PhysicalSky::RestoreSamplers()
 void PhysicalSky::ModifyGrass()
 {
 	// Grass samples s7 only for volumetric cloud shadows.
-	grassSamplerModified = cbData.enabled && cbData.enableVolumetricClouds;
+	grassSamplerModified = cbData.enableVolumetricClouds != 0;
 	if (!grassSamplerModified)
 		return;
 	auto context = globals::d3d::context;

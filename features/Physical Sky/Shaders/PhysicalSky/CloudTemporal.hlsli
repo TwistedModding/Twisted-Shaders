@@ -163,7 +163,9 @@ CloudTemporalSample ReconstructCloud(Texture2D<float> transmittance, Texture2D<f
 		result.transmittance = transmittance.SampleLevel(TransmittanceSampler, uv, 0);
 		result.color = color.SampleLevel(TransmittanceSampler, uv, 0);
 		result.metadata = depth.SampleLevel(TransmittanceSampler, uv, 0);
-		result.lightning = mask.SampleLevel(TransmittanceSampler, uv, 0);
+		result.lightning = 0.0;
+		[branch] if (Lightning::HasAnySource())
+			result.lightning = mask.SampleLevel(TransmittanceSampler, uv, 0);
 		return result;
 	}
 	const int2 base = int2(floor(position));
@@ -177,7 +179,7 @@ CloudTemporalSample ReconstructCloud(Texture2D<float> transmittance, Texture2D<f
 		transmittances[i] = transmittance[pixel];
 		colors[i] = color[pixel];
 		metadata[i] = depth[pixel];
-		masks[i] = mask[pixel];
+		masks[i] = Lightning::HasAnySource() ? mask[pixel] : 0.0;
 	}
 	return ReconstructCloudSamples(transmittances, colors, metadata, masks, saturate(position - floor(position)), reweightEmpty);
 }
@@ -219,7 +221,9 @@ void AccumulateCloudSurface(inout CloudSurfaceAccumulator accumulator, int2 pixe
 		return;
 	const float4 color = TexVolLowLum[pixel];
 	const float transmittance = TexVolLowTr[pixel];
-	const float2 lightning = TexLightningTrace[pixel];
+	float2 lightning = 0.0;
+	[branch] if (Lightning::HasAnySource())
+		lightning = TexLightningTrace[pixel];
 	const float4 stormMotion = TexVolLowStormMotion[pixel];
 	accumulator.depthRange = float2(min(accumulator.depthRange.x, metadata.x), max(accumulator.depthRange.y, metadata.x));
 	accumulator.sampleMinimum = min(accumulator.sampleMinimum, float4(color.rgb, transmittance));
@@ -447,7 +451,9 @@ void RenderUpperViewPixel(uint2 tid)
 	spatial.transmittance = TexVolLowTr.SampleLevel(TransmittanceSampler, traceUv, 0);
 	spatial.color = TexVolLowLum.SampleLevel(TransmittanceSampler, traceUv, 0);
 	spatial.metadata = TexVolLowAux.SampleLevel(TransmittanceSampler, traceUv, 0);
-	spatial.lightning = TexLightningTrace.SampleLevel(TransmittanceSampler, traceUv, 0);
+	spatial.lightning = 0.0;
+	[branch] if (Lightning::HasAnySource())
+		spatial.lightning = TexLightningTrace.SampleLevel(TransmittanceSampler, traceUv, 0);
 	const float4 spatialStormMotion = TexVolLowStormMotion.SampleLevel(TransmittanceSampler, traceUv, 0);
 	const float4 background = TexVolLowAux.GatherGreen(TransmittanceSampler, traceUv);
 	bool currentValid = all(abs(background - sceneDepth) <= 0.064);
@@ -532,7 +538,8 @@ void RenderUpperViewPixel(uint2 tid)
 			result.transmittance = BlendCloudTransmittance(result.transmittance, TexVolLowTr[tracePixel], weight);
 			result.color = lerp(result.color, TexVolLowLum[tracePixel], weight);
 			result.metadata = lerp(result.metadata, TexVolLowAux[tracePixel], weight);
-			result.lightning = lerp(result.lightning, TexLightningTrace[tracePixel], weight);
+			[branch] if (Lightning::HasAnySource())
+				result.lightning = lerp(result.lightning, TexLightningTrace[tracePixel], weight);
 		}
 		if (useHistory && currentValid && evolutionBlend > 0.0 && !traced) {
 			result.transmittance = BlendCloudTransmittance(result.transmittance, current.transmittance, evolutionBlend);

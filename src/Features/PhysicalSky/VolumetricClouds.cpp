@@ -893,7 +893,7 @@ void PhysicalSky::RenderCloudCrossSection()
 		!sampNoise || !sampTr)
 		return;
 
-	const auto& low = settings.cloudLayer.low;
+	const auto& low = RenderLayer().low;
 	const float2 altitudeKm = low.GetNdfAltitudeRangeKm();
 	const float spanX = std::max(low.ndfScale.x, 1.f) * 1000.f;
 	const float spanY = std::max(low.ndfScale.y, 1.f) * 1000.f;
@@ -1016,7 +1016,7 @@ void PhysicalSky::UpdateCloudWind()
 	if (!std::isfinite(elapsed) || elapsed <= 0.0)
 		return;
 
-	const auto& layer = settings.cloudLayer;
+	const auto& layer = RenderLayer();
 	const float2 lowVelocity = CloudVelocity(layer.wind.lowVelocity);
 	const float2 highVelocity = CloudVelocity(layer.wind.highVelocity);
 	volWind.lowOffset[0] += lowVelocity.x * elapsed;
@@ -1040,7 +1040,7 @@ void PhysicalSky::UpdateDiskPhaseLut()
 {
 	if (!csDiskPhaseLutGen || !texDiskPhaseLut || !diskPhaseCb)
 		return;
-	const auto& lighting = settings.cloudLayer.lighting;
+	const auto& lighting = RenderLayer().lighting;
 	const auto fit = CloudMiePhase(lighting.dropletDiameter).coefficients;
 	const std::array<float, 12> parameters = {
 		fit.x, fit.y, fit.z, fit.w,
@@ -1129,9 +1129,10 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 	const uint32_t renderW = static_cast<uint32_t>(frameDim.x);
 	const uint32_t renderH = static_cast<uint32_t>(frameDim.y);
 
-	auto& low = settings.cloudLayer.low;
-	auto& cirrus = settings.cloudLayer.cirrus;
-	const auto& middle = settings.cloudLayer.middle;
+	auto& layer = RenderLayer();
+	auto& low = layer.low;
+	auto& cirrus = layer.cirrus;
+	const auto& middle = layer.middle;
 	auto* middleWeather = middle.enabled ? midCloudMapManager.Weather() : nullptr;
 	const auto middleAltitude = middle.GetAltitudeRange();
 	const auto bandValue = [](float value, float lo, float hi, float fallback) {
@@ -1142,7 +1143,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 	const float bandCoverage = bandValue(middle.bands.coverage, 0.f, 1.f, 0.f);
 	const float bandThickness = bandValue(middle.bands.thickness, 0.f, 1.f, 0.f);
 	const float bandLift = bandValue(middle.bands.displacement, 0.f, .5f, 0.f) * bandValue(middle.thickness, 100.f, 4000.f, 800.f) / Util::Units::GAME_UNIT_TO_M;
-	auto& lighting = settings.cloudLayer.lighting;
+	auto& lighting = layer.lighting;
 
 	low.ndfScale.x = std::clamp(low.ndfScale.x, 1.0f, 50.0f);
 	low.ndfScale.y = std::clamp(low.ndfScale.y, 1.0f, 50.0f);
@@ -1302,8 +1303,8 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 	cloudData.cloudAmbientSHOnly |= cloudAmbientResourcesFailed ? 1u : 0u;
 	cloudStormManager.UpdateLighting(lighting.dropletDiameter);
 	cloudStormManager.UpdateMotion(volWind.stormTime, previousWind.stormTime,
-		CloudVelocity(settings.cloudLayer.wind.lowVelocity), CloudVelocity(settings.cloudLayer.wind.highVelocity),
-		(lowAltitudeRange.x + lowAltitudeRange.y) * 500.f, settings.cloudLayer.cirrus.GetAltitudeKm() * 1000.f);
+		CloudVelocity(layer.wind.lowVelocity), CloudVelocity(layer.wind.highVelocity),
+		(lowAltitudeRange.x + lowAltitudeRange.y) * 500.f, layer.cirrus.GetAltitudeKm() * 1000.f);
 	cloudData.msTransportExtinction = 1.f - cloudData.msAlbedo * static_cast<float>(lowCloudPhase.MeanCosine());
 	cloudData.msBoundaryWidth = std::clamp(lighting.msBoundaryWidth, 1.f, 200.f);
 	cloudData.msCalibration = CloudMsCoefficients(cloudData.msAlbedo, lowCloudPhase);
@@ -1314,7 +1315,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 	                             RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY;
 
 	// Shared SRVs for both passes
-	auto ndfTextures = ndfManager.GetNdf(settings.cloudMap, ndfTexManager);
+	auto ndfTextures = ndfManager.GetNdf(RenderMap(), ndfTexManager);
 	if (!ndfTextures)
 		return;
 

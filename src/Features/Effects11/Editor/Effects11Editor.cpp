@@ -17,6 +17,7 @@
 #include "Features/Effects11/UITree.h"
 #include "Features/Effects11/WeatherManager.h"
 #include "Features/RealRain.h"
+#include "Features/SkySync.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -104,7 +105,9 @@ namespace
 		{ "SKYSCATTERING", Group::Sky },
 		{ "PROCEDURALSUN", Group::Sky },
 		{ "SUNGLARE", Group::Sky },
+		{ "VOLUMETRICCLOUDS", Group::Sky },
 		{ "CLOUDSHADOWS", Group::Sky },
+		{ "EXPONENTIALHEIGHTFOG", Group::Atmosphere },
 		{ "VOLUMETRICFOG", Group::Atmosphere },
 		{ "VOLUMETRICRAYS", Group::Atmosphere },
 		{ "RAYS", Group::Atmosphere },
@@ -181,8 +184,12 @@ namespace
 			return { T("feature.effects11.category.proceduralsun", "Procedural Sun"), T("feature.effects11.category.proceduralsun_desc", "Size, edge and glow of the procedural sun disk.") };
 		if (a_category == "SUNGLARE")
 			return { T("feature.effects11.category.sunglare", "Sun Glare"), T("feature.effects11.category.sunglare_desc", "Glow around the sun.") };
+		if (a_category == "VOLUMETRICCLOUDS")
+			return { T("feature.effects11.category.volumetricclouds", "Volumetric Clouds"), T("feature.effects11.category.volumetricclouds_desc", "Replaces exterior cloud layers using Physical Sky and Sky Sync. Heights are in metres and wind speed is in metres per second. Set rendering quality in Physical Sky.") };
 		if (a_category == "CLOUDSHADOWS")
 			return { T("feature.effects11.category.cloudshadows", "Cloud Shadows"), T("feature.effects11.category.cloudshadows_desc", "Strength of the shadows clouds cast on the ground.") };
+		if (a_category == "EXPONENTIALHEIGHTFOG")
+			return { T("feature.exponential_height_fog.name", "Exponential Height Fog"), T("feature.effects11.category.exponentialheightfog_desc", "Replaces exterior distance fog. Height and start distance are in game units. Density halves every 1000 / falloff units above the fog height. Weather Color Amount blends sky lighting with the weather fog color.") };
 		if (a_category == "VOLUMETRICFOG")
 			return { T("feature.effects11.category.volumetricfog", "Volumetric Fog"), T("feature.effects11.category.volumetricfog_desc", "Brightness, color, opacity and shadowing of fog volume effects.") };
 		if (a_category == "VOLUMETRICRAYS")
@@ -894,6 +901,15 @@ void Effects11Editor::DrawCategory(const std::string& a_category, const char* a_
 				dirty = true;
 			}
 		}
+	}
+
+	if (a_category == "EXPONENTIALHEIGHTFOG" && active && !handedOff && !Feature::FindFeatureByShortName("ExponentialHeightFog"))
+		Util::Text::WrappedWarning("%s", T(TKEY("height_fog_unavailable"), "Load Exponential Height Fog in Community Shaders to use these settings."));
+
+	if (a_category == "VOLUMETRICCLOUDS" && active && !handedOff) {
+		const auto& skySync = globals::features::skySync;
+		if (!Feature::FindFeatureByShortName("PhysicalSky") || !skySync.loaded || !skySync.settings.Enabled)
+			Util::Text::WrappedWarning("%s", T(TKEY("clouds_unavailable"), "Enable Physical Sky and Sky Sync to render volumetric clouds."));
 	}
 
 	// Rain is drawn by Real Rain, which needs a raindrop texture from the preset or its own default

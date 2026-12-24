@@ -91,9 +91,44 @@ void ExponentialHeightFog::SaveSettings(json& o_json)
 	o_json["disableInWorldMap"] = disableInWorldMap;
 }
 
+void ExponentialHeightFog::Reset()
+{
+	effects11Settings.enabled = 0;
+	auto& effects = globals::features::effects11;
+	if (!effects.IsActive() || Util::IsInterior())
+		return;
+
+	effects.CheckCommonData();
+	auto& manager = SettingManager::GetSingleton();
+	if (!effects.OwnsFeature(E11Handoff::Feature::HeightFog) || !manager.GetValue<bool>("EnableExponentialHeightFog", "EFFECT"))
+		return;
+
+	const auto value = [&](std::string_view key) { return manager.GetInterpolatedTimeOfDayValue(key, "EXPONENTIALHEIGHTFOG"); };
+	auto& fog = effects11Settings;
+	fog.enabled = 1;
+	fog.fogDensity = value("FogDensity");
+	fog.fogHeight = value("FogHeight");
+	fog.fogHeightFalloff = value("FogHeightFalloff");
+	fog.startDistance = value("StartDistance");
+	fog.directionalInscatteringMultiplier = value("DirectionalInscattering");
+	fog.fogInscatteringColor.w = value("WeatherColorAmount");
+	fog.inscatteringTint.w = 1.f - fog.fogInscatteringColor.w;
+}
+
+const ExponentialHeightFog::Settings& ExponentialHeightFog::RenderSettings() const
+{
+	return globals::features::effects11.OwnsFeature(E11Handoff::Feature::HeightFog) ? effects11Settings : settings;
+}
+
 ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 {
-	Settings data = settings;
+	const auto& render = RenderSettings();
+	Settings data = render;
+	// The shared atmosphere composite has no per-object fog color.
+	if (&render == &effects11Settings && data.enabled && globals::game::sky) {
+		const auto& color = globals::game::sky->skyColor[(uint)RE::TESWeather::ColorTypes::kFogFar];
+		data.fogInscatteringColor = { color.red, color.green, color.blue, data.fogInscatteringColor.w };
+	}
 	data.volumetricDirectionalScatteringIntensity *= globals::features::interiorSun.GetVolumetricIntensity();
 	auto& linearLighting = globals::features::linearLighting;
 	linearLighting.SRGBToWorking(&data.inscatteringTint.x);
@@ -103,21 +138,15 @@ ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 	linearLighting.SRGBToWorking(&data.volumetricFogEmissive.x);
 
 	// Shaders gate every fog draw on `enabled`; the volumetric prepass is not gated by it
-	if (IsSuppressed() || IsHiddenInWorldMap())
+	if (IsHiddenInWorldMap())
 		data.enabled = 0;
 
 	return data;
 }
 
-bool ExponentialHeightFog::IsSuppressed() const
-{
-	// The flat world map keeps its vanilla fog; the 3D map runs on the scene kept from before it opened
-	return globals::features::effects11.OwnsFeature(E11Handoff::Feature::HeightFog) || globals::state->IsFlatWorldMapOpen();
-}
-
 bool ExponentialHeightFog::IsHiddenInWorldMap() const
 {
-	return disableInWorldMap && globals::state->isMapMenuOpen;
+	return globals::state->IsFlatWorldMapOpen() || (disableInWorldMap && globals::state->isMapMenuOpen);
 }
 
 void ExponentialHeightFog::DrawSettings()
@@ -594,17 +623,18 @@ void ExponentialHeightFog::Prepass()
 			ReleaseVolumetricResources();
 		return;
 	}
-	if (!settings.enabled || !settings.volumetricFogEnabled || settings.volumetricFogExtinctionScale <= 0.0f) {
+	const auto& fog = RenderSettings();
+	if (!fog.enabled || !fog.volumetricFogEnabled || fog.volumetricFogExtinctionScale <= 0.0f) {
 		ReleaseVolumetricResources();
 		return;
 	}
 
-	if (IsSuppressed())
+	if (globals::state->IsFlatWorldMapOpen())
 		return;
 
 	EnsureVolumetricResources();
 
-	if (settings.fogDensity <= 0.0f && settings.fogDensity2 <= 0.0f) {
+	if (fog.fogDensity <= 0.0f && fog.fogDensity2 <= 0.0f) {
 		hasLightScatteringHistory = false;
 		hasConservativeDepthHistory = false;
 		hasLightScatteringFarHistory = false;
@@ -653,8 +683,8 @@ void ExponentialHeightFog::Prepass()
 	// the far volume continues [nearEndDepth, totalFarPlane] at quarter lattice.
 	// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 	const auto cameraData = Util::GetCameraData();
-	const double nearPlane = std::max(static_cast<double>(cameraData.y), static_cast<double>(std::max(settings.volumetricFogStartDistance, 0.0f)));
-	const double totalFarPlane = std::max(nearPlane + 1.0, static_cast<double>(std::max(quality.localRange, settings.volumetricFogStartDistance + 1.0f)));
+	const double nearPlane = std::max(static_cast<double>(cameraData.y), static_cast<double>(std::max(fog.volumetricFogStartDistance, 0.0f)));
+	const double totalFarPlane = std::max(nearPlane + 1.0, static_cast<double>(std::max(quality.localRange, fog.volumetricFogStartDistance + 1.0f)));
 	const double nearEndDepth = std::min(
 		std::max(static_cast<double>(std::max(quality.nearRange, 0.0f)), nearPlane + 1.0),
 		totalFarPlane);
@@ -694,7 +724,7 @@ void ExponentialHeightFog::Prepass()
 		1.0f / static_cast<float>(currentGridSize.x),
 		1.0f / static_cast<float>(currentGridSize.y),
 		1.0f / static_cast<float>(currentGridSize.z),
-		settings.volumetricFogNearFadeInDistance > 0.0f ? 1.0f / settings.volumetricFogNearFadeInDistance : 100000000.0f
+		fog.volumetricFogNearFadeInDistance > 0.0f ? 1.0f / fog.volumetricFogNearFadeInDistance : 100000000.0f
 	};
 	cb.gridZParams = computeGridZParams(nearPlane, nearEndDepth, currentGridSize.z, quality.depthDistribution);
 
@@ -712,7 +742,7 @@ void ExponentialHeightFog::Prepass()
 		1.0f / static_cast<float>(currentFarGridSize.x),
 		1.0f / static_cast<float>(currentFarGridSize.y),
 		1.0f / static_cast<float>(currentFarGridSize.z),
-		settings.volumetricFogNearFadeInDistance > 0.0f ? 1.0f / settings.volumetricFogNearFadeInDistance : 100000000.0f
+		fog.volumetricFogNearFadeInDistance > 0.0f ? 1.0f / fog.volumetricFogNearFadeInDistance : 100000000.0f
 	};
 	cb.farGridZParams = computeGridZParams(nearEndDepth, totalFarPlane, currentFarGridSize.z, quality.depthDistribution);
 	cb.farRange = { static_cast<float>(nearEndDepth), static_cast<float>(totalFarPlane), 0.0f, 0.0f };

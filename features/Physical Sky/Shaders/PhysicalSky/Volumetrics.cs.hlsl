@@ -474,12 +474,24 @@ float3 CloudAmbientAtmosphere(float radius, float boundaryRadius, float3 directi
 	return radiance;
 }
 
+bool UseEffects11CloudLighting()
+{
+	return SharedData::physSkyData.enableVolumetricClouds && !SharedData::physSkyData.enabled;
+}
+
 float3 CloudAmbientSky(float3 direction, float altitude)
 {
 	float3 transmission;
 	float boundaryDistance;
-	return CloudAmbientAtmosphere(SharedData::physSkyData.rPlanet + max(altitude, GAME_UNITS_PER_METER),
+	float3 sky = CloudAmbientAtmosphere(SharedData::physSkyData.rPlanet + max(altitude, GAME_UNITS_PER_METER),
 		SharedData::physSkyData.rPlanet, direction, 32u, transmission, boundaryDistance);
+	if (UseEffects11CloudLighting()) {
+		// The preset sky can stay lit well after the physical sun has set.
+		const float twilight = 1.0 - smoothstep(-0.12, 0.12, SharedData::physSkyData.sunDir.z);
+		const float3 ambient = ColorManagement::SceneToLinear(max(SharedData::GetAmbient(direction), 0.0));
+		sky = max(sky, twilight * (0.45 * ambient + float3(0.0015, 0.0022, 0.0035)));
+	}
+	return sky;
 }
 
 float3 CloudAmbientGround(float3 direction, float3 groundRadiance, float altitude)
@@ -1006,7 +1018,10 @@ float CirrusDensity(float2 position, out float profile)
 float CloudBackgroundTransmittance(float direct, float transport)
 {
 	const VolumetricCloudData info = VolumetricCloudBuffer[0];
-	const float forwardWeight = saturate(info.ambientStrength * info.cloudLightingScale);
+	float forwardWeight = saturate(info.ambientStrength * info.cloudLightingScale);
+	// Keep the preset's bright solar disc from leaking through optically thick clouds.
+	if (UseEffects11CloudLighting() && SharedData::physSkyData.volCloudUseSun)
+		forwardWeight *= lerp(0.35, 1.0, direct);
 	return lerp(direct, max(direct, transport), forwardWeight);
 }
 
@@ -1351,6 +1366,8 @@ VolumetricCloudResult RenderVolumetricCloudRay(float3 direction, float3 eye, flo
 					limit = min(limit, weatherCandidate.farSegment.x);
 				if (stormRay && stormInterval.x > distance)
 					limit = min(limit, stormInterval.x);
+				if (limit >= end)
+					break;
 				// Preserve the original sample sequence. Advancing through proven
 				// empty space needs no density, noise, motion or lighting evaluation.
 				float emptyStep = min(CloudViewStep(distance, angularFootprint), end - distance);

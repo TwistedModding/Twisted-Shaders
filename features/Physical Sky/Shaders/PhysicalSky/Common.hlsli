@@ -827,9 +827,15 @@ Texture2D<float4> TexSkyTail : register(t66);
 
 	float3 GetDirlightTransmittance(float3 worldPosAbs, SamplerState samp, bool useFarField = false)
 	{
-		if (!SharedData::physSkyData.directionalLightEnabled)
-			return 1.0;
-		return SampleCloudTransmittance(worldPosAbs, samp, useFarField);
+		float3 transmission = 1.0;
+		if (SharedData::physSkyData.enabled) {
+			if (SharedData::physSkyData.directionalLightEnabled)
+				transmission = SampleCloudTransmittance(worldPosAbs, samp, useFarField);
+		} else if (SharedData::cloudShadowsSettings.Opacity > 0.0) {
+			const float3 shadow = 1.0 - SampleCloudTransmittance(worldPosAbs, samp, useFarField);
+			transmission = saturate(1.0 - SharedData::cloudShadowsSettings.Opacity * shadow);
+		}
+		return transmission;
 	}
 #endif
 

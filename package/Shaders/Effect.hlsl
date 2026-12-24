@@ -578,10 +578,10 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float2 screenPo
 #		endif
 
 #		if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled) {
+	if (SharedData::physSkyData.enabled)
 		dirColor *= PhysSky::SampleDirLightTr(SampDepthSampler);
+	if (SharedData::physSkyData.enableVolumetricClouds)
 		dirColor *= PhysSky::GetDirlightTransmittance(worldPosition + FrameBuffer::CameraPosAdjust.xyz, SampDepthSampler, true);
-	}
 #		endif
 
 #		if defined(SKYLIGHTING)
@@ -665,7 +665,7 @@ float GetViewRayShadow(float3 worldPosition, float2 screenPosition, float depth)
 			float sampleShadow = ShadowSampling::GetWorldShadow(samplePositionWS, FrameBuffer::CameraPosAdjust.xyz);
 #		endif
 #		if defined(PHYSICAL_SKY)
-			if (SharedData::physSkyData.enabled)
+			if (SharedData::physSkyData.enableVolumetricClouds)
 				sampleShadow *= dot(PhysSky::GetDirlightTransmittance(samplePositionWS + FrameBuffer::CameraPosAdjust.xyz, SampDepthSampler, true), 1.0f.xxx / 3.0f);
 #		endif
 			shadow += sampleShadow;

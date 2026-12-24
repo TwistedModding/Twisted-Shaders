@@ -53,7 +53,7 @@ struct PhysicalSky final : public Feature
 	/** @brief Whether Physical Sky rendered this frame and Sky Sync steers the directional light, not the scene's own. */
 	bool OwnsDirectionalLight() const { return IsRendering() && cbData.directionalLightEnabled; }
 	/** @brief Whether volumetric clouds are enabled and their screen targets have not failed to allocate. */
-	bool VolumetricCloudsEnabled() const { return settings.enableVolumetricClouds && !volumetricScreenResourcesFailed; }
+	bool VolumetricCloudsEnabled() const { return (useEffects11Clouds || settings.enableVolumetricClouds) && !volumetricScreenResourcesFailed; }
 
 	void DrawSettings() override;
 	bool HasDebugSection() const override { return true; }
@@ -241,6 +241,15 @@ struct PhysicalSky final : public Feature
 		/// Validates the lightning controls after loading or scene interpolation.
 		void SanitizeLightning();
 	} settings;
+
+	// Keep the interpolated preset separate from the serializable scene.
+	bool useEffects11Clouds = false;
+	CloudLayer effects11Layer;
+	NdfSettings effects11Map;
+	CloudLayer& RenderLayer() { return useEffects11Clouds ? effects11Layer : settings.cloudLayer; }
+	NdfSettings& RenderMap() { return useEffects11Clouds ? effects11Map : settings.cloudMap; }
+	bool HasSkyOrClouds() const { return cbData.enabled || cbData.enableVolumetricClouds; }
+	void UpdateEffects11Clouds();
 
 	struct CbData
 	{

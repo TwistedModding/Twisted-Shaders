@@ -5,7 +5,12 @@
 #define LinearSampler defaultSampler
 SamplerState defaultSampler : register(s0);
 
+// DrawVolumetricRays binds Deferred's trilinear clamp sampler at s0.
+#define PS_LINEAR_SHADOW_SAMPLER
 #include "Common/ShadowSampling.hlsli"
+#ifdef PHYSICAL_SKY
+#	include "PhysicalSky/Common.hlsli"
+#endif
 
 struct VS_OUTPUT_POST
 {
@@ -31,7 +36,8 @@ float GetVolumetricRaysScattering(float3 positionMS, float noise, float3 cameraO
 	float pixelDistance = length(positionMS);
 	float3 rayDirection = positionMS / max(pixelDistance, 1e-4);
 	float rayLength = min(pixelDistance, MaxRayLength);
-	float3 sunDirection = SharedData::SunDirection.xyz;
+	float alongSun = dot(rayDirection, SharedData::SunDirection.xyz);
+	float radialScale = max(dot(rayDirection, rayDirection) - alongSun * alongSun, 0.0) * RcpShadowCoverageRadiusSq;
 
 	const uint sampleCount = SharedData::enbSettings.VolumetricRaysSampleCount;
 	const float rcpSampleCount = 1.0 / float(sampleCount);
@@ -40,13 +46,16 @@ float GetVolumetricRaysScattering(float3 positionMS, float noise, float3 cameraO
 
 	[loop] for (uint i = 0; i < sampleCount; i++)
 	{
-		float3 samplePos = rayDirection * ((float(i) + noise) * rcpSampleCount * rayLength);
+		float distanceAlongRay = (float(i) + noise) * rcpSampleCount * rayLength;
+		float3 samplePos = rayDirection * distanceAlongRay;
 
 		float shadow = ShadowSampling::GetWorldShadow(samplePos, cameraOffset);
+#ifdef PHYSICAL_SKY
+		if (SharedData::physSkyData.enableVolumetricClouds)
+			shadow *= PhysSky::GetDirlightTransmittance(samplePos + cameraOffset, LinearSampler, true).x;
+#endif
 
-		float alongSun = dot(samplePos, sunDirection);
-		float offsetSq = max(dot(samplePos, samplePos) - alongSun * alongSun, 0.0);
-		visibility += shadow * saturate(1.0 - offsetSq * RcpShadowCoverageRadiusSq);
+		visibility += shadow * saturate(1.0 - distanceAlongRay * distanceAlongRay * radialScale);
 	}
 
 	return saturate(visibility * rcpSampleCount * rayLength / MaxRayLength);

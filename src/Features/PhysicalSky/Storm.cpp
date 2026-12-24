@@ -556,7 +556,7 @@ void PhysicalSky::UpdateCloudStorm(const std::string& worldspace)
 
 bool PhysicalSky::IsReplacedSkyGeometry(const RE::BSGeometry* geometry) const
 {
-	return loaded && cbData.enabled && cloudStormManager.Replaces(geometry);
+	return loaded && HasSkyOrClouds() && cloudStormManager.Replaces(geometry);
 }
 
 void PhysicalSky::Hooks::BSCullingProcess_AppendVirtual::thunk(RE::BSCullingProcess* process, RE::BSGeometry& geometry, std::int32_t alphaGroupIndex)

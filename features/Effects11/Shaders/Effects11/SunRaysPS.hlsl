@@ -9,6 +9,10 @@
 
 SamplerState LinearSampler : register(s0);
 
+#if defined(MASK) && defined(PHYSICAL_SKY)
+Texture2D<float> CloudTransmission : register(t110);
+#endif
+
 #if defined(MASK) && defined(CLOUD_SHADOWS)
 #	include "CloudShadows/CloudShadows.hlsli"
 #endif
@@ -85,6 +89,11 @@ float main(VS_OUTPUT_POST input) : SV_Target0
 
 #	if defined(CLOUD_SHADOWS)
 	mask *= saturate(1.0 - CloudShadows::CloudShadowsTexture.SampleLevel(LinearSampler, viewDirection, 0));
+#	endif
+
+#	if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enableVolumetricClouds)
+		mask *= CloudTransmission.SampleLevel(LinearSampler, FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(uv), 0);
 #	endif
 
 	float2 edge = abs(uv * 2.0 - 1.0);

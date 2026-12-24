@@ -30,8 +30,12 @@ namespace E11Handoff
 		constexpr std::array kE11Settings{
 			E11Setting{ Feature::IBL, "IMAGEBASEDLIGHTING", {} },
 			E11Setting{ Feature::IBL, "EFFECT", "EnableImageBasedLighting" },
+			E11Setting{ Feature::PhysicalSky, "VOLUMETRICCLOUDS", {} },
+			E11Setting{ Feature::PhysicalSky, "EFFECT", "EnableVolumetricClouds" },
 			E11Setting{ Feature::CloudShadows, "CLOUDSHADOWS", {} },
 			E11Setting{ Feature::CloudShadows, "EFFECT", "EnableCloudShadows" },
+			E11Setting{ Feature::HeightFog, "EXPONENTIALHEIGHTFOG", {} },
+			E11Setting{ Feature::HeightFog, "EFFECT", "EnableExponentialHeightFog" },
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogColorMultiplier" },
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogColorCurve" },
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogAmountMultiplier" },
