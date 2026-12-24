@@ -38,14 +38,22 @@ struct float3
 $($constants -join "`n")
 int main()
 {
-    float slowest = 1.f, fastest = 0.f, thinnest = 1.f;
+    float slowest = 1.f, fastest = 0.f;
     for (int i = 0; i <= 100; ++i) {
-        const auto [speed, taper] = BodyFluidsJet::LaunchPressure(static_cast<float>(i) / 100.f);
+        const float speed = BodyFluidsJet::LaunchPressure(static_cast<float>(i) / 100.f);
         slowest = std::min(slowest, speed);
         fastest = std::max(fastest, speed);
-        thinnest = std::min(thinnest, taper);
     }
-    if (fastest / slowest > 1.5f || thinnest < 0.7f)
+    if (std::abs(fastest - 1.f) > 1e-5f || std::abs(slowest - 0.30f) > 1e-5f ||
+        BodyFluidsJet::LaunchPressure(.05f) >= BodyFluidsJet::LaunchPressure(.15f) ||
+        BodyFluidsJet::LaunchPressure(.9f) <= BodyFluidsJet::LaunchPressure(.99f))
+        return 1;
+    if (BodyFluidsJet::ExitSpeedRatio(0) != 1 || BodyFluidsJet::ExitSpeedRatio(1) != 1 ||
+        BodyFluidsJet::ExitSpeedRatio(.425f) >= .95f ||
+        BodyFluidsJet::FragmentLength(.5f, .4f) <= BodyFluidsJet::FragmentLength(.5f, .1f) ||
+        BodyFluidsJet::FragmentLength(.5f, 0) != .5f ||
+        BodyFluidsJet::FlightRadius(.08f, .5f) >= BodyFluidsJet::FlightRadius(.08f, 0) ||
+        BodyFluidsJet::FlightRadius(.08f, 0) >= .08f)
         return 1;
     constexpr float step = 1.f / 120.f;
     const std::array links{ Particles::Link{ 0, 1, 0.5f * kCapillaryLength, -std::expm1(-kCohesiveRate * step / 2.f) } };
@@ -72,14 +80,14 @@ int main()
     if (largestError > 1e-5f)
         return 4;
     std::cout << "Largest aiming error " << largestError << '\n';
-    std::cout << "Pulse pressure ratio " << fastest / slowest << ", minimum width " << thinnest
+    std::cout << "Pulse pressure ratio " << fastest / slowest
               << ", gap before and after solve " << initialGap << " -> " << finalGap << '\n';
 }
 "@
 Set-Content -LiteralPath (Join-Path $scratch 'Jet.cpp') -Value $testSource -Encoding ascii
 Push-Location $scratch
 try {
-    & cl.exe /nologo /std:c++20 /EHsc /W4 /WX "/I$repo/src" Jet.cpp /Fe:Jet.exe
+    & cl.exe /nologo /std:c++20 /EHsc /W4 /WX "/I$repo/src" "/I$repo/features/Body Fluids/Shaders" Jet.cpp /Fe:Jet.exe
     if ($LASTEXITCODE -ne 0) { throw 'Jet fixture failed to build.' }
     & (Join-Path $scratch 'Jet.exe')
     if ($LASTEXITCODE -ne 0) { throw "Jet fixture failed with code $LASTEXITCODE." }

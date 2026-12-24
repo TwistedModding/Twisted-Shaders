@@ -64,7 +64,12 @@ static const float TimeSteps = 255.0;
 	if (texel.w == 0.0 || any(texel.xyz < BoundsMin) || any(texel.xyz > BoundsMax))
 		return;
 
-	float3 normal = BodyFluids::GetSurface(Atlas, id.xy).Normal;
+	BodyFluids::Surface surface = BodyFluids::GetSurface(Atlas, id.xy);
+	float3 normal = surface.Normal;
+	// Cover the corners of a texel even where the UV map is coarser than the strand.
+	float3 du = surface.AlongU / BodyFluids::AtlasSize;
+	float3 dv = surface.AlongV / BodyFluids::AtlasSize;
+	float texelRadiusSq = 0.25 * (dot(du, du) + dot(dv, dv) + 2.0 * abs(dot(du, dv)));
 	for (uint i = 0; i < Count; ++i) {
 		Flight flight = Flights[i];
 		if ((flight.Skip >> Film) & 1)
@@ -78,6 +83,7 @@ static const float TimeSteps = 255.0;
 		float3 velocity = flight.Velocity;
 		float3 gravity = Gravity * flight.Fall;
 		float radius = flight.Radius > 0.0 ? flight.Radius : Radius;
+		float radiusSq = max(radius * radius, min(texelRadiusSq, Radius * Radius));
 		float ahead = Horizon - flight.Rewind;
 
 		// When the path is nearest: as if it were straight, then once more with its fall
@@ -97,7 +103,7 @@ static const float TimeSteps = 255.0;
 			float crossing = abs(movementNormal) > 1e-6 ? -dot(offset, normal) / movementNormal : -1.0;
 			if (crossing >= 0.0 && crossing <= 1.0) {
 				float3 swept = offset + movement * crossing;
-				if (dot(swept, swept) <= radius * radius) {
+				if (dot(swept, swept) <= radiusSq) {
 					origin = previous;
 					apart = swept;
 					time = crossing * flight.Rewind;
@@ -105,7 +111,7 @@ static const float TimeSteps = 255.0;
 				}
 			}
 		}
-		if (dot(apart, apart) > radius * radius)
+		if (dot(apart, apart) > radiusSq)
 			continue;
 
 		// It goes in through skin it began in front of, and comes out through skin it began behind; skin it
@@ -149,6 +155,36 @@ float3 NormalSlope(int2 texel, int2 step, float3 normal)
 	return (right - left) * (float(BodyFluids::AtlasSize) / max(span, 1));
 }
 
+// A bead can reach the downhill side of a rounded ledge while its centre is still level.
+float3 RimSlope(BodyFluids::Surface surface, float2 uv, float radius)
+{
+	float3 slope = 0.0;
+	float4 anchor = Atlas[int2(uv * BodyFluids::AtlasSize)];
+	[loop] for (uint i = 0; i < 8; ++i) {
+		uint spoke = i < 4 ? i : i + 1;
+		float2 axis = float2(spoke % 3u, spoke / 3u) - 1.0;
+		float3 tangent = axis.x * surface.AlongU + axis.y * surface.AlongV;
+		float scale = radius / max(length(tangent), 1e-5);
+		float2 stepUV = axis * (0.25 * scale);
+		float3 stepWorld = tangent * (0.25 * scale);
+		float4 last = anchor;
+		float grade = 0.0;
+		float downhill = min(0.0, stepWorld.z * (4.0 / radius));
+		[loop] for (int j = 1; j <= 4; ++j) {
+			float2 at = uv + j * stepUV;
+			float4 samplePos = Atlas[int2(at * BodyFluids::AtlasSize)];
+			float3 delta = samplePos.xyz - last.xyz;
+			if (!BodyFluids::SamePatch(last, samplePos, 0.45 * radius + 0.04) || dot(delta, stepWorld) < 0.0)
+				break;
+			last = samplePos;
+			// Only the extra descent around a convex rim adds to the centre's slope.
+			grade = max(grade, -delta.z / max(length(delta), 1e-5) + downhill);
+		}
+		slope += tangent * (scale / radius) * saturate((grade - 0.06) * 1.2);
+	}
+	return slope / max(2.0, length(slope));
+}
+
 [numthreads(64, 1, 1)] void Probe(uint3 id : SV_DispatchThreadID) {
 	if (id.x >= Count)
 		return;
@@ -168,6 +204,11 @@ float3 NormalSlope(int2 texel, int2 step, float3 normal)
 		surface = BodyFluids::GetSmoothSurface(Atlas, uv);
 		float4 previous = BodyFluids::GetSmoothPosition(PreviousAtlas, uv);
 		// Only survey slots reuse the ground payload. Flight slots retain their ground hit.
+		float radius = asfloat(Landings.Load(base + GroundRecord));
+		float3 rim = 0.0;
+		[branch] if (surface.Covered && surface.Normal.z > 0.0 && radius > 0.0)
+			rim = RimSlope(surface, uv, radius);
+		Store3(base + 116, rim);
 		Store3(base + GroundRecord + 8, surface.Covered ? NormalSlope(texel, int2(2, 0), surface.Normal) : 0.0);
 		Store3(base + GroundRecord + 20, surface.Covered ? NormalSlope(texel, int2(0, 2), surface.Normal) : 0.0);
 		bool valid = surface.Covered && previous.w > 0.0 && SampleSeconds > 0.0;

@@ -1,5 +1,46 @@
 # Body Fluids rendering audit
 
+## Moving fluid and residual film in 0.17.8
+
+The skin shader keeps the reflective track after a contact moves away. Its scattering depth approaches 0.006 game units as traces overlap. Wetness and roughness still use the stored film depth. Only live contacts and intact links generate raised geometry.
+
+The compute shader samples matching film at each contact anchor. As the contact settles on a wet path, a tapered profile extends back along its travel direction. Projected gravity supplies the direction when the contact slows on a slope. The rounded impact profile remains available on dry surfaces.
+
+For a regression check, compare one moving contact on a dry plate and a wet track with identical radius, spread and travel. At 45% of each peak height the wet profile should be narrower and longer. Adding a second residue track away from the anchor should leave every mesh height unchanged. Inspect the shaded skin separately for reflections on that second track.
+
+## Merged skin surface in 0.17.7
+
+**Merge Fluid on Skin** groups attached jet contacts by film, fluid type and 16 × 16 UV tile. Each group uses current skinned positions and a one-sample border for normals. The compute shader merges the core, skirt, trailing ellipse and intact links, then finds the exposed surface along the skin normal. It includes residual film of the same type and passes the merged normal, height and motion to the existing material and transmission passes. The height field represents one exposed sheet. Hanging spans, air and world contacts retain the strand mesh.
+
+The draw falls back to the strand path during shader compilation, when the contact metric is invalid, or when a tile or batch exceeds its budget. In RenderDoc look for `BodyFluids::SurfaceCS`, `BodyFluids::SurfaceVertices` and a non-indexed instanced draw. The particles diagnostic bypasses reconstruction.
+
+The D3D11 fixture checks close and separated contacts on a sphere, a cylinder and a sloped plate. On a separate flat four-contact case, the GPU and the Blender preview's surface generator agreed on 98.39% of the union of samples thicker than 0.005 game units. Mean absolute thickness error inside the union was 0.00060 game units. This measures height before the raster depth allowance and excludes material and lighting.
+
+The following offline replay uses the 0.17.5 point buffers, draw-time atlases, cameras and opaque depth. It compares only the attached segments eligible for replacement. Counts from whole-frame tests below include additional draws. A region has over 50 connected visible pixels with optical thickness above 0.005. Rejection counts use a 0.001 threshold and include natural occlusion. Tile bounds were reconstructed from atlas derivatives. Timings are for compute alone on an RTX 4090.
+
+| Frame and surface | Regions, old / new | Pixels behind depth, old / new | Compute ms |
+| --- | ---: | ---: | ---: |
+| 121107 face | 2 / 1 | 1,258 / 729 | 0.051 |
+| 121669 face | 10 / 9 | 806 / 1,834 | 0.235 |
+| 121669 torso | 4 / 4 | 66 / 152 | 0.017 |
+| 121905 face | 7 / 5 | 4,110 / 6,622 | 0.203 |
+
+Shared tile heights matched across the five captured batches. The larger wet footprint also increased the number of occluded pixels on two frames. The impact frame lost visible coverage. These captures cannot establish temporal stability, full-frame cost or final in-game appearance.
+
+## Raised fluid at a ledge in 0.17.2
+
+The 0.17.1 session log recorded an external jet, 110 emitted points, 115 skin landings and one other landing. A point can land again. The screenshot shows a shelf extending beyond the lip. The available RenderDoc recordings predate this session, so the exact contact that produced it is unknown.
+
+When the skin under a raised bead ended or turned away, the vertex shader left the unsupported part on the original tangent plane. The shader now searches back toward the supported center for three steps. Actor depth hits and contacts leaving the skin atlas use a compact bead instead of the world-plane impact radius. A skin survey also checks eight directions for a continuous descent within reach of the bead. A level center can now start moving when the outer part has reached a downslope. Missing atlas samples alone supply no downhill force.
+
+With the 800 × 450 inclined-edge fixture, changing only the strand vertex shader reduced pixels beyond the plate from 471 to 7 while preserving 1,335 of 1,354 pixels by count on the supported side. WARP also measured 7 outside. A separate horizontal ledge test at 0.8 mm per sample reduced unsupported area from 206.08 mm² to zero. Both versions measured 743.04 mm² on the uninterrupted control. The GPU fixture also checks that a smaller bead stays pinned when the downslope is out of reach.
+
+The RTX 4090 median for a batch of 256 contact surveys increased from 0.0040 to 0.0086 ms. This excludes in-game scene rendering. The 33 fixed-input plate runs retained the same first contact, breakup, minimum airborne width, final area and retained volume. Those plate runs use analytic contacts and do not exercise the atlas slope calculation.
+
+## Skin deposition in 0.17.1
+
+The [surface regression measurements](body-fluids-surface-regression.md) supersede the 0.17.0 skin footprint comparison. Jet impact now wets the newly contacted strip. The raised mesh carries the remaining volume downhill and feeds the residual film. Ground impacts retain their separate spread model.
+
 ## Pipeline and root causes
 
 The simulation advances in fixed steps on the CPU. It uploads positions, radii, motion and links in structured buffers. The GPU replays skinned meshes into current and previous UV-space position atlases. Landing compute uses those atlases and a copy of opaque scene depth. It returns contacts through a staging buffer polled without waiting. The film compute pass stamps thickness into an R32 float UV map. Lighting reads that map on the original skin draw. Raised fluid uses continuous tubes reconstructed on the GPU and written into the deferred G-buffer.
@@ -146,3 +187,88 @@ The 0.14.3 contact solver used the same traction for stationary and sliding depo
 Contact now gains grip while at rest and loses grip under shear. Starting to slide requires more force than continuing to slide. Neighboring deposits use the same yield threshold for pressure-driven flow. Peeling accumulates according to the excess outward load, and brief impulses dissipate when the load goes away. Drips draw more slowly and reserve 55–72% of the source area, with a minimum retained film. Connected, shallow jet deposits retain their relief longer.
 
 In the matched three-second inclined-plate test, a 0.12-unit deposit traveled 0.031 game units at default settings, down from 0.902 in 0.14.3. A settled 0.06-unit deposit held on a vertical plate, while a 0.22-unit deposit still crept. The fixture also checked recovery after shear, retention after a brief outward impulse, and release under sustained load. Fixed-step states matched at 30, 60, 144, and 240 FPS. These are standalone contact tests. The resulting appearance still needs an in-game run of 0.14.4.
+
+## RenderDoc follow-up for 0.17.0
+
+The December 19 captures used 0.16.0. Frames 14788, 19391 and 23031 had no strand draws. All six draws below used the opaque strand pixel shader directly on the 3840×2160 main target.
+
+| Frame | Draw events | Segment counts | Viewport maximum depth |
+| --- | --- | --- | --- |
+| 24637 | 6913, 7082 | 6, 3 | 0.9999997615814209 |
+| 25157 | 17848, 18196 | 37, 2 | 0.9999979734420776 |
+| 25634 | 83004, 83571 | 47, 5 | 0.9999979734420776 |
+
+The exact 1.0 viewport check in `PrepareTransmission` rejected both ranges. The renderer now accepts up to 64 D24 steps of far-plane adjustment with a zero minimum. The captured differences were 4 and 34 steps. The optical draw inherits the scene viewport. Other checks on targets, shaders, diagnostics and VR still apply.
+
+For each captured range the 800×450 D3D11 fixture tested matching viewport and opaque depth on the RTX 4090 and WARP. The fixture writes explicit opaque pixel depth, so that depth must also include the viewport scale. Scaling only the rasterizer produced up to 18 boundary discrepancies. With matching ranges the tests found at most one boundary discrepancy, no interior coverage differences, no transmission leaks and no forward/reverse differences in transmitted color above the test threshold.
+
+### Skin contact
+
+Flight slots in frame 24637 all specified zero radius, selecting the 0.5-unit default. At 70 units/m, each chosen skin texel was about 7 mm from its predicted trajectory. The drawn free strand radii were 1.86–2.23 mm. The renderer now sends each point's simulation radius, capped at the search bound. The shader allows for half the longer texel diagonal on coarse or skewed UV patches, within that bound, for both predicted and swept motion.
+
+RenderDoc replay replaced the landing compute shader, holding the captured atlas, flight paths and timing fixed. Using the original radius produced byte-identical landing buffers on all three frames. Injecting representative radii in the shader gave these results for frame 24637. Offsets use the decoded 8-bit contact time and include its quantization error.
+
+| Search radius in game units | Skin entries | Centerline to selected texel |
+| ---: | ---: | ---: |
+| 0.50 | 6/6 | 6.95–7.20 mm |
+| 0.16 | 6/6 | 2.36–2.56 mm |
+| 0.13 | 6/6 | 1.92–2.16 mm |
+| 0.08 | 6/6 | 1.39–1.65 mm |
+
+The hanging tip in 25157 continued to miss. In 25634 one tip continued to miss and the other lost an immediate entry 7.14 mm away, retaining only an exit. Hanging tips ignore exit-only absorption. The D3D11 fixture now checks narrow and wide flights beside a patch, a coarse texel corner, a swept crossing and an exit from inside.
+
+These replays test the contact decision on recorded inputs. They cannot rerun the CPU solver or add the missing optical pass to an existing frame. A fresh in-game capture should show `BodyFluids::StrandOpticalPS` followed by `BodyFluids::Transmission` in the final view. The [matched pulse comparison](body-fluids-pulse-comparison.md) measures the separate solver changes with analytic contacts.
+
+## Overlapping deposits in 0.17.4
+
+Separate droplets can have a smooth silhouette yet show a row of hard ridges where their surfaces intersect. For settled skin contacts, the renderer gathers up to 12 nearby samples of the same fluid on the same film. The vertex shader evaluates their heights in the local skin tangent plane. It uses the height-weighted mean `sum(h^4) / sum(h^3)` and its gradient to blend the surface and its normal. Coincident samples of equal height leave the height unchanged. A connecting thread keeps its crown where it rises above the endpoint samples. The mesh still consists of separate segments, so a dense cluster can exceed the sample limit.
+
+The solver can also start multiple hanging tips within one wet footprint. A new donor there can feed the closest attached tip with compatible normals and a continuous skin chart. Only the original donor advances the neck and splits the tip. A secondary donor stops supplying fluid once the tip carries the mobile load of one full bead less the anchored root. Separation, a seam or a released tip ends that connection.
+
+The D3D11 fixture draws five overlapping deposits with and without the shared surface. It checks covered pixels and the largest vertical change in the normal vector inside the deposit. At 1400×788 the footprint stayed at 12,597 pixels and the peak change fell from 0.905 to 0.404. This test isolates the shading discontinuity. It does not measure motion on an animated character.
+
+## Sliding contact in 0.17.5
+
+In 0.17.4, a skin point that grew a tail longer than 0.05 units switched from a drop to a segment. Only the drop path read the direction and extent of the run. A second segment could double back over the leading end of a connected trail. Interior samples also carried broad end caps.
+
+The renderer now keeps the run in the contact footprint. It stores recent travel in chart coordinates, limits its length in the world metric, and uses that direction to elongate the rim and core. The surface normal follows the derivative of the joined profile. Two intact links narrow an interior sample. As a link necks, its endpoints gradually regain their exposed profile. Airborne tails still use segments.
+
+### Matched incline test
+
+The local offline replay ran the solver at 120 Hz and 70 units/m with viscosity 1.4, cohesion 1.2 and skin adhesion 1.3. The surface normal had a vertical component of 0.5. Starting parcel radii were 0.095 and 0.059 units for isolated samples and 0.082 for four samples spaced 0.45 units apart. Snapshots at 0.2, 2.5, 5 and 10 seconds used identical solver states for the offline Blender mesh generator and D3D11. The test projected each recentered mesh into the 1400×788 fixture view and compared the moving layer above 0.008 units. It excluded the deposited film and scene lighting.
+
+| Five-second sample | 0.17.4 overlap | 0.17.5 overlap | Reference peak | 0.17.5 peak |
+| --- | ---: | ---: | ---: | ---: |
+| Larger parcel | 74.5% | 96.3% | 0.091 | 0.091 |
+| Smaller parcel | 65.0% | 96.5% | 0.076 | 0.076 |
+| Four connected parcels | 53.5% | 95.2% | 0.088 | 0.083 |
+
+Across 12 samples, mean intersection over union improved from 65.9% to 96.5%. Mean absolute thickness error over the union fell from 0.0184 to 0.0047 game units. The largest remaining error was on the linked sample at ten seconds. These measurements describe footprint and thickness on a plane. They do not establish equivalence of full-frame lighting, motion or collision on a deforming mesh.
+
+`tools/body-fluids-fixture/Run.ps1` checks the two isolated five-second profiles against the reference dimensions. `Check-Motion.ps1` covers the interior transition and orientation on a skewed chart. The full comparison uses the local Blender reference assets separately from the runtime.
+
+## Film and raised scattering in 0.17.6
+
+In three 0.17.5 D3D11 captures the optical pass ran, but all five hosted draws with a height map in t104 had an empty t117. The skin pass had both textures. `DrawStrands` cleared the film kind before drawing, losing the residual film flag. The optical pass also applied scattering from the film a second time over the already shaded skin.
+
+The hosted draw now binds the matching kind map. For the same fluid, let F be the scattering fraction in the skin pass and R the fraction from the raised shape. The optical pass contributes `saturate((R - F) / max(1 - F, 1e-5))` so the two passes together approximate `max(F, R)`. The opaque fallback writes that maximum directly. This accounts for scattering only. Surface reflection, visibility, and motion have separate inputs.
+
+| Frame | Face draw | Transmission dispatch | Fully attached pixels tested | Pixels exceeding 0.01 absolute scattering error, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 121107 | 16005 | 19934 | 0 | Initial impact only |
+| 121669 | 100479 | 107757 | 39,766 | 19,636 → 0 |
+| 121905 | 44057 | 50188 | 163,610 | 94,412 → 0 |
+
+The replacement pixel shader used the captured geometry and film height. The original draws had no kind map bound, so the diagnostic reconstructed the kind from the captured texels. Every positive film texel had kind 129 and all other texels were zero. The comparison included pixels changed by the resolve with skin attachment at least 0.999. It measures agreement with the scattering equation, excluding lighting and postprocessing. Verify t117 directly on a new build capture. The two later face draws still submitted 29 and 32 isolated drops respectively out of 54 segments. This change does not reconnect them.
+
+### Skin contact geometry
+
+The vertex shader extends the outer edge of a settled drop toward nearby compatible deposits before projecting it onto the skin. The join fades with separation, opposing normals, and disagreement between the texture chart and world positions. It leaves the simulation links, isolated run profile, and scene depth test unchanged.
+
+In a separate vertex shader replay the baseline matched captured fluid depth within 0.000001 at every pixel. Counting eight-connected visible regions larger than 50 pixels above 0.005 coating depth gave the following results. Counts only compare variants at the same camera and resolution. Pixels rejected by opaque depth include legitimate occlusion.
+
+| Frame | Visible regions before → after | Depth rejected before → after |
+| --- | ---: | ---: |
+| 121107 | 4 → 4 | 4,358 → 4,358 |
+| 121669 | 16 → 14 | 2,938 → 2,866 |
+| 121905 | 6 → 5 | 9,685 → 9,216 |

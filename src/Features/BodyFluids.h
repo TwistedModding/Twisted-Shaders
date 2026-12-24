@@ -90,8 +90,10 @@ struct BodyFluids : Feature
 	struct Settings
 	{
 		bool Enabled = true;
+		bool ReconstructSkin = true;
 		bool Emit = true;
 		float Amount = 1.0f;
+		float JetAmount = 0.5f;
 		float Milkiness = 0.4f;
 		float Gloss = 0.85f;
 		float Relief = 1.0f;
@@ -132,8 +134,7 @@ private:
 		float unevenness = 1.0f;
 		bool merge = false;
 		float taper = 0.0f;
-		bool smear = false;
-		bool coat = false;
+		uint32_t profile = 0;
 	};
 
 	struct Film
@@ -149,7 +150,7 @@ private:
 		RE::NiPointer<RE::NiSourceTexture> largestSkin;
 		uint32_t largestVertices = 0;
 		std::unique_ptr<Texture2D> height;  // made when fluid is first laid
-		std::unique_ptr<Texture2D> kind;    // the fluid on top, by number; made when any but the first is laid
+		std::unique_ptr<Texture2D> kind;    // top fluid index and residual jet film bit
 		std::vector<Splat> pending;
 		bool wet = false;  // fluid has been laid in it
 
@@ -190,12 +191,22 @@ private:
 		float3 position;  // world; where it landed, once it has
 		float3 velocity;
 		float radius = 0;      // of the strand there, unstretched, game units
+		float jetSpan = 0;     // emitted length, converted to unit length on landing
+		float impactRadius = 0;
+		float impactLoad = 0;  // fresh fraction of the contact area on skin, pooled mass on ground
+		float rupture = 0;  // free jet link stretch limit
 		float rest = 0;        // how far the next point was when that one left the tip; 0 until it has
 		float along = 0;       // how far along the strand it left the tip, game units
 		float age = 0;         // seconds in the air
 		bool torn = false;     // the strand has parted between this point and the next
 		bool hangs = false;    // in the air and held up by the strand: one of a thread that hangs from skin
+		bool pendant = false;  // a skin-fed jet tip, including its retracting tail after release
+		float3 bendFromTip{};  // position of the free midpoint relative to the hanging tip
+		float3 bendVelocity{};
+		bool sharedFeed = false;  // only the original donor advances the neck
 		float hold = 0;        // of a thread: how long the stretch to the next point can be before it pulls, game units
+		float bridgeSpan = 0;  // initial length suspended between two fresh skin contacts
+		float skinDraw = -1.0f;  // outgoing wet link, negative until both endpoints share a verified patch
 		float back = 0;        // of a thread: seconds that stretch still springs back for, since the thread parted
 		uint32_t feeds = 0;    // the drop that is letting go of it, which fills from it
 		uint32_t film = 0;     // the film of the skin it lies on; 0 in the air
@@ -212,6 +223,7 @@ private:
 		float trailMass = 0;    // fluid waiting to be deposited into the film
 		float2 trailUV{};       // where the last trail stamp ended
 		float tail = 0;         // how far behind it what it drags reaches as it runs, game units
+		float3 tailAxis{};      // direction from the last attachment to the loose tip
 		float edge = 0;         // seconds since it ran off the edge of its skin, while the skin beyond is looked for; 0 on skin
 		bool surveyed = false;  // how the skin lies under it is known
 		float placed = 0;       // the clock when where it is was last read from the skin
@@ -220,11 +232,14 @@ private:
 		float releaseTime = 0.0f;
 		float grip = 0.0f;
 		float dripReserve = 0.0f;
+		float neck = 0.0f;  // peak strain in flight or accumulated draw on a drip's root
 		float3 normal;          // of the skin, out of the body
 		float3 downhill;        // the way down along the skin
 		float3 alongU, alongV;  // surface derivatives per unit UV
 		float3 normalU, normalV;
+		float3 rimSlope{};  // extra downhill slope under the outer part of a bead
 		float2 slide;           // tangent velocity in texture units per second
+		float2 runAxis{};       // recent direction of travel in UV per game unit
 
 		// Of a point lying on something that is not skin: the world, or what a character wears
 		bool grounded = false;
@@ -234,6 +249,16 @@ private:
 		RE::NiPoint3 local;                   // where it lies in the bone's space
 		RE::NiPoint3 localNormal;
 		uint32_t place = 0;                   // the interior cell or worldspace what lies in the world is in
+
+		/** @brief Jet volume divided by pi, or the area weight for a pool or burst. */
+		float Mass() const { return radius * radius * (jetSpan > 0.0f ? jetSpan : 1.0f); }
+
+		void DrawTail(const float3& anchor, float limit)
+		{
+			tailAxis = position - anchor;
+			tail = std::min(tailAxis.Length(), limit);
+			tailAxis.Normalize();
+		}
 	};
 
 	struct Strand
@@ -252,6 +277,7 @@ private:
 		size_t released = 0;  // pulses that are over, or drops thrown
 		float volume = 0;     // let out so far, as squared radius times length
 		float clock = 0;
+		uint32_t jetTick = 0;
 		float sinceEmit = 0;
 		uint32_t within = 0;  // the interior cell or worldspace it was placed in
 		float prepareIn = 0;  // seconds until the bodies near it are looked for again
@@ -355,14 +381,14 @@ private:
 		float uv[2];
 		float normal[3];  // none where the texture covers no skin
 		// What else the path meets, in the frame's depth
-		float groundTime;  // seconds along the path; below 0 for nothing
+		float groundTime;  // seconds along the path, or the contact radius for a skin survey
 		uint32_t ground;   // kGroundMet, kGroundClear
 		float groundPosition[3];  // normal derivative along U for skin surveys
 		float groundNormal[3];    // normal derivative along V for skin surveys
 		uint32_t owner;  // the character whose pixel it is, by its number in the cast from 1; 0 for none
 		float surfaceVelocity[3];  // surveys only, measured at the same UV in both atlases
 		uint32_t hasSurfaceVelocity;
-		uint32_t pad[3];
+		float rimSlope[3];  // surveys only
 	};
 	static_assert(sizeof(Landing) == 128);
 
@@ -434,6 +460,9 @@ private:
 	{
 		uint32_t offset = 0;
 		uint32_t count = 0;
+		uint32_t replaced = 0;
+		uint32_t tileOffset = 0;
+		uint32_t tileCount = 0;
 	};
 
 	// A shader being compiled on another thread, or compiled
@@ -523,7 +552,7 @@ private:
 	/** @brief Takes how a point lies from the normal of what it lies on, where that is not skin. */
 	static void Lie(Point& a_point, const float3& a_normal);
 	/** @brief Moves a point lying on skin on by one step: it spreads and runs down the skin. */
-	void Creep(Point& a_point, float a_step);
+	void Creep(Point& a_point, float a_step, bool a_anchor);
 	/** @brief Lets a point go from the skin it lies on. */
 	void Detach(Point& a_point);
 	/**
@@ -538,6 +567,8 @@ private:
 	static float ToTexture(const Landing& a_found);
 	/** @brief Starts a drop under a point: it hangs by a stem from where the point lies, and fills from it. */
 	void Drip(Point& a_point);
+	static bool SharesRim(const Point& a_donor, const Point& a_root);
+	static float PendantRadius(const Point& a_root, const Point& a_tip);
 	/** @brief Gives the drop a point is letting go of a step's worth of what the point holds. */
 	void Feed(Point& a_point, float a_step);
 	/** @brief Finds a point by its serial, and the strand's points it is among. Null where it is gone. */
@@ -618,8 +649,9 @@ private:
 	 */
 	void LayTrail(Film& a_film, Point& a_point);
 	void Deposit(Film& a_film, const Point& a_point, float2 a_center, float2 a_axis, float a_radius, float a_stretch, float a_mass);
+	void WetLink(Point& a_first, Point& a_second);
 	static void UpdateCarrier(Point& a_point, const float3& a_velocity, float a_delta);
-	static bool MergeAdjacent(Point& a_first, const Point& a_second);
+	bool MergeAdjacent(Point& a_first, Point& a_second);
 	/** @brief Adds a round splat and, with a_halo, the thin watery film that spreads round it. Radius as a share of the texture. */
 	void AddSplat(std::vector<Splat>& a_pending, float2 a_center, float a_radius, float a_height);
 	float Random(float a_min, float a_max);
@@ -699,6 +731,9 @@ private:
 	};
 	TransmissionTargets transmission;
 	Shader transmissionResolve;
+	Shader surfaceShader;
+	std::unique_ptr<StructuredBuffer> surfaceVertices;
+	uint32_t surfaceCapacity = 0;
 
 	// Landing
 	Shader landShader;

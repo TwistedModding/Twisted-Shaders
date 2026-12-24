@@ -14,11 +14,57 @@ namespace BodyFluidsMotion
 		float viscosity;
 		float adhesion;
 		float friction;
+		float maxDepthRatio = 1.30f;
 	};
 
 	inline float3 Tangent(const float3& vector, const float3& normal)
 	{
 		return vector - normal * vector.Dot(normal);
+	}
+
+	// Approximate the short supported arc at the upper contact. Beyond it the strand is free.
+	inline float3 RimOffset(const float3& upper, const float3& lower, const float3& normal, float radius)
+	{
+		float3 outward = upper - lower;
+		const float height = outward.z;
+		outward.z = 0.0f;
+		const float reach = outward.Length();
+		if (reach <= std::max(radius, 1e-5f) || height <= 0.0f)
+			return {};
+		outward /= reach;
+		const float facing = normal.Dot(outward);
+		if (facing <= 0.0f || normal.z <= 0.0f)
+			return {};
+		const float depth = std::min({ 0.25f * height, 0.35f * reach, 6.0f * radius });
+		const float clearance = std::min((radius + 0.5f * normal.z * depth) / facing, 0.40f * reach);
+		return outward * clearance - float3(0, 0, depth);
+	}
+
+	// One length constraint lets material slide through the bend. The gradient of
+	// the sum of the two distances gives the direction of the resultant tension.
+	inline void TautenBridge(float3& position, float3& velocity, const float3& rim, const float3& lower, float length, float dt)
+	{
+		length = std::max(length, float3::Distance(rim, lower));
+		// The two legs carry mass in proportion to length. Sliding material from
+		// one leg to the other changes the height of its centre of mass.
+		const float3 aDir = position - rim;
+		const float3 bDir = position - lower;
+		const float3 transfer = aDir / std::max(aDir.Length(), 1e-5f) - bDir / std::max(bDir.Length(), 1e-5f);
+		const float3 impulse = transfer * (0.5f * Gravity * dt * (lower.z - rim.z) / std::max(length, 1e-5f));
+		velocity += impulse - float3(0, 0, Gravity * dt);
+		position += velocity * dt;
+		const float3 predicted = position;
+		for (int pass = 0; pass < 3; ++pass) {
+			const float3 a = position - rim;
+			const float3 b = position - lower;
+			const float u = a.Length(), v = b.Length();
+			const float excess = u + v - length;
+			if (excess <= 1e-5f || std::min(u, v) < 1e-5f)
+				break;
+			const float3 gradient = a / u + b / v;
+			position -= gradient * (excess / std::max(gradient.LengthSquared(), 1e-5f));
+		}
+		velocity += (position - predicted) / dt;
 	}
 
 	inline float3 Transport(const float3& velocity, const float3& from, const float3& to)
@@ -27,9 +73,9 @@ namespace BodyFluidsMotion
 		return denominator > 0.05f ? velocity - (from + to) * (velocity.Dot(to) / denominator) : Tangent(velocity, to);
 	}
 
-	inline float Mobility(float height)
+	inline float Mobility(float height, float maxDepthRatio = 1.30f)
 	{
-		const float depth = std::clamp(height / 0.20f, 0.15f, 1.30f);
+		const float depth = std::clamp(height / 0.20f, 0.15f, maxDepthRatio);
 		return depth * depth;
 	}
 
@@ -47,7 +93,7 @@ namespace BodyFluidsMotion
 
 	inline float3 SurfaceVelocity(const float3& velocity, const float3& normal, const float3& force, float height, Contact material, float grip, float dt)
 	{
-		const float drag = std::lerp(600.0f, 1020.0f, grip) * material.viscosity / Mobility(height);
+		const float drag = std::lerp(600.0f, 1020.0f, grip) * material.viscosity / Mobility(height, material.maxDepthRatio);
 		const float traction = YieldAcceleration(height, material.adhesion, grip);
 		const float normalFriction = material.friction * std::max(-force.Dot(normal), 0.0f);
 		const float3 drive = Tangent(force, normal);
@@ -78,6 +124,12 @@ namespace BodyFluidsMotion
 	inline float DripReserve(float area, float grip)
 	{
 		return std::min(area, std::max(0.07f * 0.07f, area * std::lerp(0.55f, 0.72f, grip)));
+	}
+
+	// A heavier tip draws out the neck faster. Adhesion governs seeding at the surface.
+	inline float NeckRate(float tipRadius, float viscosity, float cohesion)
+	{
+		return std::clamp(tipRadius / 0.10f, 0.25f, 2.0f) / std::sqrt(viscosity * cohesion);
 	}
 
 	inline float3 CurvedForce(const float3& force, const float3& normal, const float3& velocity, const float3& normalChange)
@@ -128,6 +180,36 @@ namespace BodyFluidsMotion
 		const float3 offset = contact - from;
 		const float t = std::clamp(offset.Dot(path) / std::max(path.LengthSquared(), 1e-8f), 0.0f, 1.0f);
 		return (offset - path * t).LengthSquared() <= radius * radius;
+	}
+
+	// The midpoint may swing across the chord, but should never fold the curve back on itself.
+	inline float3 PendantBend(const float3& chord, const float3& fromTip)
+	{
+		const float span = chord.LengthSquared();
+		if (span < 1e-8f)
+			return {};
+		const float3 offset = fromTip - chord * (fromTip.Dot(chord) / span);
+		return offset * std::sqrt(std::min(1.0f, 0.09f * span / std::max(offset.LengthSquared(), 1e-8f)));
+	}
+
+	inline bool TouchesBelow(const float3& root, const float3& previous, const float3& tip, const float3& contact, const float3& normal, float radius, bool swept = false)
+	{
+		if (contact.z >= root.z - radius || normal.z < -0.25f)
+			return false;
+		const bool approaching = normal.z > 0.0f || (tip - previous).Dot(normal) < 0.0f;
+		return swept || (approaching && (previous - contact).Dot(normal) >= -0.5f * radius &&
+		                  SegmentNear(previous, tip, contact, radius));
+	}
+
+	inline float2 RunAxis(float2 axis, const float2& slide, const float3& u, const float3& v, float speed, float dt)
+	{
+		// Keep the contact line oriented through brief stops and bends on a moving chart.
+		if (speed > 1e-4f) {
+			const float weight = -std::expm1(-dt / 0.08f);
+			axis += (slide / speed - axis) * weight;
+		}
+		const float extent = (u * axis.x + v * axis.y).Length();
+		return axis / std::max(extent, 1.0f);
 	}
 
 	inline float2 TextureVelocity(const float3& velocity, const float3& alongU, const float3& alongV)

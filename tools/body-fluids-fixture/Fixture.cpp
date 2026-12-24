@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "BodyFluids/Contact.hlsli"
+#include "../../src/Features/BodyFluidsSurface.h"
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -32,6 +33,12 @@ namespace
 	constexpr UINT indicesPerSegment = sides * strips * 6;
 	constexpr UINT passes = 3;
 	constexpr UINT fixtureTargets = 4;
+
+	static_assert(BodyFluidsContact::SceneDepthRange(0, 1));
+	static_assert(BodyFluidsContact::SceneDepthRange(0, 0.9999997615814209f));
+	static_assert(BodyFluidsContact::SceneDepthRange(0, 0.9999979734420776f));
+	static_assert(!BodyFluidsContact::SceneDepthRange(0, 0.99f));
+	static_assert(!BodyFluidsContact::SceneDepthRange(0.1f, 1));
 
 	struct Float4
 	{
@@ -61,7 +68,7 @@ namespace
 	{
 		float previousShift[3];
 		UINT segmentOffset;
-		float halfHeight, padding[3];
+		float halfHeight, patchOffset, resolution, padding;
 		Float4 atlasShift[16];
 	};
 	static_assert(sizeof(StrandData) == 288);
@@ -84,6 +91,9 @@ namespace
 		UINT settled;
 		bool baked;
 		bool torso;
+		bool wetJet = false;
+		float spread = 1.0f;
+		float run = 0.0f;
 	};
 
 	void Check(HRESULT result, const char* operation)
@@ -276,7 +286,9 @@ namespace
 					BeginTransmission(reverse);
 				context_->VSSetShader(strands == StrandPass::Expanded ? expandedVS_.Get() : strandVS_.Get(), nullptr, 0);
 				context_->PSSetShader(strands == StrandPass::Transmission ? opticalStrandPS_.Get() : strandPS_.Get(), nullptr, 0);
-				if (strands == StrandPass::Expanded) {
+				if (surfaceTiles_) {
+					DrawSurface(atlases_[surfaceAtlas_].read.Get());
+				} else if (strands == StrandPass::Expanded) {
 					context_->Draw(segmentCount_ * indicesPerSegment, 0);
 				} else {
 					context_->IASetIndexBuffer(indices_.Get(), DXGI_FORMAT_R16_UINT, 0);
@@ -328,7 +340,33 @@ namespace
 			return frame;
 		}
 
-		Frame RunImpact(const ImpactStage& impact, bool optical = false)
+		void DrawSurface(ID3D11ShaderResourceView* atlas)
+		{
+			using namespace BodyFluidsSurface;
+			D3D11_BUFFER_DESC desc{};
+			desc.StructureByteStride = 3 * sizeof(Float4);
+			desc.ByteWidth = desc.StructureByteStride * VertexCount * surfaceTiles_;
+			desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+			ComPtr<ID3D11Buffer> vertices;
+			ComPtr<ID3D11UnorderedAccessView> target;
+			ComPtr<ID3D11ShaderResourceView> mesh;
+			Check(device_->CreateBuffer(&desc, nullptr, &vertices), "Create surface vertices");
+			Check(device_->CreateUnorderedAccessView(vertices.Get(), nullptr, &target), "Surface output view");
+			Check(device_->CreateShaderResourceView(vertices.Get(), nullptr, &mesh), "Surface vertex view");
+			ID3D11ShaderResourceView* inputs[]{ pointStream_.Get(), segmentStream_.Get(), atlas, atlas };
+			context_->CSSetShader(surfaceCS_.Get(), nullptr, 0);
+			context_->CSSetShaderResources(0, 4, inputs);
+			context_->CSSetConstantBuffers(3, 1, strandCB_.GetAddressOf());
+			context_->CSSetUnorderedAccessViews(0, 1, target.GetAddressOf(), nullptr);
+			context_->Dispatch(surfaceTiles_, 1, 1);
+			ID3D11UnorderedAccessView* empty = nullptr;
+			context_->CSSetUnorderedAccessViews(0, 1, &empty, nullptr);
+			context_->VSSetShaderResources(93, 1, mesh.GetAddressOf());
+			context_->DrawInstanced(TileSide * TileSide * 6, surfaceTiles_, 0, 0);
+		}
+
+		Frame RunImpact(const ImpactStage& impact, bool optical = false, UINT drops = 1, bool join = false, float across = 0.0f, UINT surfaceAtlas = UINT_MAX)
 		{
 			using namespace BodyFluidsContact;
 			StrandPoint point{};
@@ -337,17 +375,57 @@ namespace
 			point.radius = impact.radius;
 			point.film = 2;
 			point.flags = 1 | 2 | 4 | ImpactFlag | (impact.torso ? 64 : 0) | (impact.settled << ImpactShift);
-			point.spread = 1.0f;
+			if (impact.wetJet)
+				point.flags |= WetJetFlag;
+			point.spread = impact.spread;
+			point.skinRun[1] = impact.run / (3.30f * std::hypot(1.0f, 0.54f));
 			point.seed = 6.0f;
 			point.reach = 1.0f;
-			const auto savedPoints = std::exchange(pointStream_, MakeStructured(device_.Get(), std::vector{ point }));
-			const auto savedSegments = std::exchange(segmentStream_, MakeStructured(device_.Get(), std::vector{ 0x80000000u }));
-			const auto savedCount = std::exchange(segmentCount_, 1u);
-
+			Require(drops > 0 && drops < PatchStride, "Invalid overlap fixture size");
+			std::vector<StrandPoint> points(drops, point);
+			std::vector<UINT> segments(drops * (1 + PatchStride));
+			for (UINT i = 0; i < drops; ++i) {
+				const float step = static_cast<float>(i) - 0.5f * (drops - 1);
+				if (across > 0.0f) {
+					points[i].uv[0] += step * across;
+					points[i].position[0] = step * across * 2.86f;
+					points[i].position[2] = 0.19f * points[i].position[0];
+					points[i].normal[2] = -1.0f;
+				} else {
+					points[i].uv[1] += step * 0.047f;
+				}
+				segments[i] = 0x80000000u | i;
+				auto* patch = segments.data() + drops + i * PatchStride;
+				patch[0] = drops;
+				for (UINT j = 0; j < drops; ++j)
+					patch[j + 1] = j;
+			}
 			// UV to world metric for the fixture's inclined plate.
 			constexpr float dU = 2.86f, dV = 3.30f;
 			const float uu = dU * dU * (1.0f + 0.19f * 0.19f), vv = dV * dV * (1.0f + 0.54f * 0.54f);
 			const float uv = -dU * dV * 0.19f * 0.54f;
+			StrandData data{};
+			data.halfHeight = static_cast<float>(height_) * 0.5f;
+			if (surfaceAtlas < atlases_.size()) {
+				surfaceAtlas_ = surfaceAtlas;
+				using namespace BodyFluidsSurface;
+				Grid grid{ 256, {} };
+				for (UINT i = 0; i < drops; ++i) {
+					const auto& p = points[i];
+					auto box = BodyFluidsSurface::Footprint(p.uv[0], p.uv[1], p.skinRun[0], p.skinRun[1], p.radius * p.spread, uu, vv, uv);
+					Require(grid.Add(i, 0, box, box), "Surface fixture bin overflow");
+				}
+				data.resolution = float(grid.resolution);
+				data.segmentOffset = static_cast<UINT>(segments.size());
+				Require(grid.Write(segments, MaxWords), "Surface fixture upload overflow");
+				surfaceTiles_ = static_cast<UINT>(grid.tiles.size());
+			}
+			data.patchOffset = join ? static_cast<float>(drops) : 0.0f;
+			context_->UpdateSubresource(strandCB_.Get(), 0, nullptr, &data, 0, 0);
+			const auto savedPoints = std::exchange(pointStream_, MakeStructured(device_.Get(), points));
+			const auto savedSegments = std::exchange(segmentStream_, MakeStructured(device_.Get(), segments));
+			const auto savedCount = std::exchange(segmentCount_, drops);
+
 			const float torso = impact.torso ? 1.0f : 0.0f;
 			const float worldRadius = impact.radius * CoatWidth(point.spread, torso);
 			const auto footprint = CircularFootprint(uu, vv, uv, worldRadius);
@@ -365,6 +443,11 @@ namespace
 			pointStream_ = savedPoints;
 			segmentStream_ = savedSegments;
 			segmentCount_ = savedCount;
+			surfaceTiles_ = 0;
+			data.resolution = 0;
+			data.segmentOffset = 0;
+			data.patchOffset = 0;
+			context_->UpdateSubresource(strandCB_.Get(), 0, nullptr, &data, 0, 0);
 			return frame;
 		}
 
@@ -434,6 +517,43 @@ namespace
 			verify(motion.Get(), rg, expectedMotion);
 		}
 
+		void CheckJetFilm()
+		{
+			using namespace BodyFluidsContact;
+			// A skew chart with U=(4,0), V=(2,3), stretched along world X.
+			const auto stamp = StreakFootprint(16, 13, 8, 4, 2, 0.1f, 0.3f);
+			const float width = FilmSkirt * stamp.radius;
+			Require(std::abs(width * width * stamp.stretch * 12 - 0.03f) < 1e-6f, "Skew chart changed the contact area");
+
+			constexpr UINT mid = atlasSize / 2;
+			auto atlas = MakeAtlas(device_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT);
+			std::vector<Float4> chart(atlasSize * atlasSize);
+			for (UINT y = 0; y < atlasSize; ++y)
+				for (UINT x = 0; x < atlasSize; ++x)
+					chart[y * atlasSize + x] = { x * 0.04f, y * 0.04f, x < mid ? 0.0f : 2.0f, 1 };
+			context_->UpdateSubresource(atlas.image.Get(), 0, nullptr, chart.data(), atlasSize * sizeof(Float4), 0);
+			context_->CSSetShaderResources(0, 1, atlas.read.GetAddressOf());
+			const SplatData trace{ { 0.5f - 2.0f / atlasSize, 0.5f }, { 0, 1 }, 6 / (FilmSkirt * atlasSize), 3, 0.014f,
+				atlasSize, {}, 0, 0, 0, 0, JetProfile, 0 };
+			DrawContactSplat(trace);
+			context_->ClearState();
+			auto staging = MakeTexture(device_.Get(), atlasSize, atlasSize, DXGI_FORMAT_R32_FLOAT, 0, true);
+			context_->CopyResource(staging.Get(), film_.image.Get());
+			D3D11_MAPPED_SUBRESOURCE map{};
+			Check(context_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map), "Read jet film");
+			double sum = 0.0;
+			for (UINT y = 0; y < atlasSize; ++y) {
+				const auto* row = reinterpret_cast<const float*>(static_cast<const char*>(map.pData) + y * map.RowPitch);
+				for (UINT x = 0; x < atlasSize; ++x) {
+					Require(x < mid || row[x] == 0.0f, "Jet film crossed a disconnected chart");
+					sum += row[x];
+				}
+			}
+			context_->Unmap(staging.Get(), 0);
+			Require(std::abs(sum - 3.14159265 * 6 * 18 * JetMean * trace.height) < 1e-4, "Clipped film lost volume");
+			std::cout << "Jet film metric, seam and volume checks passed\n";
+		}
+
 		void CheckMotionProbe(const fs::path& shaders, bool measure)
 		{
 			const auto bytecode = ReadBytecode(shaders / "MotionProbe.dxbc");
@@ -453,7 +573,7 @@ namespace
 					const float s = (static_cast<float>(x) - 16.0f) * 0.08f;
 					const float t = (static_cast<float>(y) - 16.0f) * 0.08f;
 					const bool curved = y >= 16;
-					const float z = curved ? 0.125f * s * s : 0.0f;
+					const float z = curved ? 0.125f * s * s : y < 6 && x > 20 ? -0.08f * (x - 20) : 0.0f;
 					const size_t i = y * side + x;
 					after[i] = { s, t, z, 1 };
 					const float dt = curved ? seconds : 0.0f;
@@ -473,6 +593,15 @@ namespace
 				records[slots + i][0] = y * atlasSize + x;
 				records[slots + i][11] = std::bit_cast<UINT>((static_cast<float>(x) + 0.5f) / atlasSize);
 				records[slots + i][12] = std::bit_cast<UINT>((static_cast<float>(y) + 0.5f) / atlasSize);
+				records[slots + i][16] = std::bit_cast<UINT>(0.4f);
+			}
+			// Two beads above the same level spot. Only the wider one reaches the drop.
+			for (UINT i : { 3u, 4u }) {
+				auto& record = records[slots + i];
+				record[0] = (origin + 3) * atlasSize + origin + 18;
+				record[11] = std::bit_cast<UINT>((origin + 18.5f) / atlasSize);
+				record[12] = std::bit_cast<UINT>((origin + 3.5f) / atlasSize);
+				record[16] = std::bit_cast<UINT>(i == 3 ? 0.48f : 0.12f);
 			}
 			D3D11_BUFFER_DESC desc{};
 			desc.ByteWidth = count * sizeof(records.front());
@@ -502,6 +631,29 @@ namespace
 			context_->CSSetShaderResources(0, 5, inputs);
 			context_->CSSetConstantBuffers(0, 1, &buffer);
 			context_->CSSetUnorderedAccessViews(0, 1, &writable, nullptr);
+			if (!measure) {
+				const auto search = ReadBytecode(shaders / "Landing.dxbc");
+				ComPtr<ID3D11ComputeShader> landing;
+				Check(device_->CreateComputeShader(search.data(), search.size(), nullptr, &landing), "Create landing shader");
+				// Flight records on the flat half of the patch. The last texel center is at x = 1.20.
+				using Flight = std::array<Float4, 4>;
+				const std::vector<Flight> paths{
+					{ Float4{ 1.44f, -0.64f, 1, 0 }, Float4{ 0, 0, -10, 0.13f } },
+					{ Float4{ 0.039f, -0.601f, 1, 0 }, Float4{ 0, 0, -10, 0.03f } },
+					{ Float4{ 0, -0.64f, -1, 0 }, Float4{ 0, 0, -10, 0.13f }, {}, Float4{ 0, -0.64f, 1, 0.02f } },
+					{ Float4{ 0, -0.64f, -1, 0 }, Float4{ 0, 0, 10, 0.13f } },
+					{ Float4{ 1.44f, -0.64f, 1, 0 }, Float4{ 0, 0, -10, 0.30f } }
+				};
+				auto flights = MakeStructured(device_.Get(), paths);
+				auto viewFlights = flights.Get();
+				std::array<Float4, 5> bounds{ Float4{ -2, -2, -2, std::bit_cast<float>(static_cast<UINT>(paths.size())) },
+					Float4{ 2, 2, 2, 0.2f }, Float4{ 0, 0, 0, 0.5f } };
+				context_->UpdateSubresource(constants.Get(), 0, nullptr, bounds.data(), 0, 0);
+				context_->CSSetShaderResources(1, 1, &viewFlights);
+				context_->CSSetShader(landing.Get(), nullptr, 0);
+				context_->Dispatch(atlasSize / 8, atlasSize / 8, 1);
+				context_->UpdateSubresource(constants.Get(), 0, nullptr, fields.data(), 0, 0);
+			}
 			context_->CSSetShader(probe.Get(), nullptr, 0);
 			const auto dispatch = [&] { context_->Dispatch(count / 64, 1, 1); };
 			if (measure) {
@@ -536,6 +688,13 @@ namespace
 			Check(context_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map), "Read surveyed contacts");
 			std::memcpy(records.data(), map.pData, desc.ByteWidth);
 			context_->Unmap(staging.Get(), 0);
+			if (!measure) {
+				Require(records[0][0] == UINT_MAX && records[4][0] != UINT_MAX, "Strand radius did not control contact at the edge");
+				Require(records[1][0] != UINT_MAX, "Thin flight slipped through a texel corner");
+				Require((records[2][0] >> 24) == 12, "Missed the swept crossing at 10 ms");
+				Require(records[3][0] == UINT_MAX && records[3][1] != UINT_MAX, "Inside flight did not register an exit");
+				std::cout << "Landing radius, coarse texel, swept contact and exit checks passed\n";
+			}
 			const auto value = [&](UINT row, UINT word) { return std::bit_cast<float>(records[slots + row][word]); };
 			Require(records[slots][28] == 1 && std::abs(value(0, 25)) < 1e-4f && std::abs(value(0, 18)) < 1e-4f,
 				"Camera motion leaked into stationary contact, or the planar curvature was nonzero");
@@ -544,6 +703,8 @@ namespace
 				std::abs(value(1, 18) + 20.48f) < 0.03f && std::abs(value(1, 21)) < 1e-4f,
 				"Curved contact velocity or normal derivative was wrong");
 			Require(records[slots + 2][28] == 0, "An uncovered previous atlas sample was used");
+			Require(value(3, 29) > 0.20f && std::abs(value(4, 29)) < 1e-5f && std::abs(value(0, 29)) < 1e-5f,
+				"Only a bead reaching the ledge should feel the downhill slope");
 			std::cout << "Contact probe: camera-only, moving curved patch, and missing previous geometry passed\n";
 		}
 
@@ -552,6 +713,8 @@ namespace
 		{
 			const auto atlas = ReadBytecode(path / "MakeAtlases.dxbc");
 			Check(device_->CreateComputeShader(atlas.data(), atlas.size(), nullptr, &atlasCS_), "Create atlas compute shader");
+			const auto surface = ReadBytecode(path / "Surface.dxbc");
+			Check(device_->CreateComputeShader(surface.data(), surface.size(), nullptr, &surfaceCS_), "Create surface compute shader");
 			const auto splat = ReadBytecode(path / "ContactSplat.dxbc");
 			Check(device_->CreateComputeShader(splat.data(), splat.size(), nullptr, &splatCS_), "Create contact splat compute shader");
 			const auto fullscreen = ReadBytecode(path / "FullscreenVS.dxbc");
@@ -665,6 +828,13 @@ namespace
 					point.uv[1] = 0.20f + 0.105f * static_cast<float>(i);
 					point.film = patch;
 					point.flags = onSkin | (patch == 2 ? torso : 0) | (i == 0 ? first : 0) | (i == 5 ? last : 0);
+					// Put a settled jet cap across the sphere's atlas boundary.
+					if (patch == 0) {
+						point.flags |= BodyFluidsContact::WetJetFlag | BodyFluidsContact::ImpactMask;
+						if (i == 2)
+							point.flags |= 140u << BodyFluidsContact::DrawShift;
+						point.uv[0] = 0.82f + 0.09f * std::sin(static_cast<float>(i));
+					}
 					point.radius = 0.10f + 0.009f * static_cast<float>(i);
 					point.spread = 1.15f;
 					point.along = 0.35f * static_cast<float>(i);
@@ -742,7 +912,8 @@ namespace
 			context_->CSSetUnorderedAccessViews(0, 1, &map, nullptr);
 			context_->CSSetShader(splatCS_.Get(), nullptr, 0);
 			const UINT extent = static_cast<UINT>(std::ceil(2.0f * BodyFluidsContact::FilmSkirt * stamp.radius * stamp.stretch * atlasSize)) + 1;
-			context_->Dispatch((extent + 7) / 8, (extent + 7) / 8, 1);
+			const UINT groups = stamp.profile == BodyFluidsContact::JetProfile ? 1 : (extent + 7) / 8;
+			context_->Dispatch(groups, groups, 1);
 			map = nullptr;
 			context_->CSSetUnorderedAccessViews(0, 1, &map, nullptr);
 		}
@@ -833,10 +1004,11 @@ namespace
 			context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		}
 
+		UINT surfaceTiles_ = 0, surfaceAtlas_ = 0;
 		UINT width_, height_, lightRig_, cameraRig_, referenceSurface_, segmentCount_ = 0;
 		ComPtr<ID3D11Device> device_;
 		ComPtr<ID3D11DeviceContext> context_;
-		ComPtr<ID3D11ComputeShader> atlasCS_, referenceFilmCS_, resolveTransmissionCS_, splatCS_;
+		ComPtr<ID3D11ComputeShader> surfaceCS_, atlasCS_, referenceFilmCS_, resolveTransmissionCS_, splatCS_;
 		ComPtr<ID3D11VertexShader> fullscreenVS_, strandVS_, expandedVS_;
 		ComPtr<ID3D11PixelShader> opaquePS_, strandPS_, referenceSkinPS_, referenceWetPS_, opticalStrandPS_;
 		ComPtr<ID3D11RasterizerState> raster_;
@@ -921,6 +1093,7 @@ namespace
 	void Validate(const Frame& fwd, const Frame& rev, const Frame& scene, UINT width, UINT height, UINT camera)
 	{
 		std::array<UINT, 3> attached{};
+		float sphereExtent = 0.0f;
 		UINT visibleCrossings = 0, occludedCrossings = 0, depthDifferences = 0, interiorDifferences = 0, depthValueDifferences = 0, nonfinitePixels = 0;
 		const float zoom = camera == 0 ? 1.0f : 1.18f;
 		const float centerX = camera == 0 ? 0.0f : 0.3f;
@@ -954,6 +1127,8 @@ namespace
 			const float y = (1.0f - 2.0f * (static_cast<float>(i / width) + 0.5f) / static_cast<float>(height)) * 2.5f * zoom + centerY;
 			const auto patch = std::clamp(static_cast<int>(std::floor((x + 5.1f) / 3.4f)), 0, 2);
 			const float localX = x - static_cast<float>(patch - 1) * 3.4f;
+			if (patch == 0 && p.w == 2)
+				sphereExtent = std::max(sphereExtent, std::hypot(localX, y));
 			const bool hasDrySurface = scene.pixels[2][i].w == 1;
 			if (hasDrySurface && std::abs(y) < 0.75f && p.w == 2 && p.x > 0)
 				++attached[patch];
@@ -963,6 +1138,8 @@ namespace
 				++occludedCrossings;
 		}
 		std::cout << "Visible attached pixels (sphere/cylinder/plate) " << attached[0] << '/' << attached[1] << '/' << attached[2] << '\n';
+		std::cout << "Settled jet extent on radius 1.38 sphere " << sphereExtent << '\n';
+		Require(sphereExtent > 1.25f && sphereExtent < 1.38f + 0.15f, "Jet missed the rim or extended past its maximum bead height");
 		std::cout << "Front/rear crossing visibility " << visibleCrossings << '/' << occludedCrossings << '\n';
 		std::cout << "Forward/reverse coverage differences " << depthDifferences << " (interior " << interiorDifferences << ")\n";
 		std::cout << "Forward/reverse depth differences " << depthValueDifferences << '\n';
@@ -982,6 +1159,39 @@ namespace
 		}
 		std::cout << "Indexed/expanded coverage or depth differences " << differences << '\n';
 		Require(differences <= 6, "Indexed grid changed fixture coverage or depth");
+	}
+
+	void ValidateSlide(Fixture& fixture, const fs::path& output, UINT width, UINT height, UINT camera)
+	{
+		// Matched five-second contact states on the inclined plate, dimensions in game units.
+		const float pixelX = 10.6f * (camera ? 1.18f : 1.0f) / width;
+		const float pixelY = 5.0f * (camera ? 1.18f : 1.0f) * std::hypot(1.0f, 0.54f) / height;
+		auto check = [&](float radius, float run, float length, float breadth, float depth, const char* name) {
+			const ImpactStage stage{ 0.5f, 0.5f, radius, 255, false, true, true, 1.30f, run };
+			const auto frame = fixture.RunImpact(stage);
+			UINT left = width, top = height, right = 0, bottom = 0;
+			float peak = 0;
+			for (UINT i = 0; i < width * height; ++i) {
+				const auto& sample = frame.pixels[2][i];
+				if (sample.w != 2 || sample.x <= 0.008f)
+					continue;
+				left = std::min(left, i % width);
+				right = std::max(right, i % width);
+				top = std::min(top, i / width);
+				bottom = std::max(bottom, i / width);
+				peak = std::max(peak, sample.x);
+			}
+			Require(right > left && bottom > top, "Missing sliding contact");
+			const float w = (right - left + 1) * pixelX;
+			const float h = (bottom - top + 1) * pixelY;
+			std::cout << name << " length/width/peak " << h << '/' << w << '/' << peak << '\n';
+			Require(std::abs(h - length) < 0.04f * length + 2 * pixelY &&
+				std::abs(w - breadth) < 0.04f * breadth + 2 * pixelX && std::abs(peak - depth) < 0.008f,
+				"Sliding contact lost its elongated footprint or thickness");
+			Capture(output / name, fixture.RunImpact(stage, true), width, height, 0);
+		};
+		check(0.18455f, 0.40671f, 0.781f, 0.379f, 0.091f, "slide-large.ppm");
+		check(0.14209f, 0.17784f, 0.528f, 0.322f, 0.076f, "slide-small.ppm");
 	}
 
 	void ValidateHandoff(Fixture& fixture, const fs::path& output, UINT width, UINT height, UINT camera, bool torso)
@@ -1052,12 +1262,24 @@ namespace
 	void ValidateReference(const Frame& dry, const Frame& wet)
 	{
 		size_t dryPixels = 0, changedWetPixels = 0, specularPixels = 0;
+		size_t rimPixels = 0, corePixels = 0;
+		double rimRoughness = 0, coreRoughness = 0, rimScatter = 0, coreScatter = 0;
 		float maxDepthError = 0.0f;
 		for (size_t i = 0; i < wet.depth.size(); ++i) {
 			const auto color = wet.pixels[0][i];
 			const auto initial = dry.pixels[0][i];
 			const auto layer = wet.pixels[2][i];
 			const auto optics = wet.pixels[3][i];
+			const float roughness = wet.pixels[1][i].w;
+			if (layer.x >= 0.001f && layer.x <= 0.009f) {
+				++rimPixels;
+				rimRoughness += roughness;
+				rimScatter += layer.y;
+			} else if (layer.x >= 0.065f) {
+				++corePixels;
+				coreRoughness += roughness;
+				coreScatter += layer.y;
+			}
 			maxDepthError = std::max(maxDepthError, std::abs(wet.depth[i] - (1.0f - optics.y / 16.0f)));
 			Require(wet.depth[i] == dry.depth[i], "Optical compositing changed opaque device depth");
 			Require(optics.x >= 0.0f && optics.x <= 1.0f && optics.z <= optics.y && optics.w == layer.w,
@@ -1075,6 +1297,11 @@ namespace
 			}
 		}
 		const auto area = wet.depth.size();
+		Require(rimPixels && corePixels, "Missing film thickness samples");
+		Require(coreRoughness / corePixels < rimRoughness / rimPixels && coreRoughness > 0,
+			"Thick coating lost its smoother reflection");
+		Require(rimScatter / rimPixels < 0.02 && coreScatter / corePixels > 0.20 && coreScatter / corePixels < 0.80,
+			"Film should show the substrate through the rim and scatter light in the core");
 		Require(maxDepthError <= 2e-6f, "Optical opaque depth differs from the reference surface");
 		Require(dryPixels > area / 2 && changedWetPixels > area / 100 && specularPixels > area / 4000, "Optical comparison missed its dry, cloudy, or glossy regions");
 		std::cout << "Reference: unchanged dry " << dryPixels << ", changed wet " << changedWetPixels
@@ -1148,6 +1375,7 @@ int wmain(int argc, wchar_t* argv[])
 			ValidateHandoff(fixture, output / "torso", width, height, camera, true);
 			return 0;
 		}
+		fixture.CheckJetFilm();
 		fixture.CheckMotionProbe(shaders, argc == 10);
 		if (argc == 10) {
 			Benchmark(fixture, StrandPass::Indexed, false, "Atlas/opaque/strand");
@@ -1159,6 +1387,86 @@ int wmain(int argc, wchar_t* argv[])
 		fixture.CheckTransmissionResolve(true);
 		std::cout << "Transmission foreground taps, HDR, alpha, and motion checks passed\n";
 		const Frame baseline = fixture.Run(true, StrandPass::None);
+		ValidateSlide(fixture, output, width, height, camera);
+		{
+			const ImpactStage slide{ 0.50f, 0.5f, 0.12f, 255, false, true, true, 1.30f, 0.22f };
+			auto coveredColumns = [&](float spacing, bool join, UINT atlas = UINT_MAX) {
+				const auto frame = fixture.RunImpact(slide, false, 2, join, spacing, atlas);
+				std::vector<bool> covered(width);
+				for (size_t i = 0; i < frame.pixels[2].size(); ++i) {
+					const auto& sample = frame.pixels[2][i];
+					if (sample.w < 2)
+						continue;
+					if (atlas != UINT_MAX)
+						Require(std::isfinite(sample.x) && sample.x < 0.11f, "Stacked or invalid surface height");
+					if (sample.x > 0.005f)
+						covered[i % width] = true;
+				}
+				if (atlas != UINT_MAX) {
+					int runs = 0;
+					for (UINT j = 0; j < width; ++j)
+						runs += covered[j] && (!j || !covered[j - 1]);
+					std::cout << "Skin surface atlas " << atlas << " spacing " << spacing << " runs " << runs << " pass ms " << frame.milliseconds[2] << '\n';
+					Require(runs == (spacing < 0.1f ? 1 : 2), "Skin surface lost an overlap or bridged a dry gap");
+				}
+				return std::count(covered.begin(), covered.end(), true);
+			};
+			for (UINT atlas : { 0u, 1u, 2u }) {
+				coveredColumns(0.06f, false, atlas);
+				coveredColumns(0.20f, false, atlas);
+			}
+			Require(coveredColumns(0.137f, true) > coveredColumns(0.137f, false), "Nearby sliding contacts failed to meet");
+			Require(coveredColumns(0.20f, true) == coveredColumns(0.20f, false), "Distant sliding contacts stretched across a gap");
+		}
+		{
+			const Frame edge = fixture.RunImpact({ 0.96f, 0.5f, 0.21f, 255, false, false, true });
+			size_t attached = 0, outside = 0;
+			for (size_t i = 0; i < edge.depth.size(); ++i) {
+				if (edge.pixels[2][i].w <= 1.0f)
+					continue;
+				if (baseline.depth[i] == 0.0f)
+					++outside;
+				else
+					++attached;
+			}
+			std::cout << "Ledge pixels attached / outside " << attached << '/' << outside << '\n';
+			Require(attached > 10 && outside * 10 < attached, "Wet bead projected a shelf past the plate edge");
+		}
+		{
+			const ImpactStage wet{ 0.50f, 0.5f, 0.20f, 255, false, false, true };
+			float separateJump = 0;
+			size_t separateCoverage = 0;
+			for (bool join : { false, true }) {
+				const auto stack = fixture.RunImpact(wet, false, 5, join);
+				Capture(output / (join ? "joined.ppm" : "separate.ppm"), stack, width, height, 0);
+				size_t coverage = 0;
+				float jump = 0;
+				const auto& depth = stack.pixels[2];
+				for (size_t i = 0; i < depth.size(); ++i) {
+					if (depth[i].w != 2)
+						continue;
+					++coverage;
+					if (i < width || depth[i - width].w != 2 || std::min(depth[i].x, depth[i - width].x) <= .023f)
+						continue;
+					const auto& a = stack.pixels[1][i];
+					const auto& b = stack.pixels[1][i - width];
+					const float delta = std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+					Require(std::isfinite(delta), "Invalid surface normal at a wet join");
+					jump = std::max(jump, delta);
+				}
+				if (!join) {
+					separateCoverage = coverage;
+					separateJump = jump;
+				} else {
+					std::cout << "Overlapping drops, covered pixels " << separateCoverage << " -> " << coverage
+					          << ", peak vertical normal change " << separateJump << " -> " << jump << '\n';
+					Require(coverage > 0 && std::abs(double(coverage) - separateCoverage) < .02 * separateCoverage,
+						"Wet join changed the contact footprint");
+					if (height >= 450)
+						Require(jump < .85f * separateJump, "Wet join left a hard ridge between overlapping drops");
+				}
+			}
+		}
 		const Frame forward = fixture.Run(false, StrandPass::Indexed);
 		const Frame expanded = fixture.Run(true, StrandPass::Expanded);
 		const Frame reverse = fixture.Run(true, StrandPass::Indexed);

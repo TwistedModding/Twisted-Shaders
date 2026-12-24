@@ -40,8 +40,10 @@ $entries = [ordered]@{
     StrandPS = 'ps_5_0'
     OpticalStrandPS = 'ps_5_0'
     ResolveTransmission = 'cs_5_0'
+    Landing = 'cs_5_0'
     MotionProbe = 'cs_5_0'
     ContactSplat = 'cs_5_0'
+    Surface = 'cs_5_0'
 }
 foreach ($entry in $entries.Keys) {
     $defines = @()
@@ -49,13 +51,16 @@ foreach ($entry in $entries.Keys) {
     if ($entry -eq 'OpticalStrandPS') { $defines += @('/D', 'BODY_FLUIDS_OPTICS=1') }
     $source = switch ($entry) {
         ResolveTransmission { Join-Path $PSScriptRoot 'ResolveTransmission.hlsl' }
-        MotionProbe { Join-Path $root 'features/Body Fluids/Shaders/BodyFluids/Land.cs.hlsl' }
+        { $_ -in 'Landing', 'MotionProbe' } { Join-Path $fluidShaders 'BodyFluids/Land.cs.hlsl' }
+        Surface { Join-Path $fluidShaders 'BodyFluids/Surface.cs.hlsl' }
         ContactSplat { Join-Path $fluidShaders 'BodyFluids/Splat.cs.hlsl' }
         default { $fixture }
     }
     $function = switch ($entry) {
         ResolveTransmission { 'main' }
+        Landing { 'main' }
         MotionProbe { 'Probe' }
+        Surface { 'main' }
         ContactSplat { 'main' }
         default { $entry }
     }

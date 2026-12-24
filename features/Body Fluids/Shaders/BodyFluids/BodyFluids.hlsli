@@ -24,7 +24,7 @@ namespace BodyFluids
 		float pad;
 	};
 
-	// Number of the fluid on top in the film, laid out like Height; not bound where only the first was laid
+	// Top fluid index and residual jet film bit, laid out like Height
 	Texture2D<uint> Kind : register(t117);
 	StructuredBuffer<Fluid> Fluids : register(t118);
 
@@ -63,7 +63,7 @@ namespace BodyFluids
 		return 1.0 - exp(-depth * fluid.Density);
 	}
 
-	// The thin film left by a run is mostly clear. Cloudiness builds up where gel gathers.
+	// Scattering increases through the moving core.
 	float GetSkinOpticalDepth(float depth)
 	{
 		return depth * lerp(0.85, 4.05, smoothstep(0.012, 0.045, depth));
@@ -74,22 +74,28 @@ namespace BodyFluids
 		return saturate(depth / 0.044);
 	}
 
-	float GetSkinCloudiness(Fluid fluid, float depth, float scatter, bool torso)
+	float GetSkinCloudiness(Fluid fluid, float depth, float scatter, bool torso, bool residual)
 	{
+		// Thin tracks retain pigment. Limit the optical path as repeated deposits overlap.
+		if (residual) {
+			float traceDepth = 2.4 * depth / (1.0 + depth / 0.055);
+			return GetMilky(fluid, traceDepth) * lerp(scatter, 1.0, fluid.Opacity);
+		}
 		float opticalDepth = GetSkinOpticalDepth(depth);
-		if (!torso)
-			return GetMilky(fluid, opticalDepth) * lerp(0.60 * scatter, 1.0, fluid.Opacity);
-
-		// The torso's deeper deposits retain a milky center as the film thins at the rim.
-		float core = smoothstep(0.007, 0.024, depth);
-		float density = lerp(scatter, max(scatter, 0.43), core);
-		return GetMilky(fluid, opticalDepth + 2.3 * depth * core) * lerp(0.80 * density, 1.0, fluid.Opacity);
+		// A longer path through the core returns more diffuse light. Keep the rim clear.
+		float core = smoothstep(0.014, 0.070, depth);
+		if (torso) {
+			opticalDepth += 2.3 * depth * core;
+			scatter = lerp(scatter, max(scatter, 0.43), core);
+		}
+		float backscatter = scatter * lerp(0.36, 0.80, core);
+		return GetMilky(fluid, opticalDepth) * lerp(backscatter, 1.0, fluid.Opacity);
 	}
 
-	float GetSkinWetness(float depth, float reflection)
+	float GetSkinWetness(float depth)
 	{
-		// The surface still reflects over a cloudy core.
-		return smoothstep(0.001, 0.009, depth) * lerp(0.50, 1.0, reflection);
+		// The interface is continuous well before the film becomes opaque.
+		return smoothstep(0.001, 0.0075, depth);
 	}
 
 	float3 DecodeAlbedo(float3 albedo)
@@ -114,11 +120,13 @@ namespace BodyFluids
 #	endif
 	}
 
-	float SampleSurfaceRoughness(Fluid fluid, float3 position, float3 dx, float3 dy, SamplerState samplerState)
+	float SampleSurfaceRoughness(Fluid fluid, float3 position, float3 dx, float3 dy, float depth, SamplerState samplerState)
 	{
-		float roughness = BlenderMaterial::SpecularRoughness + 0.75 * fluid.Roughness;
+		float smoothCoat = smoothstep(0.008, 0.040, depth);
+		float roughness = BlenderMaterial::SpecularRoughness + lerp(0.75, 0.58, smoothCoat) * fluid.Roughness;
 		float4 surface = FluidMaterial.SampleGrad(samplerState, float3(frac(position.xy), 1), dx.xy, dy.xy);
-		return clamp(roughness + 0.4 * (surface.b - 0.14) * step(0.01, surface.b), 0.045, 0.5);
+		float variation = (surface.b - 0.14) * step(0.01, surface.b);
+		return clamp(roughness + lerp(0.4, 0.2, smoothCoat) * variation, 0.045, 0.5);
 	}
 
 	// Colour of fluid that hides the skin it lies on
@@ -194,9 +202,9 @@ namespace BodyFluids
 			float depth = 2.0 * shapeThickness * lerp(facing, 1.0, shapeSkin.y);
 			cloud = GetMilky(fluid, lerp(depth, GetSkinOpticalDepth(depth), shapeSkin.y)) * lerp(response.Scatter, 1.0, fluid.Opacity);
 			gel = fluid.Pigment * lerp(0.78, 1.0, cloud);
-			roughness = SampleSurfaceRoughness(fluid, materialPosition, materialDx, materialDy, filmSampler);
+			roughness = SampleSurfaceRoughness(fluid, materialPosition, materialDx, materialDy, depth, filmSampler);
 			// Scattering inside the gel does not remove Fresnel reflection at its free surface.
-			wet = lerp(1.0, smoothstep(0.001, 0.012, shapeThickness), shapeSkin.y);
+			wet = lerp(1.0, GetSkinWetness(shapeThickness), shapeSkin.y);
 			gradient = response.Bump;
 		}
 		[branch] if (overSkin > 0.0)
@@ -206,9 +214,22 @@ namespace BodyFluids
 			float film = 0.0;
 			[branch] if ((Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::BFFilm) != 0)
 				film = Height.SampleLevel(filmSampler, uv, 0);
+			uint kind = film > 0.0 ? Kind.Load(int3(frac(uv) / SharedData::bodyFluidsSettings.TexelSize, 0)) : 0u;
+			if ((kind & ~BodyFluidsContact::JetFilm) != uint(index))
+				film = 0.0;
 			float combinedDepth = max(depth, film);
 			BlenderMaterial::Sample coat = BlenderMaterial::Evaluate(skinPosition, skinDx, skinDy, GetSkinRadius(combinedDepth));
-			float coatCloud = GetSkinCloudiness(fluid, combinedDepth, coat.Scatter, torso);
+			float coatCloud = GetSkinCloudiness(fluid, depth, BlenderMaterial::ScatterAt(coat.Cloud, GetSkinRadius(depth)), torso, false);
+			if (film > 0.0) {
+				bool residual = (kind & BodyFluidsContact::JetFilm) != 0;
+				float filmCloud = GetSkinCloudiness(fluid, film, BlenderMaterial::ScatterAt(coat.Cloud, GetSkinRadius(film)), torso, residual);
+#	if defined(BODY_FLUIDS_OPTICS)
+				// SceneColor already contains the film. Add only the scattering needed to reach the denser layer.
+				coatCloud = saturate((coatCloud - filmCloud) / max(1.0 - filmCloud, 1e-5));
+#	else
+				coatCloud = max(coatCloud, filmCloud);
+#	endif
+			}
 			cloud = lerp(cloud, coatCloud, overSkin);
 			float3 skin = DecodeAlbedo(albedo);
 			float3 cover = CoverSkin(fluid, skin);
@@ -216,8 +237,8 @@ namespace BodyFluids
 			cover = lerp(skin, cover, coatCloud);
 #	endif
 			gel = lerp(gel, cover, overSkin);
-			roughness = lerp(roughness, SampleSurfaceRoughness(fluid, skinPosition, skinDx, skinDy, filmSampler), overSkin);
-			wet = lerp(wet, GetSkinWetness(combinedDepth, coat.Reflect), overSkin);
+			roughness = lerp(roughness, SampleSurfaceRoughness(fluid, skinPosition, skinDx, skinDy, combinedDepth, filmSampler), overSkin);
+			wet = lerp(wet, GetSkinWetness(combinedDepth), overSkin);
 			gradient = lerp(gradient, coat.Bump * smoothstep(0.001, 0.012, depth), overSkin);
 		}
 		gradient *= 0.16 * SharedData::bodyFluidsSettings.Relief;
@@ -230,10 +251,14 @@ namespace BodyFluids
 		layer.Thickness *= 1.0 - overSkin;
 #	endif
 		layer.Wet = wet;
-		layer.Roughness = roughness;
+		// Broaden subpixel reflections where the strand turns sharply across a pixel.
+		float3 nx = ddx(shape);
+		float3 ny = ddy(shape);
+		float variance = min(0.0225, 0.25 * max(dot(nx, nx), dot(ny, ny)));
+		layer.Roughness = sqrt(roughness * roughness + variance);
 		albedo = EncodeAlbedo(gel);
 		// The body of it is lit by a softened normal; its surface, which the highlight comes from, by its own
-		normal = normalize(lerp(layer.Normal, -fromEye, Scatter * lerp(1.0, layer.Milky, shapeSkin.y)));
+		normal = normalize(lerp(layer.Normal, -fromEye, Scatter * layer.Milky));
 		vertexNormal = layer.Normal;
 #	else
 		float2 uvDx = ddx(uv);
@@ -245,7 +270,9 @@ namespace BodyFluids
 		[branch] if (height > 0.0)
 		{
 			float texel = SharedData::bodyFluidsSettings.TexelSize;
-			Fluid fluid = GetFluid(Kind.Load(int3(frac(uv) / texel, 0)));
+			uint kind = Kind.Load(int3(frac(uv) / texel, 0));
+			Fluid fluid = GetFluid(kind & ~BodyFluidsContact::JetFilm);
+			bool residual = (kind & BodyFluidsContact::JetFilm) != 0;
 			// Over a span of three texels, so the surface is as smooth as a liquid's
 			float span = 1.5 * texel;
 			float2 slope = SharedData::bodyFluidsSettings.Relief *
@@ -264,14 +291,15 @@ namespace BodyFluids
 			float3 materialDx = float3(uvDx * SkinMaterialScale, 0.0);
 			float3 materialDy = float3(uvDy * SkinMaterialScale, 0.0);
 			BlenderMaterial::Sample response = BlenderMaterial::Evaluate(materialPosition, materialDx, materialDy, GetSkinRadius(height));
-			layer.Milky = GetSkinCloudiness(fluid, height, response.Scatter, torso);
+			layer.Milky = GetSkinCloudiness(fluid, height, response.Scatter, torso, residual);
 			layer.Thickness = height;
 			float coverage = smoothstep(0.001, 0.012, height);
-			layer.Wet = GetSkinWetness(height, response.Reflect);
-			layer.Roughness = SampleSurfaceRoughness(fluid, materialPosition, materialDx, materialDy, filmSampler);
+			tilt.xyz *= coverage;
+			layer.Wet = GetSkinWetness(height);
+			layer.Roughness = SampleSurfaceRoughness(fluid, materialPosition, materialDx, materialDy, height, filmSampler);
 			float2 bump = 0.16 * SharedData::bodyFluidsSettings.Relief * response.Bump;
 			float4 detail = GetTilt(vertexNormal, positionDx, positionDy, bump.x, bump.y);
-			layer.Normal = normalize(tilt.w * normal - tilt.xyz - detail.xyz * coverage);
+			layer.Normal = normalize(tilt.w * shapeNormal - tilt.xyz - detail.xyz * coverage);
 
 			float3 skin = DecodeAlbedo(albedo);
 			albedo = EncodeAlbedo(lerp(skin, CoverSkin(fluid, skin), layer.Milky));

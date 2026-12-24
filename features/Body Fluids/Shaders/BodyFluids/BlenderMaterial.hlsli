@@ -89,10 +89,15 @@ namespace BodyFluids
 
 		struct Sample
 		{
+			float Cloud;
 			float Scatter;
-			float Reflect;
 			float2 Bump;
 		};
+
+		float ScatterAt(float cloud, float radius)
+		{
+			return cloud * (1.0 - Ramp(saturate(1.0 - radius), float3(0.09545, 0.30455, 0.67727), 0.5));
+		}
 
 		Sample Evaluate(float3 position, float3 dx, float3 dy, float radius)
 		{
@@ -113,13 +118,9 @@ namespace BodyFluids
 				bump = -BumpDepth * slope * detail * gradient;
 			}
 
-			// Spherical Gradient feeds separate transparency ramps for the cloudy and reflective branches.
-			float sphere = saturate(1.0 - radius);
-			float scatterFade = Ramp(sphere, float3(0.09545, 0.30455, 0.67727), 0.5);
-			float reflectionFade = Ramp(sphere, float3(0.12273, 0.78864, 1.0), 0.3505);
 			Sample material;
-			material.Scatter = cloud * (1.0 - scatterFade);
-			material.Reflect = (1.0 - cloud) * (1.0 - reflectionFade);
+			material.Cloud = cloud;
+			material.Scatter = ScatterAt(cloud, radius);
 			// The bump node takes the inverse of the cloud ramp.
 			material.Bump = bump;
 			return material;

@@ -2,6 +2,7 @@
 #define __BODY_FLUIDS_STRAND_HLSLI__
 
 #include "BodyFluids/Atlas.hlsli"
+#include "BodyFluids/StrandData.hlsli"
 #include "BodyFluids/Contact.hlsli"
 #include "Common/Random.hlsli"
 
@@ -12,47 +13,11 @@
 // Lying on anything else, the world or what a character wears, it is a dome on the plane it was found on.
 namespace BodyFluids
 {
-	// Mirrored by BodyFluids::StrandPoint
-	struct StrandPoint
-	{
-		float3 Position;  // of a point in the air, relative to the camera
-		float Radius;
-		float2 UV;  // of a point on skin, on the body texture
-		uint Film;  // which atlas that body's is
-		uint Flags;
-		float3 Motion;  // where it was last frame, from where it is: through the air, or over the skin
-		float Spread;   // of a point on skin: how many times its first width it has spread to
-		float Along;    // how far along the strand it is, game units, as the strand left the tip
-		float Seed;     // tells one strand's unevenness from another's
-		float Reach;    // how far the next point may be for the stretch between them to hold, game units
-		float3 Normal;  // of what a point lies on that is not skin
-		float2 SkinRun; // the downhill direction and extension of a running bead, in skin UVs
-	};
-
-	static const uint PointOnSkin = 1;
-	static const uint PointFirst = 2;  // the strand starts here
-	static const uint PointLast = 4;   // and ends here
-	static const uint PointTail = 8;   // what a point that runs over skin drags behind it; that point is the one beside it
-	static const uint PointOnSurface = 16;  // lies on something that is not skin, at Position, facing Normal
-	static const uint PointHanging = 32;
-	static const uint PointOnTorso = 64;
-	// Set on a segment that runs from a point to itself: a drop
-	static const uint SegmentDrop = 0x80000000;
-
 	StructuredBuffer<StrandPoint> StrandPoints : register(t94);
 	StructuredBuffer<uint> StrandSegments : register(t95);  // first point of each segment drawn
 	// One of each for each film; mirror kMaxFilms
 	Texture2D<float4> Atlases[16] : register(t96);
 	Texture2D<float4> PreviousAtlases[16] : register(t112);
-
-	cbuffer StrandData : register(b3)
-	{
-		float3 PreviousShift;  // added to a position, gives it relative to last frame's camera
-		uint SegmentOffset;
-		float HalfHeight;  // of what is drawn to, pixels
-		float3 pad;
-		float4 AtlasShift[16];  // XYZ rebases the atlas position to the current camera, W says it was drawn this frame
-	};
 
 	// Mirrored by BodyFluids.cpp and the standalone fixture.
 	static const uint Sides = 24;
@@ -245,6 +210,107 @@ namespace BodyFluids
 		return led <= 2.0 * apart + 0.05 && apart <= 2.0 * led + 0.05;
 	}
 
+	// Semi-axes in the contact plane and height above it, in world units.
+	float3 RunProfile(float radius, float spread, float run)
+	{
+		float width = radius * spread;
+		float draw = min(0.8 * run / max(radius, 1e-5), 2.2);
+		return float3(width / (1.0 + 0.48 * run), 1.24 * width + 0.26 * run, 0.8 * radius / (spread * (1.0 + 0.14 * draw)));
+	}
+
+	// Smoothly join the thick core and the thin skirt. Return height and its derivative by squared distance.
+	float2 RunSection(float radial)
+	{
+		float outer = 0.27 * (1.0 - radial);
+		float inner = 1.0 - 1.93 * radial;
+		float mixCore = saturate(0.5 + (inner - outer) / 0.44);
+		float h = sqrt(max(0.0, lerp(outer, inner, mixCore) + 0.22 * mixCore * (1.0 - mixCore)));
+		return float2(h, -lerp(0.27, 1.93, mixCore) / max(2.0 * h, 0.12));
+	}
+
+	// Draw the skirt toward nearby wet contacts on the same side of the chart.
+	float3 JoinSkirt(uint instance, uint first, Anchor anchor, float3 offset, float radial)
+	{
+		uint start = uint(PatchOffset) + (SegmentOffset + instance) * BodyFluidsContact::PatchStride;
+		uint count = StrandSegments[start];
+		float distanceToEdge = length(offset);
+		if (count < 2u || distanceToEdge < 1e-5)
+			return offset;
+		float width = anchor.Radius * anchor.Spread;
+		float edge = distanceToEdge / max(radial, 1e-4);
+		float3 centre = StrandPoints[first].Position;
+		float reach = 0.0;
+		[loop] for (uint i = 0; i < count; ++i) {
+			StrandPoint other = StrandPoints[StrandSegments[start + i + 1u]];
+			float2 uv = other.UV - anchor.UV;
+			float3 axis = anchor.AlongU * uv.x + anchor.AlongV * uv.y;
+			float gap = length(axis);
+			float coverage = width + other.Radius * other.Spread;
+			float3 delta = other.Position - centre;
+			float continuous = 1.0 - smoothstep(0.08 + 0.20 * gap, 0.12 + 0.40 * gap, length(delta - axis));
+			float facing = smoothstep(0.68, 0.93, dot(other.Normal, anchor.Normal));
+			float aligned = saturate(dot(offset, axis) / max(gap * distanceToEdge, 1e-6));
+			float weight = facing * continuous * smoothstep(0.67, 0.99, aligned);
+			float ratio = gap / max(coverage, 1e-5);
+			float influence = weight * (1.0 - smoothstep(1.37, 1.50, ratio));
+			float extra = ratio * width * 1.25 - edge;
+			reach = max(reach, extra * influence);
+		}
+		return offset * (1.0 + reach * radial * radial * radial / distanceToEdge);
+	}
+
+	// The derivative of sum(h^4) / sum(h^3) gives one normal without adding duplicate thickness.
+	void BlendCoat(uint instance, float2 uv, float3 alongU, float3 alongV, float3 up, float torso,
+		float settled, inout float height, inout float3 normal)
+	{
+		uint start = uint(PatchOffset) + (SegmentOffset + instance) * BodyFluidsContact::PatchStride;
+		uint count = StrandSegments[start];
+		if (count < 2u)
+			return;
+		float4 top = 0.0, bottom = 0.0;
+		[loop] for (uint i = 0; i < count; ++i) {
+			StrandPoint samplePoint = StrandPoints[StrandSegments[start + i + 1u]];
+			float2 delta = uv - samplePoint.UV;
+			float3 offset = alongU * delta.x + alongV * delta.y;
+			float spread = max(samplePoint.Spread, 1.0);
+			float width = samplePoint.Radius * BodyFluidsContact::CoatWidth(spread, torso);
+			float inverse = rcp(max(width * width, 1e-8));
+			float dome = saturate(1.0 - dot(offset, offset) * inverse);
+			float impact = float((samplePoint.Flags >> BodyFluidsContact::ImpactShift) & 255u) / 255.0;
+			float scale = 0.8 * samplePoint.Radius / spread * BodyFluidsContact::Ease(impact) * sqrt(dome);
+			float h = scale * dome;
+			float3 slope = (-3.0 * scale * inverse) * offset;
+			float3 path = alongU * samplePoint.SkinRun.x + alongV * samplePoint.SkinRun.y;
+			float run = length(path);
+			if (run > 1e-4) {
+				float3 dir = path / run;
+				float3 profile = RunProfile(samplePoint.Radius, spread, run);
+				float longitudinal = dot(offset, dir);
+				float3 transverse = offset - longitudinal * dir;
+				longitudinal += 0.12 * run;
+				float2 invSq = rcp(max(profile.xy * profile.xy, 1e-8));
+				float radial = dot(transverse, transverse) * invSq.x + longitudinal * longitudinal * invSq.y;
+				float2 section = RunSection(radial) * (profile.z * BodyFluidsContact::Ease(impact));
+				float moving = smoothstep(0.0, 0.015, run);
+				h = lerp(h, section.x, moving);
+				float3 grad = 2.0 * section.y * (transverse * invSq.x + longitudinal * dir * invSq.y);
+				slope = lerp(slope, grad, moving);
+			}
+			float h3 = h * h * h;
+			top += float4(4.0 * h3 * slope, h3 * h);
+			bottom += float4(3.0 * h * h * slope, h3);
+		}
+		float inv = rcp(max(bottom.w, 1e-12));
+		float surface = top.w * inv;
+		float3 gradient = (top.xyz - surface * bottom.xyz) * inv;
+		float3 sharedNormal = normalize(up - (gradient - up * dot(up, gradient)));
+		float blend = smoothstep(0.75, 1.0, settled) * smoothstep(0.002, 0.018, surface);
+		// Endpoint domes can end below a connecting strand. Keep its crown intact.
+		blend *= 1.0 - smoothstep(0.1 * surface, 0.45 * surface + 1e-5, height - surface);
+		height = lerp(height, surface, blend);
+		normal = normalize(lerp(normal, sharedNormal, blend));
+	}
+
 	float GetLump(float lengthwise, float seed)
 	{
 		return 1.0 + LumpDepth * Random::perlinNoise(float3(lengthwise * LumpsPerUnit, seed, 0.5));
@@ -274,8 +340,41 @@ namespace BodyFluids
 		float OverSkin;     // how much of what it lies on is skin
 	};
 
+	StructuredBuffer<SurfaceVertex> SkinMesh : register(t93);
+
+	StrandVertex ReadSurface(uint instance, uint id)
+	{
+		uint cell = id / 6;
+		uint base = instance * Row * Row + cell / TileSide * Row + cell % TileSide;
+		uint a = base, b = base + Row, c = base + 1;
+		if (id % 6 >= 3)
+			a += Row + 1;
+		SurfaceVertex va = SkinMesh[a], vb = SkinMesh[b], vc = SkinMesh[c];
+		SurfaceVertex v = va;
+		if (id % 3 == 1)
+			v = vb;
+		if (id % 3 == 2)
+			v = vc;
+		StrandVertex result = (StrandVertex)0;
+		// All three corners reject a dry triangle or a jump across a chart seam.
+		result.Valid = min(va.Height, min(vb.Height, vc.Height)) >= 0 &&
+			max(va.Height, max(vb.Height, vc.Height)) > 0.001 &&
+			max(distance(va.Position, vb.Position), max(distance(va.Position, vc.Position), distance(vb.Position, vc.Position))) < 0.35;
+		result.Position = v.Position;
+		result.PreviousPosition = v.Previous;
+		result.UV = float2(v.Texel & 65535u, v.Texel >> 16) / SurfaceResolution;
+		result.Normal = v.Normal;
+		result.Tangent = normalize(cross(abs(v.Normal.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0), v.Normal));
+		result.Bitangent = cross(v.Normal, result.Tangent);
+		result.Thickness = v.Thickness;
+		result.Contact = smoothstep(0, 0.018, v.Height);
+		result.OnSkin = result.OverSkin = 1;
+		result.Coordinate = float3(result.UV, 0);
+		return result;
+	}
+
 	// viewProj takes a position relative to the camera to clip space
-	StrandVertex GetStrandVertexOnGrid(uint instance, uint ring, uint side, float4x4 viewProj)
+	StrandVertex GetTubeVertex(uint instance, uint ring, uint side, float4x4 viewProj)
 	{
 		uint segment = StrandSegments[SegmentOffset + instance];
 		uint first = segment & ~SegmentDrop;
@@ -307,6 +406,37 @@ namespace BodyFluids
 				d = after.xyz;
 		}
 
+		// Share a tangent across the bend even when the two legs have unequal lengths.
+		if ((firstFlags | secondFlags) & BodyFluidsContact::BridgeFlag) {
+			bool forward = (secondFlags & BodyFluidsContact::BridgeFlag) != 0;
+			float3 rim = StrandPoints[forward ? second : first].Normal;
+			float3 start = forward ? b.Position : c.Position;
+			float3 bend = forward ? c.Position : b.Position;
+			float3 end = forward ? d : a;
+			float3 leg = bend - start;
+			float3 other = end - bend;
+			float u = length(leg), v = length(other);
+			float3 tangent = leg;
+			float3 join = 0.5 * leg;
+			if (v > 1e-5) {
+				float3 bisector = leg * v + other * u;
+				join = bisector * (2.0 * u * v / max(1e-6, (u + v) * length(bisector)));
+			}
+			// Fit the upper Hermite segment to the finite rim before the free span.
+			float reach = length(rim.xy);
+			if (start.z >= end.z && leg.z < -1e-4 && reach > 1e-5 && !((firstFlags | secondFlags) & PointTail)) {
+				float2 dir = rim.xy / reach;
+				float t = clamp(rim.z / leg.z, 0.05, 0.55);
+				float2 curve = t * t * ((3.0 - 2.0 * t) * leg.xy - (1.0 - t) * join.xy);
+				float slope = (reach - dot(dir, curve)) / (t * (1.0 - t) * (1.0 - t));
+				tangent.xy = dir * clamp(slope, 0.0, -2.5 * leg.z);
+			}
+			float3 outer = bend - 2.0 * tangent;
+			float3 inner = start + 2.0 * join;
+			a = forward ? outer : inner;
+			d = forward ? inner : outer;
+		}
+
 		// How much the wider one end is than the other, the share of the segment the swell to it takes, and
 		// the share of the strips that go to it
 		float swell = saturate((max(b.Radius, c.Radius) / max(min(b.Radius, c.Radius), 1e-5) - SwellFrom) / (SwellFull - SwellFrom));
@@ -318,6 +448,14 @@ namespace BodyFluids
 		uint cap = drop ? Strips / 2 : CapStrips;
 		uint opening = (firstFlags & PointFirst) ? (swell > 0.5 && widens ? cap / 2 : cap) : 0;
 		uint closing = (secondFlags & PointLast) ? (swell > 0.5 && !widens ? cap / 2 : cap) : 0;
+		uint tipDraw = (secondFlags >> BodyFluidsContact::DrawShift) & 255u;
+		bool pendant = !drop && (secondFlags & PointLast) && tipDraw != 0u;
+		bool rooted = pendant && (secondFlags & PointHanging) && b.OnSkin > 0.5;
+		// The root closes inside the coating. Spend its cap rings on the meniscus.
+		if (rooted) {
+			opening = 1;
+			closing = 3;
+		}
 		float strip = saturate((float(ring) - float(opening)) / max(float(Strips - opening - closing), 1.0));
 		// The swell lies at the wider end
 		if (!widens)
@@ -334,6 +472,16 @@ namespace BodyFluids
 		else if (ring > Strips - closing)
 			turn = 1.5707963 * float(ring - (Strips - closing)) / max(closing, 1);
 		bool rounded = turn != 0.0;
+
+		// A terminal tip uses the draw byte for its supply. Sample the wide root more closely.
+		float supply = saturate((float(tipDraw) - 1.0) / 254.0);
+		if (pendant) {
+			along = lerp(along, along * along, rooted ? 1.0 : supply);
+			// The airborne tip's normal slot carries the simulated midpoint offset.
+			float3 bend = rooted ? 8.0 * StrandPoints[second].Normal : 0.0;
+			a = 2.0 * b.Position - c.Position - bend;
+			d = 2.0 * c.Position - b.Position - bend;
+		}
 
 		// A smooth curve through the points
 		float along2 = along * along;
@@ -354,15 +502,21 @@ namespace BodyFluids
 		float onSkin = lerp(b.OnSkin, c.OnSkin, along);
 		float lies = lerp(b.Lying, c.Lying, along);
 		float settled = lerp(b.Lying * b.Settled, c.Lying * c.Settled, along);
+		if (rooted)
+			settled = 0.0;
 		float3 underNormal = normalize(lerp(b.Normal, c.Normal, along) + float3(0.0, 0.0, 1e-5));
 		float3 alongSkin = heading - underNormal * dot(heading, underNormal);
 		float runLength = 0.0;
-		if (drop && b.OnSkin > 0.5) {
-			float2 runUV = StrandPoints[first].SkinRun;
-			float3 run = b.AlongU * runUV.x + b.AlongV * runUV.y;
+		bool wetJet = (firstFlags & secondFlags & BodyFluidsContact::WetJetFlag) != 0;
+		bool attached = wetJet && b.OnSkin > 0.5 && c.OnSkin > 0.5 && b.Film == c.Film;
+		float drift = 0.0;
+		if ((drop && b.OnSkin > 0.5) || attached) {
+			float2 runUV = lerp(StrandPoints[first].SkinRun, StrandPoints[second].SkinRun, along);
+			float3 run = lerp(b.AlongU, c.AlongU, along) * runUV.x + lerp(b.AlongV, c.AlongV, along) * runUV.y;
 			run -= underNormal * dot(run, underNormal);
 			runLength = length(run);
-			if (runLength > 1e-4)
+			drift = drop ? runLength : dot(heading, run);
+			if (drop && runLength > 1e-4)
 				alongSkin = run / runLength;
 		}
 		float level = length(alongSkin);
@@ -372,9 +526,17 @@ namespace BodyFluids
 				alongSkin = cross(underNormal, float3(0.0, 1.0, 0.0));
 		}
 		bool single = distance(b.Position, c.Position) < 1e-4;
-		float lying = settled * (single ? 1.0 : smoothstep(LyingFrom, LyingFull, level));
+		float lying = settled * (single || attached ? 1.0 : smoothstep(LyingFrom, LyingFull, level));
+		if (wetJet && !drop) {
+			// A chord across a concavity can lift off between its two wet ends.
+			float clearance = dot(c.Position - b.Position, b.Normal - c.Normal) * 0.125;
+			float arch = 4.0 * along * (1.0 - along);
+			float lift = arch * arch * smoothstep(0.01, max(0.04, min(b.Radius, c.Radius)), clearance);
+			lying *= 1.0 - lift;
+			settled *= 1.0 - lift;
+		}
 		bool contactDrop = drop && (firstFlags & BodyFluidsContact::ImpactFlag) && b.Lying > 0.5;
-		if (!contactDrop)
+		if (!contactDrop && !rooted)
 			centre += 1.15 * lerp(b.Normal * (b.Radius * b.Lying * (1.0 - b.Settled)),
 				c.Normal * (c.Radius * c.Lying * (1.0 - c.Settled)), along);
 		heading = normalize(lerp(heading, normalize(alongSkin), contactDrop ? 1.0 : lying));
@@ -390,25 +552,61 @@ namespace BodyFluids
 		float lengthwise = lerp(b.Along, c.Along, along);
 		float seed = StrandPoints[first].Seed;
 		float coatProfile = contactDrop ? lying : 0.0;
-		float lump = lerp(GetLump(lengthwise, seed), 1.0, coatProfile);
+		float lump = pendant ? 1.0 : lerp(GetLump(lengthwise, seed), 1.0, coatProfile);
 		float even = lerp(b.Radius, c.Radius, eased * eased * (3.0 - 2.0 * eased));
 		float baseRadius = even * lump;
 		float neck = 0.0;
-		if (!drop && ((firstFlags | secondFlags) & PointHanging)) {
+		bool released = (firstFlags & PointTail) && !(secondFlags & BodyFluidsContact::JetFlag) && b.Lying == 0.0;
+		float drawScale = 1.0;
+		float drawSlope = 0.0;
+		uint skinDraw = (firstFlags >> BodyFluidsContact::DrawShift) & 255u;
+		if (!drop && attached && skinDraw > 1u) {
+			float draw = (float(skinDraw) - 1.0) / 254.0;
+			float pinch = BodyFluidsContact::Pinch(draw);
+			float retract = BodyFluidsContact::Retract(draw);
+			float q = 4.0 * along * (1.0 - along);
+			drawScale = (1.0 - pinch * q) * (1.0 - retract * q);
+			drawSlope = -4.0 * (1.0 - 2.0 * along) * (pinch + retract - 2.0 * pinch * retract * q);
+		} else if (pendant) {
+			BodyFluidsContact::Section section = BodyFluidsContact::PendantSection(along, supply, distance(b.Position, c.Position));
+			drawScale = sqrt(section.area);
+			drawSlope = 0.5 * section.slope / drawScale;
+		} else if (!drop && released) {
+			float strength = smoothstep(0.12, 1.4, distance(b.Position, c.Position));
+			float wave, slope;
+			sincos(6.2831853 * along, wave, slope);
+			drawScale -= strength * (0.38 * wave + 0.30 * along2 * along2);
+			drawSlope = -strength * (2.3876104 * slope + 1.2 * along3);
+		} else if (!drop && ((firstFlags | secondFlags) & PointHanging)) {
 			float reference = max(abs(c.Along - b.Along), 0.06);
 			float stretch = distance(b.Position, c.Position) / reference;
-			neck = lerp(0.22, 0.45, smoothstep(1.35, 5.5, stretch));
+			bool drawn = (firstFlags & BodyFluidsContact::WetJetFlag) && (secondFlags & PointHanging);
+			neck = lerp(0.22, 0.45, smoothstep(1.35, 5.5, stretch)) * (drawn ? 0.32 : 1.0);
+		} else if (!drop && (firstFlags & secondFlags & BodyFluidsContact::JetFlag)) {
+			float load = distance(b.Position, c.Position) / max(StrandPoints[first].Reach, 1e-5);
+			neck = 0.42 * smoothstep(0.72, 1.0, load);
 		}
 		float acrossNeck = along * (1.0 - along);
-		float neckScale = 1.0 - 16.0 * neck * acrossNeck * acrossNeck;
+		float neckScale = drawScale - 16.0 * neck * acrossNeck * acrossNeck;
 		float radius = baseRadius * neckScale;
+		// Keep the transition local in world space, even as the free end stretches.
+		float rootBlend = 0.0;
+		float rootSlope = 0.0;
+		if (rooted) {
+			float reach = min(0.38, pace);
+			float q = saturate(1.0 - along * pace / max(reach, 1e-5));
+			float flare = min(0.052, 2.5 * b.Radius) * saturate(pace / 0.45);
+			radius += flare * q * q;
+			rootSlope = -2.0 * flare * q / max(reach, 1e-5);
+			rootBlend = BodyFluidsContact::Ease(q);
+		}
 		// How fast it widens along its length, as radius to length
 		float widening = 0.0;
 		if (!rounded && pace > 1e-3) {
-			float lumpRise = (GetLump(lengthwise + LumpStep, seed) - lump) / LumpStep;
-			float neckSlope = -32.0 * neck * acrossNeck * (1.0 - 2.0 * along);
+			float lumpRise = pendant ? 0.0 : (GetLump(lengthwise + LumpStep, seed) - lump) / LumpStep;
+			float neckSlope = drawSlope - 32.0 * neck * acrossNeck * (1.0 - 2.0 * along);
 			float baseSlope = (c.Radius - b.Radius) * 6.0 * eased * (1.0 - eased) / span * lump + even * lumpRise * (c.Along - b.Along);
-			widening = (baseSlope * neckScale + baseRadius * neckSlope) / pace;
+			widening = (baseSlope * neckScale + baseRadius * neckSlope) / pace + rootSlope;
 			widening = clamp(widening, -MaxWidening, MaxWidening);
 		}
 
@@ -419,7 +617,15 @@ namespace BodyFluids
 		float torso = lerp((firstFlags & PointOnTorso) ? 1.0 : 0.0, (secondFlags & PointOnTorso) ? 1.0 : 0.0, along);
 		float wide = BodyFluidsContact::CoatWidth(spread, torso);
 		float runRadii = min(runLength / max(radius, 1e-5), 2.2);
-		float high = lerp(0.80 / spread, BodyFluidsContact::CoatHeight(even, spread, torso), onSkin) / (1.0 + 0.14 * runRadii);
+		float high = lerp(0.80 / spread, BodyFluidsContact::CoatHeight(even, spread, torso), wetJet ? 0.0 : onSkin) / (1.0 + 0.14 * runRadii);
+		float moving = attached ? smoothstep(0.0, 0.015, runLength) * lying : 0.0;
+		float3 profile = RunProfile(radius, spread, runLength) / max(radius, 1e-5);
+		if (attached && !drop) {
+			wide = 1.22 * spread;
+			high = lerp(high, 0.89 / spread, lying);
+		}
+		wide = lerp(wide, profile.x, moving);
+		high = lerp(high, profile.z, moving);
 		float share = float(side) / Sides;
 		const float circleRadians = 6.2831853;
 		float angle = (share - 0.25) * circleRadians;
@@ -446,20 +652,25 @@ namespace BodyFluids
 
 		// A running bead tapers upstream. Both ends flatten into the skin as they narrow.
 		float tip = sin(turn);
-		float2 taper = GetCapTaper(saturate(cos(turn)), lying);
+		float girth = saturate(cos(turn));
+		float2 taper = lerp(GetCapTaper(girth, lying), float2(girth, girth * girth), moving);
 		uint tipFlags = turn < 0.0 ? firstFlags : secondFlags;
 		float airCap = (tipFlags & PointHanging) ? 1.9 : 1.25;
 		float capLength = lerp(airCap, wide, lying);
-		if (turn < 0.0)
+		if (attached) {
+			float endLength = profile.y - sign(turn) * 0.12 * drift / max(radius, 1e-5);
+			capLength = lerp(capLength, endLength, moving);
+		} else if (turn < 0.0)
 			capLength += runRadii * lying;
 		// How high over the strand's middle, or over the skin, the surface is there, in radii
 		float rise = shape.y * taper.y - lying * high * BodyFluidsContact::SkinSink;
-		float girth = saturate(cos(turn));
 		float contactWidth = lerp(1.0, wide, coatProfile);
 		float lateral = contactDrop ? circle.x * girth * contactWidth : shape.x * taper.x;
 		float2 coatOffset = float2(circle.x * girth, tip);
 		float coatEdge = sqrt(saturate(1.0 - dot(coatOffset, coatOffset)));
 		float coatRise = high * coatEdge * coatEdge * coatEdge;
+		float2 section = RunSection(dot(coatOffset, coatOffset));
+		coatRise = lerp(coatRise, high * section.x, moving);
 		if (contactDrop) {
 			// Keep the top and bottom of the drop in the same mesh throughout impact.
 			float airRise = 1.0 + circle.y * girth;
@@ -476,6 +687,9 @@ namespace BodyFluids
 		float2 taperShaded = GetCapTaper(girthShaded, lying);
 		float widthSlope = lerp(1.0, 2.0 * girthShaded, CapPinch);
 		float heightSlope = lerp(widthSlope, widthSlope * girthSquared + 2.0 * girthShaded * taperShaded.x, lying);
+		taperShaded = lerp(taperShaded, float2(girthShaded, girthSquared), moving);
+		widthSlope = lerp(widthSlope, 1.0, moving);
+		heightSlope = lerp(heightSlope, 2.0 * girthShaded, moving);
 		float lengthShaded = rounded ? capLength : 1.0;
 		float2 slope = rounded ? -tipShaded * float2(widthSlope, heightSlope) : widening;
 		float3 lean = float3(lengthShaded * shapeTurn.y * taperShaded.y, -lengthShaded * shapeTurn.x * taperShaded.x,
@@ -485,21 +699,27 @@ namespace BodyFluids
 		float broadest = radius * lerp(1.0, max(wide, high), lying);
 		float size = radius * (HalfHeight < 1.0 ? 1.0 : max(1.0, MinPixels * pixel / max(broadest, 1e-5)));
 
-		StrandVertex vertex;
+		StrandVertex vertex = (StrandVertex)0;
 		vertex.Valid = Holds(from, to, first);
 		vertex.UV = along < 0.5 ? b.UV : c.UV;
 		// Where the vertex stands: on the strand's own level, and lying on skin on the skin itself, found
 		// where the texture leads from the nearer point of the strand
 		float3 foot = centre + heading * (tip * capLength * size) + across * (lateral * size);
+		[branch] if (attached && contactDrop && PatchOffset > 0.0 && lying > 0.75) {
+			float3 joined = JoinSkirt(instance, first, b, foot - centre, length(coatOffset));
+			foot = centre + lerp(foot - centre, joined, smoothstep(0.75, 1.0, lying));
+		}
 		float3 footUp = up;
 		bool onB = b.OnSkin > 0.5;
 		bool onC = c.OnSkin > 0.5;
-		bool samePatch = onB && onC && b.Film == c.Film && Adjoin(b, c) && dot(b.Normal, c.Normal) > 0.35;
+		float minAlignment = skinDraw != 0u ? BodyFluidsContact::BendLimit : 0.35;
+		bool samePatch = onB && onC && b.Film == c.Film && Adjoin(b, c) && dot(b.Normal, c.Normal) > minAlignment;
 		vertex.Valid = vertex.Valid && (!(onB && onC && b.Film == c.Film) || samePatch);
 		[branch] if (lying > 0.0 && (onB || onC))
 		{
-			float2 uv = b.UV + ToTexture(b, foot - b.Position);
-			float2 uvC = c.UV + ToTexture(c, foot - c.Position);
+			// Walk the connected chart first. Project only the cross section from its centre.
+			float2 uv = b.UV + ToTexture(b, foot - (wetJet && samePatch ? centre : b.Position));
+			float2 uvC = c.UV + ToTexture(c, foot - (wetJet && samePatch ? centre : c.Position));
 			uint film = b.Film;
 			float stepped = distance(foot, b.Position);
 			float steppedC = distance(foot, c.Position);
@@ -513,26 +733,58 @@ namespace BodyFluids
 			}
 			Skin under = GetSkin(film, uv, true, false);
 			float3 found = under.Now.Position + AtlasShift[film].xyz;
-			if (under.Now.Covered) {
-				float reach = FoundWithin + FoundSlack * stepped;
-				float match = smoothstep(0.15, 0.65, dot(under.Now.Normal, up));
-				match *= 1.0 - smoothstep(0.5 * reach, reach, distance(found, foot));
-				foot = lerp(foot, found, lying * match);
-				footUp = normalize(lerp(up, under.Now.Normal, lying * match));
-				vertex.UV = lerp(vertex.UV, uv, match);
+			float reach = FoundWithin + FoundSlack * stepped;
+			float match = under.Now.Covered ? smoothstep(0.15, 0.65, dot(under.Now.Normal, up)) : 0.0;
+			match *= 1.0 - smoothstep(0.5 * reach, reach, distance(found, foot));
+			// Use one supported foot and normal. Blending twice left part of the tangent
+			// plane sticking out of tight folds even at full contact.
+			[branch] if (wetJet && samePatch && match < 1.0) {
+				float2 start = lerp(b.UV, c.UV, along);
+				float3 base = lerp(b.Position, c.Position, along);
+				float lo = 0.0, hi = 1.0;
+				float3 supported = base;
+				float3 supportedNormal = underNormal;
+				[loop] for (int i = 0; i < 3; ++i) {
+					float t = 0.5 * (lo + hi);
+					float2 at = lerp(start, uv, t);
+					Skin probe = GetSkin(film, at, true, false);
+					float3 p = probe.Now.Position + AtlasShift[film].xyz;
+					if (probe.Now.Covered && dot(probe.Now.Normal, underNormal) > 0.35 &&
+						distance(p, lerp(base, foot, t)) < 0.5 * (FoundWithin + FoundSlack * stepped * t)) {
+						lo = t;
+						supported = p;
+						supportedNormal = probe.Now.Normal;
+					} else
+						hi = t;
+				}
+				found = lerp(supported, found, match);
+				under.Now.Normal = normalize(lerp(supportedNormal, under.Now.Normal, match));
+				uv = lerp(start, uv, lerp(lo, 1.0, match));
+				match = 1.0;
 			}
+			foot = lerp(foot, found, lying * match);
+			footUp = normalize(lerp(up, under.Now.Normal, lying * match));
+			vertex.UV = lerp(vertex.UV, uv, match);
 		}
 		float3 footAcross = across - footUp * dot(across, footUp);
 		footAcross = dot(footAcross, footAcross) < 1e-6 ? across : normalize(footAcross);
 		float3 footHeading = cross(footUp, footAcross);
 
-		vertex.Position = foot + footUp * (rise * size);
-		vertex.PreviousPosition = vertex.Position + lerp(b.Shift, c.Shift, along);
+		float height = rise * size;
 		float3 tubeNormal = normalize(footAcross * lean.x + footUp * lean.y + footHeading * lean.z);
-		float3 coatNormal = normalize(footUp + 3.0 * high * coatEdge *
+		float3 coatNormal = normalize(footUp + lerp(3.0 * coatEdge, -2.0 * section.y, moving) * high *
 			(footAcross * (coatOffset.x / wide) + footHeading * (coatOffset.y / max(capLength, 1e-4))));
 		float3 dropNormal = normalize(footAcross * coatOffset.x + footUp * (circle.y * girth) + footHeading * (tip / max(capLength, 1e-4)));
 		vertex.Normal = contactDrop ? normalize(lerp(dropNormal, coatNormal, coatProfile)) : tubeNormal;
+		[branch] if (PatchOffset > 0.0 && attached && lying > 0.75 && (!contactDrop || circle.y >= 0.0)) {
+			BlendCoat(instance, vertex.UV, lerp(b.AlongU, c.AlongU, along), lerp(b.AlongV, c.AlongV, along),
+				footUp, torso, lying, height, vertex.Normal);
+			rise = height / max(size, 1e-5);
+		}
+		vertex.Position = foot + footUp * height;
+		vertex.PreviousPosition = vertex.Position + lerp(b.Shift, c.Shift, along);
+		if (rooted)
+			vertex.Normal = normalize(lerp(tubeNormal, b.Normal, rootBlend));
 		vertex.Tangent = normalize(footHeading - vertex.Normal * dot(footHeading, vertex.Normal) + footAcross * 1e-4);
 		vertex.Bitangent = cross(vertex.Normal, vertex.Tangent);
 		vertex.Thickness = radius * lerp(taper.x, max(rise, 0.0), lying) +
@@ -540,7 +792,22 @@ namespace BodyFluids
 		vertex.Contact = lerp(1.0, saturate(rise / high), lying);
 		vertex.OnSkin = lying;
 		vertex.OverSkin = lies > 0.0 ? saturate(onSkin / lies) : 0.0;
+		if (rooted) {
+			vertex.UV = b.UV;
+			vertex.OnSkin = rootBlend;
+			vertex.OverSkin = 1.0;
+		}
 		vertex.Coordinate = float3(lengthwise + 13.0 * seed + tip * capLength * radius, radius * shape * taper);
+		return vertex;
+	}
+
+	StrandVertex GetStrandVertexOnGrid(uint instance, uint ring, uint side, float4x4 viewProj)
+	{
+		StrandVertex vertex = (StrandVertex)0;
+		[branch] if (SurfaceResolution > 0)
+			vertex = ReadSurface(instance, ring * (Sides + 1) + side);
+		else
+			vertex = GetTubeVertex(instance, ring, side, viewProj);
 		return vertex;
 	}
 

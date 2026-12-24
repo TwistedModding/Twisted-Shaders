@@ -1,8 +1,10 @@
 #include "BodyFluids.h"
 #include "BodyFluidsJet.h"
 #include "BodyFluidsMotion.h"
+#include "BodyFluidsSurface.h"
 #include "BodyFluids/Contact.hlsli"
 
+#include <bit>
 #include <DDSTextureLoader.h>
 #include <imgui.h>
 
@@ -22,8 +24,10 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	BodyFluids::Settings,
 	Enabled,
+	ReconstructSkin,
 	Emit,
 	Amount,
+	JetAmount,
 	Milkiness,
 	Gloss,
 	Relief,
@@ -113,9 +117,8 @@ namespace
 		return std::min(std::cbrt(0.5f * a_gathered), kMaxPoolRadius);
 	}
 
-	// Strands move in steps of this length, seconds, and a jet lets a point out this often
+	// Strands move in steps of this length, seconds.
 	constexpr float kStep = static_cast<float>(BodyFluidsMotion::FixedStep);
-	constexpr float kEmitInterval = 1.0f / 100.0f;
 	// 9.8 metres per second squared, in game units
 	constexpr float kGravity = BodyFluidsMotion::Gravity;
 	// Share of its speed fluid in flight loses to the air each second
@@ -123,8 +126,7 @@ namespace
 	constexpr float kViscousRate = 26.0f;
 	constexpr float kCohesiveRate = 42.0f;
 	constexpr float kCapillaryLength = 0.93f;
-	// A strand parts where it has drawn out to this many times its length: it is sticky, and strings out a
-	// long way first
+	// Stretch limits for hanging threads and loose links outside a jet.
 	constexpr float kTearStretch = 10.0f;
 	constexpr float kThinTearStretch = 6.5f;
 	// Drawn out, a strand is thinner, and bunched up thicker, within these shares of its radius
@@ -137,9 +139,10 @@ namespace
 	constexpr UINT kMaxPoints = 1536;
 	// A strand still fed ends at its emitter's tip, one point more than it has
 	constexpr UINT kMaxPointsDrawn = kMaxPoints + 64;
+	static_assert(kMaxPointsDrawn <= 2048);
+	constexpr UINT kSegmentWords = kMaxPointsDrawn * (1 + BodyFluidsContact::PatchStride) + BodyFluidsSurface::MaxWords;
 
-	// Flights cast against the atlases at once, how far ahead each is followed, seconds, and how near a point
-	// of the skin its path must come to land there, game units
+	// Flight capacity, prediction horizon in seconds and maximum skin search radius in game units.
 	constexpr UINT kMaxFlights = 256;
 	constexpr float kLandHorizon = 0.2f;
 	constexpr float kLandRadius = 0.5f;
@@ -179,7 +182,7 @@ namespace
 	constexpr float kTrailWidth = 0.65f;
 	// and drawn out this much along the way it ran, so that one runs into the next
 	constexpr float kTrailStretch = 1.5f;
-	// Lying on skin a strand parts sooner than in flight
+	// Stretch limit between settled contacts on skin.
 	constexpr float kSkinTearStretch = 3.0f;
 
 	// A stretch of strand in the air with skin at an end of it is a thread: a row of points about this far
@@ -216,12 +219,12 @@ namespace
 	constexpr float kHangFall = 8.0f;
 	// A drop lets go slowly. It starts this far under the skin, game units, on a stem this thick at its root,
 	// and fills from the fluid it hangs under by this share of what that can spare each second.
-	// As it fills it hangs kDripSag of its own radius down. The stem parts
-	// once it has drawn out to kTearStretch times kDripStem.
+	// As it fills it hangs kDripSag of its own radius down.
 	constexpr float kDripNub = 0.05f;
 	constexpr float kStemRadius = 0.06f;
 	constexpr float kDripFeed = 0.44f;
 	constexpr float kMaxDripRadius = 0.16f;
+	constexpr float kMaxJetBead = 0.12f;
 	constexpr float kDripSag = 1.0f;
 	constexpr float kDripStem = 0.6f;
 	// Skin is taken to go on as it was moving for no longer than this, seconds, since it was last found
@@ -230,11 +233,12 @@ namespace
 	// each second, for each game unit its neighbour lies lower, up to one. So one run gathers what lay beside
 	// it, and a line of fluid comes down in a few drops, not as a row of them.
 	constexpr float kDrainRate = 0.8f;
-	constexpr float kJetDrainRate = 0.23f;
+	constexpr float kJetDrainRate = 0.17f;
 	// A point drained to less than this radius is spent, and a drop gathers to no more than this
 	constexpr float kSpentRadius = 0.03f;
 	constexpr float kMaxRadius = 0.5f;
 	constexpr float kSpentVolume = kSpentRadius * kSpentRadius;
+	constexpr float kJetFilmRadius = 1.5f * kSpentRadius;
 	// Points on skin asked about at once; the rest wait their turn
 	constexpr UINT kMaxSurveys = 256;
 
@@ -575,6 +579,7 @@ void BodyFluids::DrawSettings()
 
 	{
 		auto _ = Util::DisableGuard(!settings.Enabled);
+		ImGui::Checkbox(T(TKEY("reconstruct_skin"), "Merge Fluid on Skin"), &settings.ReconstructSkin);
 		ImGui::SliderFloat(T(TKEY("milkiness"), "Cloudiness"), &settings.Milkiness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("milkiness_tooltip"), "How much thicker parts of the fluid scatter light. Thin edges and trails stay clearer. A fluid that another mod defines has its own."));
@@ -592,6 +597,9 @@ void BodyFluids::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("amount"), "Fluid Amount"), &settings.Amount, 0.0f, kMaxAmount, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("amount_tooltip"), "Scales the amount of fluid in new emissions. Zero prevents new emissions."));
+	ImGui::SliderFloat(T(TKEY("jet_amount"), "Jet Volume"), &settings.JetAmount, 0.1f, 1.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("jet_amount_tooltip"), "Scales the volume of new jet pulses after Fluid Amount. At 1x, jets use the full requested volume."));
 	ImGui::SliderFloat(T(TKEY("viscosity"), "Viscosity"), &settings.Viscosity, 0.25f, 4.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("cohesion"), "Cohesion"), &settings.Cohesion, 0.25f, 4.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("skin_adhesion"), "Skin Adhesion"), &settings.SkinAdhesion, 0.25f, 4.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
@@ -706,7 +714,7 @@ void BodyFluids::ClearShaderCache()
 			retired.push_back(std::move(a_shader.compiling));
 		a_shader = {};
 	};
-	for (auto* shader : { &splatShader, &landShader, &probeShader, &groundShader, &atlasPixelShader, &ownerPixelShader, &transmissionResolve })
+	for (auto* shader : { &splatShader, &landShader, &probeShader, &groundShader, &atlasPixelShader, &ownerPixelShader, &transmissionResolve, &surfaceShader })
 		retire(*shader);
 	for (auto* shaders : { &atlasShaders, &strandShaders, &strandPixelShaders, &strandOpticalShaders }) {
 		for (auto& [descriptor, shader] : *shaders)
@@ -970,7 +978,7 @@ void BodyFluids::StartEmitter(const BodyFluidsClients::Start& a_start)
 	auto& emitter = emitters.emplace_back(a_start);
 	emitter.within = CurrentPlace();
 	emitter.prepareIn = kPrepareInterval;
-	const float width = std::sqrt(amount);
+	const float width = std::sqrt(amount * (emitter.kind == CS_BODY_FLUIDS_JET ? std::clamp(settings.JetAmount, 0.1f, 1.0f) : 1.0f));
 	for (auto& pulse : emitter.pulses)
 		pulse.radius *= width;
 	emitter.burst.radius_min *= width;
@@ -1094,8 +1102,10 @@ void BodyFluids::UpdateBodies(float a_delta)
 					point.position += moved;
 					point.carried = {};
 					point.placed = clock;
-				} else if (held && point.hangs)
+				} else if (held && point.hangs) {
 					point.position += moved;
+					point.sweepStart.reset();
+				}
 				if (point.spot && (isOwn(point.spot->film) || (!point.spot->film && point.spot->wearer == film.actor)))
 					point.spot.reset();
 			}
@@ -1209,20 +1219,19 @@ void BodyFluids::Emit(Emitter& a_emitter, float a_step, float a_frameShare)
 
 void BodyFluids::Jet(Emitter& a_jet, float a_step, float a_frameShare)
 {
+	const float tick = static_cast<float>(a_jet.jetTick++);
 	for (; a_jet.released < a_jet.pulses.size(); ++a_jet.released) {
 		const auto& pulse = a_jet.pulses[a_jet.released];
-		const float into = a_jet.clock - pulse.start;
-		if (into < 0.0f)
+		const float begin = std::round(pulse.start / a_step);
+		const float end = std::round((pulse.start + pulse.duration) / a_step);
+		if (tick < begin)
 			return;
-		if (into >= pulse.duration) {
+		if (tick >= end) {
 			a_jet.strand = 0;
-			a_jet.sinceEmit = kEmitInterval;
 			continue;
 		}
-		a_jet.sinceEmit += a_step;
-		if (a_jet.sinceEmit < kEmitInterval)
+		if (pulse.speed == 0.0f)
 			return;
-		a_jet.sinceEmit -= kEmitInterval;
 
 		MakeRoom();
 		auto strand = std::ranges::find(strands, a_jet.strand, &Strand::id);
@@ -1233,23 +1242,27 @@ void BodyFluids::Jet(Emitter& a_jet, float a_step, float a_frameShare)
 		}
 
 		const float3 nozzle = a_jet.NozzleAt(a_frameShare);
+		const float samples = end - begin;
+		const float share = (tick - begin + 0.5f) / samples;
+		const float speed = pulse.speed * BodyFluidsJet::LaunchPressure(share);
+		const float span = speed * (pulse.duration / samples);
 		auto& points = strand->points;
 		float along = 0.0f;
 		if (!points.empty()) {
-			points.back().rest = std::max(float3::Distance(points.back().position, nozzle), kMinRest);
+			points.back().rest = std::max(0.5f * (points.back().jetSpan + span), kMinRest);
 			along = points.back().along + points.back().rest;
 		}
 
-		const auto pressure = BodyFluidsJet::LaunchPressure(into / pulse.duration);
-		const float speed = pulse.speed * pressure.speed;
 		auto& point = points.emplace_back();
 		point.serial = ++serial;
 		point.fluid = a_jet.fluid;
 		point.along = along;
 		point.position = nozzle;
-		point.velocity = a_jet.jetHeading * speed + a_jet.tipVelocity;
-		point.radius = pulse.radius * pressure.width;
-		a_jet.volume += point.radius * point.radius * speed * kEmitInterval;
+		point.velocity = a_jet.jetHeading * (speed * BodyFluidsJet::ExitSpeedRatio(share)) + a_jet.tipVelocity;
+		point.radius = pulse.radius;
+		point.jetSpan = span;
+		point.rupture = BodyFluidsJet::BreakStretch(point.radius, MediumOf(point.fluid).cohesion);
+		a_jet.volume += point.Mass();
 		++emitted;
 		return;
 	}
@@ -1282,6 +1295,8 @@ void BodyFluids::Throw(Emitter& a_burst, float a_frameShare)
 
 float BodyFluids::Volume(const Point& a_point)
 {
+	if (a_point.jetSpan > 0.0f)
+		return a_point.Mass();
 	// On its own it is a ball
 	return a_point.radius * a_point.radius * std::max(a_point.rest, 4.0f / 3.0f * a_point.radius);
 }
@@ -1309,13 +1324,52 @@ void BodyFluids::Land(std::vector<Point>& a_points, size_t a_point)
 	point.carried = {};
 	point.carrierAcceleration = {};
 	point.normalU = point.normalV = {};
+	point.rimSlope = {};
 	point.slide = {};
+	point.runAxis = {};
 	point.releaseTime = 0.0f;
 	point.grip = point.dripReserve = 0.0f;
 	point.hangs = false;
+	point.pendant = false;
+	point.bridgeSpan = 0.0f;
+	point.skinDraw = -1.0f;
+	point.tailAxis = {};
 	point.sweepStart.reset();
 	point.normal = {};
+	if (point.jetSpan > 0.0f) {
+		const float volume = point.Mass();
+		const float speed = -point.velocity.Dot(spot.normal);
+		const float viscosity = MediumOf(point.fluid).viscosity;
+		const float wetRadius = BodyFluidsJet::WetRadius(point.radius, speed, viscosity);
+		// On skin only the newly swept strip needs wetting. On the ground carry the
+		// pressure of the nearest wet neighbour along the incoming strand.
+		auto load = [&](const Point& other) {
+			if (!Lies(other) || other.film != spot.film || other.normal.Dot(spot.normal) < 0.85f)
+				return 0.0f;
+			if (film) {
+				const float2 d = other.uv - spot.uv;
+				const float offset = other.surveyed ? (other.alongU * d.x + other.alongV * d.y).Length() :
+				                                       float3::Distance(other.position, point.position);
+				return BodyFluidsContact::Unit(1.0f - offset / (1.5f * wetRadius));
+			}
+			const float gap = float3::DistanceSquared(other.position, point.position);
+			return other.impactLoad * std::max(0.0f, 1.0f - gap / 2.25f - other.lain);
+		};
+		const float before = a_point > 0 ? load(points[a_point - 1]) : 0.0f;
+		const float after = a_point + 1 < points.size() ? load(points[a_point + 1]) : 0.0f;
+		const float nearby = std::max(before, after);
+		point.impactLoad = film ? 1.0f - nearby : volume + nearby;
+		// A depth hit on an actor or just beyond a skin seam has no surveyed plane to spread over.
+		const bool world = !film && !spot.wearer && !point.film;
+		point.impactRadius = world ? BodyFluidsJet::ImpactRadius(point.radius, point.impactLoad, speed, viscosity) : film ? wetRadius : 0.0f;
+		point.radius = std::sqrt(volume);
+		point.jetSpan = 1.0f;
+		point.rupture = 0.0f;
+		point.neck = 0.0f;
+	}
 	Lie(point, spot.normal);
+	if (point.jetSpan > 0.0f)
+		point.velocity *= 0.36f;
 	if (film) {
 		point.film = spot.film;
 		point.grounded = false;
@@ -1369,25 +1423,52 @@ bool BodyFluids::BakeFilm(Strand& a_strand, size_t a_point, bool a_fed)
 	const float peak = point.radius * BodyFluidsContact::CoatHeight(point.radius, point.spread, torso);
 	if (BodyFluidsContact::CoatDepth(peak) > BodyFluidsContact::MaxFilmDepth)
 		return false;
+	const float radius = point.jetSpan > 0.0f ? BodyFluidsJet::ContactRadius(point.Mass(), point.spread, 0.0f) : point.radius;
 	const auto stamp = BodyFluidsContact::CircularFootprint(point.alongU.LengthSquared(), point.alongV.LengthSquared(),
-		point.alongU.Dot(point.alongV), point.radius * BodyFluidsContact::CoatWidth(point.spread, torso));
+		point.alongU.Dot(point.alongV), radius * BodyFluidsContact::CoatWidth(point.spread, torso));
 	if (stamp.radius < 0.75f / kFilmSize || !SplatShader())
+		return false;
+	// An isolated jet bead may look shallow while still holding enough to move on a tilted surface.
+	if (point.jetSpan > 0.0f && point.radius > kJetFilmRadius)
 		return false;
 
 	LayTrail(*film, point);
-	film->pending.push_back({ point.uv, { stamp.u, stamp.v }, stamp.radius, stamp.stretch, peak, point.fluid, 0.0f, 0.0f, true, 0.0f, false, true });
+	if (point.jetSpan > 0.0f)
+		Deposit(*film, point, point.uv, { stamp.u, stamp.v }, stamp.radius, stamp.stretch, point.Mass());
+	else
+		film->pending.push_back({ point.uv, { stamp.u, stamp.v }, stamp.radius, stamp.stretch, peak, point.fluid, 0.0f, 0.0f, true, 0.0f, BodyFluidsContact::CoatProfile });
 	return true;
 }
 
 bool BodyFluids::Joined(const Point& a_point, const Point& a_other)
 {
-	return a_point.film && a_point.film == a_other.film && float2::Distance(a_point.uv, a_other.uv) < kJoinDistance * a_point.toTexture;
+	if (!a_point.film || a_point.film != a_other.film)
+		return false;
+	const float2 delta = a_other.uv - a_point.uv;
+	if (a_point.jetSpan > 0.0f && a_point.surveyed && a_other.surveyed) {
+		const float3 from = a_point.alongU * delta.x + a_point.alongV * delta.y;
+		const float3 to = a_other.alongU * delta.x + a_other.alongV * delta.y;
+		const float3 tangent = (from + to) * 0.5f;
+		const float3 separation = a_other.position - a_point.position;
+		const float minAlignment = a_point.skinDraw >= 0.0f ? BodyFluidsContact::BendLimit : 0.65f;
+		return a_point.normal.Dot(a_other.normal) > minAlignment && from.Dot(to) >= 0.0f &&
+		       std::max(from.LengthSquared(), to.LengthSquared()) < kJoinDistance * kJoinDistance &&
+		       (separation - tangent).Length() < 0.10f + 0.45f * tangent.Length();
+	}
+	return delta.Length() < kJoinDistance * a_point.toTexture;
 }
 
 float BodyFluids::Apart(const Point& a_point, const Point& a_other)
 {
 	// On one skin the texture measures it, however the body moves. Over a seam of the texture, between parts
 	// or bodies, and to a point in the air, it is between where the two were last known to be.
+	if (a_point.jetSpan > 0.0f && a_point.film && a_point.film == a_other.film && a_point.surveyed) {
+		const float2 uv = a_other.uv - a_point.uv;
+		const float3 from = a_point.alongU * uv.x + a_point.alongV * uv.y;
+		if (!a_other.surveyed)
+			return from.Length();
+		return 0.5f * (from.Length() + (a_other.alongU * uv.x + a_other.alongV * uv.y).Length());
+	}
 	return Joined(a_point, a_other) ? float2::Distance(a_point.uv, a_other.uv) / a_point.toTexture : float3::Distance(a_point.position, a_other.position);
 }
 
@@ -1397,6 +1478,8 @@ float BodyFluids::Reach(const Point& a_point, const Point& a_next)
 	if (a_point.hangs || a_next.hangs)
 		return kMaxThread;
 	if (!Lies(a_point) && !Lies(a_next)) {
+		if (a_point.rupture > 0.0f && a_next.rupture > 0.0f)
+			return a_point.rest * std::min(a_point.rupture, a_next.rupture);
 		// The narrowest part of a free strand pinches off first
 		return BodyFluidsMotion::BreakLength(a_point.rest, std::min(a_point.radius, a_next.radius), BodyFluidsJet::FullRadius, kThinTearStretch, kTearStretch);
 	}
@@ -1405,7 +1488,13 @@ float BodyFluids::Reach(const Point& a_point, const Point& a_next)
 	// Both lie on something. Where no texture measures between them they may be on two parts, two bodies or
 	// anything else, with air between: no strand spans that, only what lies side by side holds.
 	const float held = kSkinTearStretch * a_point.rest;
-	return Joined(a_point, a_next) ? held : std::min(held, kJoinDistance);
+	if (!Joined(a_point, a_next))
+		return std::min(held, kJoinDistance);
+	if (a_point.jetSpan > 0.0f && a_next.jetSpan > 0.0f) {
+		const float reach = BodyFluidsJet::SkinReach(a_point.Mass(), a_next.Mass());
+		return std::min(a_point.lain, a_next.lain) > 0.12f ? reach : std::max(held, reach);
+	}
+	return held;
 }
 
 size_t BodyFluids::PointCount() const
@@ -1432,8 +1521,9 @@ void BodyFluids::Part(Strand& a_strand, size_t a_point)
 	const auto& first = points[a_point];
 	const auto& second = points[a_point + 1];
 	const float length = float3::Distance(first.position, second.position);
-	// Lying along skin, wholly in flight, or too short or too long to be a thread, it only parts
-	if (Joined(first, second) || !(Lies(first) || Lies(second)) || length < kMinThread || length > kMaxThread || PointCount() + kMaxThreadPoints > kMaxPoints) {
+	// A free jet parcel still carries its emitted length. Only settled parcels can donate to a hanging thread.
+	if (first.rupture > 0.0f || second.rupture > 0.0f || Joined(first, second) || !(Lies(first) || Lies(second)) ||
+		length < kMinThread || length > kMaxThread || PointCount() + kMaxThreadPoints > kMaxPoints) {
 		points[a_point].torn = true;
 		return;
 	}
@@ -1455,6 +1545,7 @@ void BodyFluids::Hang(Strand& a_strand, size_t a_point, float a_from, float a_to
 	const float3 across = Place(second) - origin;
 	const float length = across.Length();
 	const bool fromFirst = a_from <= 0.0f, toSecond = a_to >= 1.0f;
+	const bool bridge = fromFirst && toSecond && first.jetSpan > 0.0f && first.film && first.film == second.film && length < kMinThread;
 	const auto count = static_cast<size_t>(std::clamp((a_to - a_from) * length / kThreadSpacing, 1.0f, static_cast<float>(kMaxThreadPoints)));
 	// Each stretch between two of its points, as a share of the whole
 	const float share = (a_to - a_from) / static_cast<float>(count - 1 + fromFirst + toSecond);
@@ -1478,9 +1569,14 @@ void BodyFluids::Hang(Strand& a_strand, size_t a_point, float a_from, float a_to
 		auto& point = thread[i];
 		point.serial = ++serial;
 		point.fluid = first.fluid;
+		point.jetSpan = first.jetSpan;
 		point.position = origin + across * at;
 		point.velocity = inherited;
 		point.radius = std::lerp(first.radius, second.radius, at) * (end ? 0.72f : kThreadRadius);
+		if (bridge) {
+			point.bridgeSpan = length;
+			point.radius = std::min(point.radius, 0.052f * std::sqrt(length));
+		}
 		weight += point.radius * point.radius;
 		point.along = std::lerp(first.along, second.along, at);
 		point.hangs = true;
@@ -1527,6 +1623,7 @@ void BodyFluids::Halve(Strand& a_strand, size_t a_point)
 	Point middle;
 	middle.serial = ++serial;
 	middle.fluid = first.fluid;
+	middle.jetSpan = first.jetSpan;
 	middle.position = (Place(first) + Place(second)) * 0.5f;
 	float firstArea = first.radius * first.radius, secondArea = second.radius * second.radius;
 	middle.velocity = BodyFluidsMotion::MixedVelocity(Speed(first), firstArea, Speed(second), secondArea);
@@ -1558,6 +1655,55 @@ void BodyFluids::Tend(Strand& a_strand, float a_step, bool a_pooled)
 		const size_t from = start > 0 && !points[start - 1].torn ? start - 1 : start;
 		const size_t to = end + 1 < points.size() && !points[end].torn ? end + 1 : pooled ? end + 1 : end;
 		const bool before = from < start && Lies(points[from]), after = pooled || (to > end && Lies(points[to]));
+		auto& bend = points[start];
+		if (bend.bridgeSpan > 0.0f && start == end && (before || after) && !pooled) {
+			const bool bridged = before && after;
+			const bool highFirst = before && (!after || Place(points[from]).z >= Place(points[to]).z);
+			auto& upper = points[highFirst ? from : to];
+			const auto& lower = points[highFirst ? to : from];
+			float arc = Apart(upper, bend);
+			if (bridged) {
+				const float3 offset = BodyFluidsMotion::RimOffset(Place(upper), Place(lower), upper.normal, bend.radius);
+				const float3 rim = Place(upper) + offset;
+				bend.normal = offset;
+				if (bend.age == 0.0f) {
+					bend.position = (rim + Place(lower)) * 0.5f;
+					points[from].hold = bend.hold = 0.5f * (offset.Length() + float3::Distance(rim, Place(lower)));
+				} else {
+					const float3 carrier = (Speed(upper) + Speed(lower)) * 0.5f;
+					bend.velocity += (carrier - bend.velocity) * -std::expm1(-kViscousRate * MediumOf(bend.fluid).viscosity * a_step);
+					BodyFluidsMotion::TautenBridge(bend.position, bend.velocity, rim, Place(lower),
+						points[from].hold + bend.hold - offset.Length(), a_step);
+					if (const float speed = bend.velocity.Length(); speed > kMaxThreadSpeed)
+						bend.velocity *= kMaxThreadSpeed / speed;
+				}
+				arc = offset.Length() + float3::Distance(rim, bend.position) + Apart(bend, lower);
+			}
+			const float extendedLength = (before ? points[from].hold : 0.0f) + (after ? bend.hold : 0.0f);
+			if (!bridged)
+				bend.tail = std::min(bend.tail, std::max(extendedLength - arc, 0.0f));
+			const float stretch = std::max(arc, 0.80f * extendedLength) / bend.bridgeSpan;
+			if (stretch > 1.65f) {
+				if (before)
+					points[from].torn = true;
+				if (after)
+					bend.torn = true;
+				bend.DrawTail(Place(upper), BodyFluidsJet::DrawLimit);
+				bend.hangs = false;
+				bend.age = bend.bridgeSpan = 0.0f;
+				bend.sweepStart.reset();
+				continue;
+			}
+			// Let the lower contact peel first. Slack can fall freely until the upper link takes its weight.
+			if (bridged && stretch > 1.45f && Place(upper).z - Place(lower).z > 0.25f * bend.bridgeSpan) {
+				points[highFirst ? start : from].torn = true;
+				bend.DrawTail(Place(lower), BodyFluidsJet::DrawLimit);
+				auto& stem = highFirst ? upper : bend;
+				stem.hold = arc;
+				stem.rest = std::max(stem.rest, arc / kHangStretch);
+				continue;
+			}
+		}
 		const bool held = before || after;
 		for (size_t i = from; i < to; ++i) {
 			auto& point = points[i];
@@ -1592,6 +1738,7 @@ void BodyFluids::Detach(Point& a_point)
 	a_point.carrierAcceleration = {};
 	a_point.releaseTime = 0.0f;
 	a_point.grip = a_point.dripReserve = 0.0f;
+	a_point.skinDraw = -1.0f;
 	a_point.film = 0;
 	a_point.grounded = false;
 	a_point.wearer = 0;
@@ -1603,22 +1750,62 @@ void BodyFluids::Detach(Point& a_point)
 	a_point.sweepStart.reset();
 }
 
+float BodyFluids::PendantRadius(const Point& a_root, const Point& a_tip)
+{
+	const float span = float3::Distance(a_root.position, a_tip.position);
+	const float mass = a_tip.Mass();
+	const auto tip = BodyFluidsContact::PendantSection(1.0f, BodyFluidsJet::PendantLoad(mass), span);
+	return BodyFluidsJet::DropRadius(mass, true, span) * std::sqrt(tip.area);
+}
+
+bool BodyFluids::SharesRim(const Point& a_donor, const Point& a_root)
+{
+	return a_donor.fluid == a_root.fluid && a_donor.surveyed && a_root.surveyed &&
+	       a_donor.edge == 0.0f && a_root.edge == 0.0f && a_donor.normal.Dot(a_root.normal) >= 0.85f &&
+	       Joined(a_donor, a_root);
+}
+
 void BodyFluids::Drip(Point& a_point)
 {
-	if (PointCount() + 2 > kMaxPoints)
-		return;
 	// The drop is a strand of its own: a root on the skin where the point lies, and the drop on a stem under
 	// it. It starts as next to nothing and fills from the point, so nothing changes all at once.
+	const float area = a_point.radius * a_point.radius;
+	const bool wetJet = a_point.film && a_point.jetSpan > 0.0f;
+	const float reserve = BodyFluidsMotion::DripReserve(area, a_point.grip);
+	const float seedArea = wetJet ? kSpentVolume : std::min(kStemRadius * kStemRadius, 0.20f * (area - reserve));
+	if (seedArea <= 1e-6f || area < reserve + 2.0f * seedArea)
+		return;
+	// At a common wet rim, drain into the closest live stem across pulse boundaries.
+	if (wetJet) {
+		float nearest = BodyFluidsJet::SkinBead(area, a_point.spread).halfWidth;
+		for (const auto& strand : strands) {
+			if (strand.points.size() < 2)
+				continue;
+			const auto& root = strand.points[0];
+			const auto& tip = strand.points[1];
+			if (root.torn || !tip.hangs || !tip.pendant || !SharesRim(a_point, root))
+				continue;
+			const float distance = Apart(a_point, root);
+			if (distance < nearest) {
+				nearest = distance;
+				a_point.feeds = tip.serial;
+			}
+		}
+		if (a_point.feeds) {
+			a_point.sharedFeed = true;
+			a_point.dripReserve = reserve;
+			return;
+		}
+	}
+	if (PointCount() + 2 > kMaxPoints)
+		return;
+	a_point.sharedFeed = false;
 	Point root = a_point;
 	root.serial = ++serial;
-	const float area = a_point.radius * a_point.radius;
-	a_point.dripReserve = BodyFluidsMotion::DripReserve(area, a_point.grip);
-	const float seedArea = std::min(kStemRadius * kStemRadius, 0.20f * (area - a_point.dripReserve));
-	if (seedArea <= 1e-6f)
-		return;
+	a_point.dripReserve = reserve;
 	a_point.radius = std::sqrt(area - 2.0f * seedArea);
 	root.radius = std::sqrt(seedArea);
-	root.rest = kDripStem;
+	root.rest = wetJet ? (BodyFluidsJet::PendantLimit + kDripNub) * 1.05f / kTearStretch : kDripStem;
 	root.hold = kDripNub;
 	root.back = 0.0f;
 	root.feeds = 0;
@@ -1627,6 +1814,10 @@ void BodyFluids::Drip(Point& a_point)
 	root.lain = root.trail = root.tail = 0.0f;
 	root.trailMass = 0.0f;
 	root.releaseTime = 0.0f;
+	root.neck = 0.0f;
+	root.skinDraw = -1.0f;
+	root.impactRadius = 0.0f;
+	root.impactLoad = 0.0f;
 	root.trailUV = root.uv;
 	root.spread = 1.0f;
 
@@ -1636,8 +1827,12 @@ void BodyFluids::Drip(Point& a_point)
 	drop.position = Place(a_point) + a_point.normal * kDripNub;
 	drop.velocity = Speed(a_point);
 	drop.radius = root.radius;
+	drop.jetSpan = root.jetSpan;
 	drop.along = kDripStem;
 	drop.hangs = true;
+	drop.pendant = wetJet;
+	drop.bendFromTip = (Place(a_point) - drop.position) * 0.5f;
+	drop.bendVelocity = drop.velocity;
 	a_point.feeds = drop.serial;
 
 	auto& strand = strands.emplace_back();
@@ -1662,36 +1857,145 @@ void BodyFluids::Feed(Point& a_point, float a_step)
 {
 	std::vector<Point>* points = nullptr;
 	auto* drop = Locate(a_point.feeds, points);
+	const bool wetJet = a_point.film && a_point.jetSpan > 0.0f;
+	// A tip caught by the same skin can draw fluid across the gap while the wet rims touch.
+	if (wetJet && !a_point.sharedFeed && drop && drop->film == a_point.film && !drop->feeds && a_point.edge == 0.0f && drop->edge == 0.0f &&
+		drop->position.z < a_point.position.z) {
+		const float sourceMass = a_point.Mass();
+		const float targetMass = drop->Mass();
+		const auto source = BodyFluidsJet::SkinBead(sourceMass, a_point.spread);
+		const auto target = BodyFluidsJet::SkinBead(targetMass, drop->spread);
+		const float gap = float3::Distance(a_point.position, drop->position);
+		const float given = BodyFluidsJet::ContactTransfer(gap, source.halfWidth + target.halfWidth,
+			sourceMass - kJetFilmRadius * kJetFilmRadius, kMaxJetBead * kMaxJetBead - targetMass, kDrainRate * a_step / MediumOf(a_point.fluid).viscosity);
+		if (given > 1e-8f) {
+			a_point.radius = std::sqrt(sourceMass - given);
+			drop->radius = std::sqrt(targetMass + given);
+			return;
+		}
+	}
 	const float spare = a_point.radius * a_point.radius - a_point.dripReserve;
 	const auto index = drop ? drop - points->data() : 0;
 	// Done once what is left clings, or the drop has fallen, or lain down again
-	if (!Lies(a_point) || !drop || !drop->hangs || index == 0 || (*points)[index - 1].torn || spare <= 1e-5f) {
+	if (!Lies(a_point) || !drop || !drop->hangs || index == 0 || (*points)[index - 1].torn) {
+		a_point.feeds = 0;
+		a_point.sharedFeed = false;
+		return;
+	}
+	auto& stem = (*points)[index - 1];
+	if (a_point.sharedFeed) {
+		const float reach = BodyFluidsJet::SkinBead(a_point.Mass(), a_point.spread).halfWidth + stem.radius;
+		if (!wetJet || !SharesRim(a_point, stem) || Apart(a_point, stem) > reach) {
+			a_point.feeds = 0;
+			a_point.sharedFeed = false;
+			return;
+		}
+	}
+	const float dropArea = drop->radius * drop->radius;
+	// One shared neck can draw only the mobile load of one full bead, less its anchored root.
+	constexpr float fullBead = kMaxJetBead * kMaxJetBead;
+	const float limit = a_point.sharedFeed ?
+		fullBead - BodyFluidsMotion::DripReserve(fullBead, a_point.grip) - kSpentVolume :
+		kMaxDripRadius * kMaxDripRadius;
+	const float capacity = limit - dropArea;
+	const auto medium = MediumOf(a_point.fluid);
+	if (!a_point.sharedFeed) {
+		const float resistance = wetJet ? BodyFluidsJet::NeckResistance(dropArea, std::min(spare, capacity), medium.viscosity) : 1.0f;
+		stem.neck += BodyFluidsMotion::NeckRate(drop->radius, medium.viscosity, medium.cohesion) * a_step / resistance;
+	}
+	if (!a_point.sharedFeed && stem.neck >= 1.0f) {
+		if (wetJet) {
+			const auto anchor = Place(stem);
+			const float span = float3::Distance(anchor, drop->position);
+			const auto split = BodyFluidsJet::SplitPendant(dropArea, span, kDripNub, kSpentVolume);
+			if (split.retained > 0.0f && anchor.z > drop->position.z && PointCount() < kMaxPoints) {
+				Point released = *drop;
+				drop->serial = ++serial;
+				a_point.feeds = drop->serial;
+				const float3 chord = drop->position - anchor;
+				const float3 bend = BodyFluidsMotion::PendantBend(chord, drop->bendFromTip);
+				drop->position = anchor + chord * split.fraction + bend * (4.0f * split.fraction * (1.0f - split.fraction));
+				drop->velocity = float3::Lerp(Speed(stem), drop->velocity, split.fraction);
+				drop->bendFromTip = (anchor - drop->position) * 0.5f + bend * (split.fraction * split.fraction);
+				drop->bendVelocity = float3::Lerp(Speed(stem), drop->bendVelocity, split.fraction);
+				drop->sweepStart.reset();
+				drop->radius = std::sqrt(split.retained);
+				drop->spot.reset();
+				drop->torn = true;
+				stem.neck = split.draw;
+				stem.hold = span * split.fraction;
+				released.radius = std::sqrt(dropArea - split.retained);
+				released.DrawTail(drop->position, BodyFluidsJet::PendantLimit);
+				released.hangs = false;
+				released.torn = true;
+				released.age = 0.0f;
+				released.spot.reset();
+				released.sweepStart.reset();
+				points->push_back(released);
+				return;
+			}
+			drop->DrawTail(anchor, BodyFluidsJet::PendantLimit);
+			drop->sweepStart.reset();
+			drop->spot.reset();
+		}
+		stem.torn = true;
 		a_point.feeds = 0;
 		return;
 	}
-	const float dropArea = drop->radius * drop->radius;
-	const float capacity = kMaxDripRadius * kMaxDripRadius - dropArea;
-	const float rate = kDripFeed / MediumOf(a_point.fluid).viscosity;
+	// A fed stem takes its length from necking instead of compounding free-thread creep.
+	if (wetJet && !a_point.sharedFeed)
+		stem.hold = kDripNub + BodyFluidsJet::PendantLength(stem.neck, drop->radius);
+	const float rate = (wetJet ? 2.5f : kDripFeed) / medium.viscosity;
 	const float given = std::min(spare * -std::expm1(-rate * a_step), capacity);
-	// A full tip keeps its attachment until the strand lets go.
 	if (given <= 0.0f)
 		return;
 	a_point.radius = std::sqrt(a_point.radius * a_point.radius - given);
 	drop->velocity = BodyFluidsMotion::MixedVelocity(drop->velocity, dropArea, Speed(a_point), given);
 	drop->radius = std::sqrt(dropArea + given);
-	auto& stem = (*points)[index - 1];
-	stem.hold = std::max(stem.hold, kDripSag * drop->radius);
+	if (!wetJet)
+		stem.hold = std::max(stem.hold, kDripSag * drop->radius);
+}
+
+void BodyFluids::WetLink(Point& a_first, Point& a_second)
+{
+	const float2 path = a_second.uv - a_first.uv;
+	const auto& u = a_first.alongU;
+	const auto& v = a_first.alongV;
+	const float3 tangent = u * path.x + v * path.y;
+	const float distance = tangent.Length();
+	const bool thinning = a_first.skinDraw >= BodyFluidsJet::FilmTransfer;
+	const float width = std::min(a_first.radius, a_second.radius) * (thinning ? 0.55f : 1.0f);
+	if (distance < 3.0f * width || distance > (thinning ? kMinThread : BodyFluidsJet::SkinReach(a_first.Mass(), a_second.Mass())))
+		return;
+	auto* film = FindFilm(a_first.film);
+	if (!film || !SplatShader())
+		return;
+	const float3 axis = tangent / distance;
+	const float length = 0.5f * distance + width;
+	const auto stamp = BodyFluidsContact::StreakFootprint(u.LengthSquared(), v.LengthSquared(), u.Dot(v),
+		u.Dot(axis), v.Dot(axis), width, length);
+	if (stamp.radius <= 0.0f)
+		return;
+	const float share = std::min(0.12f * width * width, 0.5f * BodyFluidsContact::JetMean * width * length * 0.035f);
+	Deposit(*film, a_first, a_first.uv + path * 0.5f, { stamp.u, stamp.v }, stamp.radius, stamp.stretch, 2.0f * share);
+	a_first.radius = std::sqrt(a_first.Mass() - share);
+	a_second.radius = std::sqrt(a_second.Mass() - share);
 }
 
 void BodyFluids::Deposit(Film& a_film, const Point& a_point, float2 a_center, float2 a_axis, float a_radius, float a_stretch, float a_mass)
 {
-	// Integral of the additive (1 - r²)^1.5 stamp, in square texture units.
-	const float skirt = 1.3f * a_radius;
-	const float integral = (std::numbers::pi_v<float> / 2.5f) * skirt * skirt * a_stretch;
 	const float fallbackArea = 1.0f / (a_point.toTexture * a_point.toTexture);
 	const float chartArea = a_point.alongU.Cross(a_point.alongV).Length();
-	const float height = a_mass / ((chartArea > 0.1f * fallbackArea ? chartArea : fallbackArea) * integral);
-	a_film.pending.push_back({ a_center, a_axis, a_radius, a_stretch, height, a_point.fluid, 0.0f, 0.0f, false });
+	const float area = chartArea > 0.1f * fallbackArea ? chartArea : fallbackArea;
+	const bool jet = a_point.jetSpan > 0.0f;
+	const float mean = jet ? BodyFluidsContact::JetMean : 0.4f;
+	if (jet)
+		a_radius = std::max(a_radius, 1.0f / kFilmSize);
+	const float skirt = BodyFluidsContact::FilmSkirt * a_radius;
+	const float integral = std::numbers::pi_v<float> * mean * skirt * skirt * a_stretch;
+	const float volume = jet ? std::numbers::pi_v<float> * a_mass : a_mass;
+	const float height = volume / (area * integral);
+	a_film.pending.push_back({ a_center, a_axis, a_radius, a_stretch, height, a_point.fluid, 0.0f, 0.0f, false, 0.0f, jet ? BodyFluidsContact::JetProfile : 0u });
 	a_film.wet = true;
 }
 
@@ -1704,8 +2008,24 @@ void BodyFluids::LayTrail(Film& a_film, Point& a_point)
 	const float width = std::max(kTrailWidth * a_point.radius * a_point.toTexture, 1.0f / kFilmSize);
 	const bool segment = length > 1e-6f;
 	const float stretch = segment ? std::max(kTrailStretch, 0.5f * length / width + 0.65f) : 1.0f;
-	Deposit(a_film, a_point, a_point.trailUV + path * 0.5f, segment ? path / length : float2(1.0f, 0.0f), width, stretch,
-		std::exchange(a_point.trailMass, 0.0f));
+	float2 axis = segment ? path / length : float2(1.0f, 0.0f);
+	float radius = width, elongation = stretch;
+	if (a_point.jetSpan > 0.0f) {
+		const auto& u = a_point.alongU;
+		const auto& v = a_point.alongV;
+		const float3 delta = u * path.x + v * path.y;
+		const float distance = delta.Length();
+		const float3 direction = delta / std::max(distance, 1e-5f);
+		const float across = std::max(a_point.radius, std::sqrt(a_point.trailMass / (BodyFluidsContact::JetMean * 0.045f)));
+		const auto stamp = BodyFluidsContact::StreakFootprint(u.LengthSquared(), v.LengthSquared(), u.Dot(v),
+			u.Dot(direction), v.Dot(direction), across, 0.5f * distance + across);
+		if (stamp.radius > 0.0f) {
+			axis = { stamp.u, stamp.v };
+			radius = stamp.radius;
+			elongation = stamp.stretch;
+		}
+	}
+	Deposit(a_film, a_point, a_point.trailUV + path * 0.5f, axis, radius, elongation, std::exchange(a_point.trailMass, 0.0f));
 	a_point.trail = 0.0f;
 	a_point.trailUV = a_point.uv;
 }
@@ -1716,10 +2036,12 @@ void BodyFluids::Cross(Point& a_point, Film& a_film, const Landing& a_found, con
 		LayTrail(*previous, a_point);
 	a_point.edge = 0.0f;
 	a_point.film = a_film.id;
+	a_point.runAxis = {};
 	a_point.uv = { a_found.uv[0], a_found.uv[1] };
 	a_point.position = float3(a_found.position) + a_camera;
 	ReadSkin(a_point, a_found);
 	a_point.normalU = a_point.normalV = {};
+	a_point.rimSlope = {};
 	a_point.surveyed = true;
 	a_point.placed = a_read;
 	a_point.trail = 0.0f;
@@ -1812,7 +2134,7 @@ void BodyFluids::ReadProbe(Point& a_point, const Landing& a_found)
 	Lie(a_point, normal);
 }
 
-void BodyFluids::Creep(Point& a_point, float a_step)
+void BodyFluids::Creep(Point& a_point, float a_step, bool a_anchor)
 {
 	if (a_point.edge > 0.0f) {
 		a_point.edge += a_step;
@@ -1824,25 +2146,65 @@ void BodyFluids::Creep(Point& a_point, float a_step)
 	}
 
 	a_point.lain += a_step;
-	a_point.spread = 1.0f + (kMaxSpread - 1.0f) * (1.0f - std::exp(-a_point.lain / kSpreadTime));
+	const bool wetJet = a_point.film && a_point.jetSpan > 0.0f;
+	const float spreadTime = wetJet ? 0.10f : kSpreadTime;
+	const float maxSpread = wetJet ? BodyFluidsJet::SkinSpread : kMaxSpread;
+	a_point.spread = 1.0f + (maxSpread - 1.0f) * (1.0f - std::exp(-a_point.lain / spreadTime));
 	if (!a_point.surveyed)
 		return;
 
+	// Keep the donor and stem together until the suspended tip breaks free.
+	if (wetJet && (a_anchor || a_point.feeds)) {
+		a_point.velocity = {};
+		a_point.slide = {};
+		a_point.tail *= std::exp(-a_step / kTailLag);
+		a_point.releaseTime = 0.0f;
+		return;
+	}
+
 	const auto medium = MediumOf(a_point.fluid);
 	const float adhesion = (a_point.film ? medium.skinAdhesion : medium.surfaceAdhesion) * (a_point.wearer ? 1.6f : 1.0f);
-	const BodyFluidsMotion::Contact material{ medium.viscosity, adhesion,
-		a_point.film ? 0.08f : a_point.wearer ? 0.35f : 0.16f };
+	if (wetJet && a_point.impactRadius > 0.0f) {
+		// The first survey still has the tangential impact velocity, before surface drag.
+		const float speed = a_point.velocity.Length();
+		const float width = a_point.impactRadius;
+		const float length = width + std::min(2.0f * width, speed * kStep);
+		const auto direction = a_point.velocity / std::max(speed, 1e-5f);
+		const auto& u = a_point.alongU;
+		const auto& v = a_point.alongV;
+		const auto stamp = BodyFluidsContact::StreakFootprint(u.LengthSquared(), v.LengthSquared(), u.Dot(v),
+			u.Dot(direction), v.Dot(direction), width, length);
+		if (auto* film = FindFilm(a_point.film); film && a_point.impactLoad > 0.0f && stamp.radius > 0.0f && SplatShader()) {
+			const float mass = a_point.Mass();
+			// Wet the surface once. Excess stays in the strand to run or feed a drip.
+			const float deposited = std::min(0.20f * mass, BodyFluidsContact::JetMean * width * length * 0.014f * a_point.impactLoad);
+			Deposit(*film, a_point, a_point.uv, { stamp.u, stamp.v }, stamp.radius, stamp.stretch, deposited);
+			a_point.radius = std::sqrt(mass - deposited);
+		}
+		a_point.impactRadius = 0.0f;
+	}
+	const BodyFluidsMotion::Contact material{ wetJet ? BodyFluidsJet::SkinDrag * medium.viscosity : medium.viscosity, adhesion,
+		a_point.film ? 0.08f : a_point.wearer ? 0.35f : 0.16f, wetJet ? 2.5f : 1.30f };
 	const float3 normalChange = a_point.normalU * a_point.slide.x + a_point.normalV * a_point.slide.y;
-	const float3 force = BodyFluidsMotion::CurvedForce(float3(0.0f, 0.0f, -kGravity) - a_point.carrierAcceleration,
+	float3 force = BodyFluidsMotion::CurvedForce(float3(0.0f, 0.0f, -kGravity) - a_point.carrierAcceleration,
 		a_point.normal, a_point.velocity, normalChange);
+	if (wetJet)
+		force += BodyFluidsMotion::Tangent(a_point.rimSlope, a_point.normal) * kGravity;
 	a_point.carrierAcceleration *= std::exp(-8.0f * a_step);
-	const float height = a_point.radius / a_point.spread;
+	const auto bead = wetJet ? BodyFluidsJet::SkinBead(a_point.Mass(), a_point.spread) :
+	                           BodyFluidsJet::Bead{ a_point.radius / a_point.spread, a_point.radius, 0.0f };
+	const float height = bead.depth;
 	a_point.grip = BodyFluidsMotion::Grip(a_point.grip, a_point.velocity.Length(), height, a_step);
-	const float outward = a_point.feeds ? 0.0f : force.Dot(a_point.normal);
-	a_point.releaseTime = BodyFluidsMotion::PeelDose(a_point.releaseTime, outward, a_point.radius, a_point.spread, adhesion, a_point.grip, a_step);
+	const float support = wetJet ? BodyFluidsJet::SupportedLoad(a_point.normal.z, kGravity) : 0.0f;
+	const float outward = a_point.feeds ? 0.0f : force.Dot(a_point.normal) - support;
+	a_point.releaseTime = BodyFluidsMotion::PeelDose(a_point.releaseTime, outward, bead.load, a_point.spread, adhesion, a_point.grip, a_step);
 	a_point.velocity = BodyFluidsMotion::SurfaceVelocity(a_point.velocity, a_point.normal, force, height, material, a_point.grip, a_step);
 	const float speed = a_point.velocity.Length();
-	a_point.tail += (std::min(kTailTime * speed, kMaxTail) - a_point.tail) * std::min(a_step / kTailLag, 1.0f);
+	// The deposited film keeps the older path. Only the local tip can still
+	// follow the current tangent around a turn.
+	const float tailLimit = wetJet ? std::min(kMaxTail, 1.5f * bead.halfWidth) : kMaxTail;
+	const float extension = (std::min(kTailTime * speed, tailLimit) - a_point.tail) * std::min(a_step / kTailLag, 1.0f);
+	a_point.tail = std::min(tailLimit, a_point.tail + (wetJet ? std::min(extension, speed * a_step) : extension));
 
 	const float3 displacement = a_point.velocity * a_step;
 	a_point.position += displacement;
@@ -1851,10 +2213,15 @@ void BodyFluids::Creep(Point& a_point, float a_step)
 	if (!a_point.film)
 		return;
 	a_point.slide = BodyFluidsMotion::TextureVelocity(a_point.velocity, a_point.alongU, a_point.alongV);
+	if (wetJet)
+		a_point.runAxis = BodyFluidsMotion::RunAxis(a_point.runAxis, a_point.slide, a_point.alongU, a_point.alongV, speed, a_step);
 	a_point.uv += a_point.slide * a_step;
 	const float moved = speed * a_step;
 	const float area = a_point.radius * a_point.radius;
-	a_point.radius *= std::exp(-moved / kRunLength);
+	if (wetJet)
+		a_point.radius = BodyFluidsJet::SlidingRadius(a_point.radius, speed, a_step);
+	else
+		a_point.radius *= std::exp(-moved / kRunLength);
 	a_point.trailMass += area - a_point.radius * a_point.radius;
 	a_point.trail += moved;
 	if (a_point.trail > kTrailWidth * a_point.radius)
@@ -1862,27 +2229,49 @@ void BodyFluids::Creep(Point& a_point, float a_step)
 			LayTrail(*film, a_point);
 }
 
-bool BodyFluids::MergeAdjacent(Point& a_first, const Point& a_second)
+bool BodyFluids::MergeAdjacent(Point& a_first, Point& a_second)
 {
-	if (a_first.torn || !Joined(a_first, a_second) || !a_first.surveyed || !a_second.surveyed || a_first.feeds || a_second.feeds ||
+	const bool ground = a_first.grounded && a_second.grounded && !a_first.wearer && !a_second.wearer &&
+	                    a_first.place == a_second.place && a_first.impactRadius > 0.0f && a_second.impactRadius > 0.0f;
+	if (a_first.torn || (!ground && !Joined(a_first, a_second)) || !a_first.surveyed || !a_second.surveyed || a_first.feeds || a_second.feeds ||
 		a_first.edge > 0.0f || a_second.edge > 0.0f || std::min(a_first.lain, a_second.lain) < 0.12f ||
-		a_first.normal.Dot(a_second.normal) < 0.85f || (a_first.velocity - a_second.velocity).LengthSquared() > 0.25f)
+		a_first.normal.Dot(a_second.normal) < (ground ? 0.995f : 0.85f) || (a_first.velocity - a_second.velocity).LengthSquared() > 0.25f)
 		return false;
 	const float distance = Apart(a_first, a_second);
 	const float first = a_first.radius * a_first.radius, second = a_second.radius * a_second.radius;
-	if (!BodyFluidsMotion::ContactOverlap(distance, a_first.radius, a_second.radius) || first + second > kMaxRadius * kMaxRadius || first + second < 1e-8f)
+	const bool overlap = ground ? distance < 0.5f * std::min(a_first.impactRadius, a_second.impactRadius) &&
+	                                  std::abs((a_first.position - a_second.position).Dot(a_first.normal)) < kMinRest :
+	                              BodyFluidsMotion::ContactOverlap(distance, a_first.radius, a_second.radius);
+	// Keep overflow mobile when one bead already holds a full pendant drop.
+	const float capacity = a_first.film && a_first.jetSpan > 0.0f ? kMaxJetBead : kMaxRadius;
+	if (!overlap || first + second > capacity * capacity || first + second < 1e-8f)
 		return false;
+	if (a_first.film && a_first.jetSpan > 0.0f) {
+		if (distance > std::min(a_first.radius, a_second.radius) || a_first.normal.Dot(a_second.normal) < 0.95f)
+			return false;
+		if (auto* film = FindFilm(a_first.film)) {
+			LayTrail(*film, a_first);
+			LayTrail(*film, a_second);
+		}
+	}
 	const float weight = second / (first + second);
 	a_first.velocity = BodyFluidsMotion::Tangent(BodyFluidsMotion::MixedVelocity(a_first.velocity, first, a_second.velocity, second), a_first.normal);
 	a_first.carried = BodyFluidsMotion::MixedVelocity(a_first.carried, first, a_second.carried, second);
 	a_first.grip = std::lerp(a_first.grip, a_second.grip, weight);
 	a_first.carrierAcceleration = BodyFluidsMotion::MixedVelocity(a_first.carrierAcceleration, first, a_second.carrierAcceleration, second);
 	a_first.uv += (a_second.uv - a_first.uv) * weight;
+	a_first.runAxis += (a_second.runAxis - a_first.runAxis) * weight;
+	if (a_first.jetSpan > 0.0f)
+		a_first.trailUV = a_first.uv;
 	a_first.position += (a_second.position - a_first.position) * weight;
 	a_first.radius = std::sqrt(first + second);
+	if (ground)
+		a_first.impactRadius = std::max(a_first.impactRadius, a_second.impactRadius);
+	a_first.impactLoad = std::max(a_first.impactLoad, a_second.impactLoad);
 	a_first.trailMass += a_second.trailMass;
 	a_first.rest = a_second.rest > 0.0f ? a_second.rest + distance * (1.0f - weight) : 0.0f;
 	a_first.torn = a_second.torn;
+	a_first.skinDraw = a_second.skinDraw;
 	return true;
 }
 
@@ -1906,7 +2295,13 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 		for (size_t i = 0; i + 1 < points.size(); ++i) {
 			auto& here = points[i];
 			auto& next = points[i + 1];
-			if (here.torn || !Joined(here, next) || here.normal.Dot(next.normal) < 0.85f)
+			if (here.torn || !Joined(here, next))
+				continue;
+			// Creep clears the impact radius after the first survey.
+			if ((here.impactRadius > 0.0f || next.impactRadius > 0.0f) && here.surveyed && next.surveyed &&
+				here.jetSpan > 0.0f && next.jetSpan > 0.0f && here.edge == 0.0f && next.edge == 0.0f && !here.feeds && !next.feeds)
+				WetLink(here, next);
+			if (here.normal.Dot(next.normal) < 0.85f)
 				continue;
 			BodyFluidsMotion::ExchangeViscosity(here.velocity, here.radius * here.radius, next.velocity, next.radius * next.radius, kViscousRate * medium.viscosity, a_step);
 		}
@@ -1914,13 +2309,35 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 		// What is in the air moves on, and a thread pulls where it is drawn taut; whatever it lies on holds what
 		// lies there, and a pool what oozes out of it, as one more particle that stays where it is put
 		const auto* pool = Pool(strand);
+		// A fed drip keeps the root and tip adjacent for mass transfer. Split only its solver link.
+		const bool flexible = points.size() >= 2 && !points[0].torn && points[0].film && points[1].pendant && points[1].hangs;
 		particleScratch.resize(points.size());
 		linkScratch.clear();
+		auto bridge = [&](size_t i) {
+			return points[i].bridgeSpan > 0.0f && i > 0 && i + 1 < points.size() &&
+			       !points[i - 1].torn && !points[i].torn && Lies(points[i - 1]) && Lies(points[i + 1]);
+		};
 		for (size_t i = 0; i < points.size(); ++i) {
 			const auto& point = points[i];
-			particleScratch[i] = { Place(point), Lies(point) ? 0.0f : 1.0f / std::max(point.radius * point.radius, 1e-4f), Speed(point), point.hangs ? kThreadDrag : kDrag };
-			if (i + 1 < points.size() && !point.torn && (point.hangs || points[i + 1].hangs))
+			particleScratch[i] = { Place(point), Lies(point) || bridge(i) ? 0.0f : 1.0f / std::max(point.Mass(), 1e-4f), Speed(point), point.hangs ? kThreadDrag : kDrag };
+			if (flexible && i == 0)
+				continue;
+			if (i + 1 < points.size() && !point.torn && (point.hangs || points[i + 1].hangs) && !bridge(i) && !bridge(i + 1))
 				linkScratch.push_back({ static_cast<uint32_t>(i), static_cast<uint32_t>(i + 1), point.hold, kThreadStiff });
+		}
+		const size_t ordinaryLinks = linkScratch.size();
+		if (flexible) {
+			const auto& tip = points[1];
+			const auto middle = static_cast<uint32_t>(points.size());
+			const float half = 0.5f * points[0].hold;
+			// A fed stem carries more of its mass above the tip than a depleted one.
+			const float tipShare = std::lerp(0.55f, 0.28f, BodyFluidsJet::PendantLoad(tip.Mass()));
+			const float inverseMass = particleScratch[1].freedom;
+			particleScratch[1].drag = 0.55f * kThreadDrag;
+			particleScratch[1].freedom = inverseMass / tipShare;
+			particleScratch.push_back({ tip.position + tip.bendFromTip, inverseMass / (1.0f - tipShare), tip.bendVelocity, particleScratch[1].drag });
+			linkScratch.push_back({ 0, middle, half, kThreadStiff });
+			linkScratch.push_back({ middle, 1, half, kThreadStiff });
 		}
 		if (pool && !points.empty() && points.back().hangs) {
 			particleScratch.push_back({ pool->tip, 0.0f, pool->tipVelocity, 0.0f });
@@ -1955,8 +2372,8 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 				const auto& first = points[i];
 				const auto& second = points[i + 1];
 				if (!first.torn && !Lies(first) && !Lies(second))
-					BodyFluidsMotion::ExchangeViscosity(particleScratch[i].velocity, first.radius * first.radius,
-						particleScratch[i + 1].velocity, second.radius * second.radius, kViscousRate * medium.viscosity, interval);
+					BodyFluidsMotion::ExchangeViscosity(particleScratch[i].velocity, first.Mass(),
+						particleScratch[i + 1].velocity, second.Mass(), kViscousRate * medium.viscosity, interval);
 			}
 			Particles::Integrate(particleScratch, { 0.0f, 0.0f, -kGravity }, interval);
 			Particles::Tauten(particleScratch, linkScratch, interval, kThreadPasses);
@@ -1967,27 +2384,31 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 		for (const auto& link : hanging) {
 			for (const auto end : { link.first, link.second }) {
 				auto& velocity = particleScratch[end].velocity;
-				if (const float speed = velocity.Length(); end < points.size() && points[end].hangs && speed > kMaxThreadSpeed)
+				if (const float speed = velocity.Length(); particleScratch[end].freedom > 0.0f && speed > kMaxThreadSpeed)
 					velocity *= kMaxThreadSpeed / speed;
 			}
 		}
-		// Drawn out further than it gives, a thread is longer for good
-		for (const auto& link : hanging)
+		if (flexible) {
+			points[1].bendFromTip = particleScratch.back().position - particleScratch[1].position;
+			points[1].bendVelocity = particleScratch.back().velocity;
+		}
+		// Only ordinary links creep. Feed controls the length of the two half-links.
+		for (const auto& link : hanging.first(flexible ? ordinaryLinks : hanging.size()))
 			points[link.first].hold = std::max(link.length, float3::Distance(particleScratch[link.first].position, particleScratch[link.second].position) / kThreadYield);
 
 		for (size_t i = 0; i < points.size(); ++i) {
 			auto& point = points[i];
 			if (Lies(point)) {
-				Creep(point, a_step);
 				const bool anchors = (i > 0 && !points[i - 1].torn && points[i - 1].hangs) ||
 					(i + 1 < points.size() && !point.torn && points[i + 1].hangs);
+				Creep(point, a_step, anchors);
 				if (point.releaseTime >= BodyFluidsMotion::ReleaseDose && !point.feeds && !anchors) {
 					drips.push_back(point.serial);
 					point.releaseTime = 0.0f;
 				}
 				continue;
 			}
-			if (!point.hangs && !point.sweepStart) {
+			if ((!point.hangs || point.pendant) && !point.sweepStart) {
 				point.sweepStart = point.position;
 				point.sweepTime = clock - a_step;
 			}
@@ -1995,8 +2416,30 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 			point.position = particleScratch[i].position;
 			point.velocity = particleScratch[i].velocity;
 			point.age += a_step;
+			if (!point.hangs && point.jetSpan > 0.0f && point.rupture == 0.0f && point.tail > kMinTail) {
+				point.tail *= std::exp(-3.5f * medium.cohesion * a_step / medium.viscosity);
+				if (point.tailAxis.LengthSquared() > 0.0f && point.velocity.LengthSquared() > 1e-8f) {
+					const float follow = -std::expm1(-12.0f * a_step / medium.viscosity);
+					point.tailAxis += (point.velocity / point.velocity.Length() - point.tailAxis) * follow;
+					point.tailAxis.Normalize();
+				}
+			}
 			if (!point.spot || clock < point.spot->time)
 				continue;
+			// A short gap can close before a dangling thread's normal settling delay.
+			if (point.hangs && point.pendant && i > 0) {
+				auto& root = points[i - 1];
+				const auto& hit = *point.spot;
+				const float radius = PendantRadius(root, point);
+				if (BodyFluidsMotion::TouchesBelow(root.position, before, point.position, hit.position, hit.normal, radius, hit.swept)) {
+					Land(points, i);
+					if (Lies(point))
+						root.torn = true;
+				} else {
+					point.spot.reset();
+				}
+				continue;
+			}
 			// A projected hit can cease to be valid after a linked strand changes direction.
 			const bool pathNear = BodyFluidsMotion::SegmentNear(before, point.position, point.spot->position, kLandRadius + 0.5f * point.radius) ||
 				(point.sweepStart && BodyFluidsMotion::SegmentNear(*point.sweepStart, point.position, point.spot->position, kLandRadius));
@@ -2011,7 +2454,7 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 		for (size_t i = 0; i + 1 < points.size(); ++i) {
 			auto& point = points[i];
 			auto& next = points[i + 1];
-			if (!point.torn && point.surveyed && next.surveyed && Joined(point, next)) {
+			if (!point.torn && point.surveyed && next.surveyed && !point.feeds && !next.feeds && Joined(point, next)) {
 				const float2 uvOffset = next.uv - point.uv;
 				const float3 separation = point.alongU * uvOffset.x + point.alongV * uvOffset.y;
 				const float capillary = 0.024f * medium.cohesion * (1.0f / std::max(point.radius, kSpentRadius) - 1.0f / std::max(next.radius, kSpentRadius));
@@ -2020,11 +2463,14 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 				auto& to = drop > 0.0f ? next : point;
 				const float fromArea = from.radius * from.radius;
 				const float toArea = to.radius * to.radius;
-				const float rate = (strand.jet ? kJetDrainRate : kDrainRate) / medium.viscosity;
-				const float flow = BodyFluidsMotion::SurfaceFlow(std::abs(drop), std::max(separation.Length(), kMinRest), from.radius / from.spread,
+				const float waist = (1.0f - BodyFluidsContact::Pinch(point.skinDraw)) * (1.0f - BodyFluidsContact::Retract(point.skinDraw));
+				const float rate = (strand.jet ? kJetDrainRate * waist * waist : kDrainRate) / medium.viscosity;
+				const float depth = from.jetSpan > 0.0f ? BodyFluidsJet::SkinBead(from.Mass(), from.spread).depth : from.radius / from.spread;
+				const float flow = BodyFluidsMotion::SurfaceFlow(std::abs(drop), std::max(separation.Length(), kMinRest), depth,
 					medium.skinAdhesion, from.grip);
+				const float capacity = to.jetSpan > 0.0f ? kMaxJetBead : kMaxRadius;
 				const float given = std::min((-std::expm1(-rate * flow * a_step)) * fromArea,
-					std::max(kMaxRadius * kMaxRadius - toArea, 0.0f));
+					std::max(capacity * capacity - toArea, 0.0f));
 				to.velocity = BodyFluidsMotion::Tangent(BodyFluidsMotion::MixedVelocity(to.velocity, toArea, from.velocity, given), to.normal);
 				to.radius = std::sqrt(toArea + given);
 				from.radius = std::sqrt(from.radius * from.radius - given);
@@ -2038,16 +2484,51 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 
 		// From the last back: what is done here may add points, and they come after the one it is done at
 		for (size_t i = points.size(); i-- > 1;) {
-			const auto& point = points[i - 1];
-			const auto& next = points[i];
+			auto& point = points[i - 1];
+			auto& next = points[i];
 			if (point.torn || point.rest <= 0.0f)
 				continue;
+			// Preserve extension through compression and breakup until each parcel lands.
+			if (point.rupture > 0.0f && next.rupture > 0.0f) {
+				const float strain = std::min(float3::Distance(point.position, next.position) / point.rest - 1.0f, 3.0f);
+				point.neck = std::max(point.neck, strain);
+				next.neck = std::max(next.neck, strain);
+			}
+			const bool wetPair = point.jetSpan > 0.0f && point.film && next.film && point.surveyed && next.surveyed;
+			const bool connected = wetPair && Joined(point, next);
+			if (connected && next.jetSpan > 0.0f && std::min(point.lain, next.lain) > 0.12f) {
+				const float span = Apart(point, next);
+				const float width = std::min(point.radius, next.radius);
+				if (span < kMinThread && width >= kSpentRadius && (point.skinDraw >= 0.0f || span <= Reach(point, next))) {
+					const float prior = std::max(0.0f, point.skinDraw);
+					point.skinDraw = BodyFluidsJet::DrawSkinLink(prior, span, width, point.normal.Dot(next.normal), medium.viscosity, medium.cohesion, a_step);
+					if (prior < BodyFluidsJet::FilmTransfer && point.skinDraw >= BodyFluidsJet::FilmTransfer && !point.feeds && !next.feeds)
+						WetLink(point, next);
+					point.torn = point.skinDraw >= 1.0f;
+					continue;
+				}
+			}
+			if (wetPair && !connected) {
+				// A continuous jet can span an overhang without wetting the intervening surface.
+				const float3 gap = Place(next) - Place(point);
+				const float distance = gap.Length();
+				const bool fresh = std::max(point.lain, next.lain) < 0.12f && point.film == next.film;
+				if (fresh && distance > 0.35f && distance < kMinThread && point.normal.Dot(next.normal) > 0.15f &&
+					std::max(point.normal.Dot(gap), -next.normal.Dot(gap)) > 0.15f * distance &&
+					Apart(point, next) < 2.0f * distance && std::min(point.radius, next.radius) > kJetFilmRadius && PointCount() < kMaxPoints)
+					Hang(strand, i - 1, 0.0f, 1.0f);
+				else
+					points[i - 1].torn = true;
+				continue;
+			}
 			if (point.hangs || next.hangs) {
 				// A thread parts where it has drawn out too thin, or its ends have come too far apart to be
 				// one. Grown long, it has one more point.
 				if (point.hold > kTearStretch * point.rest || float3::Distance(point.position, next.position) > kMaxThread)
 					Snap(strand, i - 1);
-				else if (point.hold > 1.5f * kThreadSpacing && PointCount() < kMaxPoints)
+				// A feeding root must stay adjacent to the tip it controls.
+				else if (point.hold > 1.5f * kThreadSpacing && point.bridgeSpan == 0.0f && next.bridgeSpan == 0.0f &&
+				         !(point.film && point.jetSpan > 0.0f && point.neck > 0.0f) && PointCount() < kMaxPoints)
 					Halve(strand, i - 1);
 				continue;
 			}
@@ -2063,6 +2544,18 @@ void BodyFluids::Step(float a_step, float a_frameShare)
 		// neighbour or left it behind as it ran
 		const bool fed = std::ranges::find(emitters, strand.id, &Emitter::strand) != emitters.end();
 		for (size_t i = points.size(); i-- > 0;) {
+			auto& fragment = points[i];
+			if (fragment.rupture > 0.0f && (fragment.torn || (i + 1 == points.size() && !fed))) {
+				const float length = BodyFluidsJet::FragmentLength(fragment.jetSpan, fragment.neck);
+				if (i == 0 || points[i - 1].torn)
+					fragment.tail = std::min(kMaxTail, length);
+				else if (i == 1 || points[i - 2].torn || Lies(points[i - 1])) {
+					const auto& front = points[i - 1];
+					const float extra = front.rupture > 0.0f ? 0.5f * front.jetSpan : 0.0f;
+					fragment.tail = std::clamp(length + extra - Apart(front, fragment), 0.0f, kMaxTail);
+				} else
+					fragment.tail = 0.0f;
+			}
 			const bool baked = BakeFilm(strand, i, fed);
 			if (!baked && (Lies(points[i]) ? points[i].radius >= kSpentRadius : points[i].hangs || points[i].age <= kFlightTime))
 				continue;
@@ -2147,10 +2640,13 @@ void BodyFluids::CastFlights()
 			} else {
 				// Sweep the actual movement since submission before predicting the next part of the flight.
 				fall = point.hangs ? 0.0f : 1.0f;
+				flight.radius = std::min(point.radius, kLandRadius);
+				if (point.hangs && point.pendant && i > 0)
+					flight.radius = PendantRadius(points[i - 1], point);
 				start = point.position - camera;
 				velocity = point.velocity;
-				velocity.z -= point.hangs ? kHangFall : 0.0f;
-				if (!point.hangs && point.sweepStart) {
+				velocity.z -= point.hangs && !point.pendant ? kHangFall : 0.0f;
+				if ((!point.hangs || point.pendant) && point.sweepStart) {
 					back = std::clamp(clock - point.sweepTime, 0.0f, 0.5f * kLandHorizon);
 					flight.rewind = back;
 					flight.previous = *point.sweepStart - camera;
@@ -2223,6 +2719,8 @@ void BodyFluids::CastFlights()
 		record.entry = (static_cast<uint32_t>(film - films.data()) << 20) | texel(point.uv);
 		record.uv[0] = point.uv.x;
 		record.uv[1] = point.uv.y;
+		record.groundTime = point.jetSpan > 0.0f && point.radius > kJetFilmRadius ?
+		                         BodyFluidsJet::SkinBead(point.Mass(), point.spread).halfWidth : 0.0f;
 		sent.surveys.push_back(point.serial);
 	}
 	surveyTurn += asked.size();
@@ -2468,6 +2966,7 @@ void BodyFluids::ReadLandings()
 		ReadSkin(*point, record);
 		point->normalU = float3(record.groundPosition);
 		point->normalV = float3(record.groundNormal);
+		point->rimSlope = float3(record.rimSlope);
 		const float3 found = float3(record.position) + sent.cameras[film(record.entry)];
 		const float since = sent.clock - point->placed;
 		if (record.hasSurfaceVelocity == 1) {
@@ -2491,6 +2990,8 @@ void BodyFluids::UploadStrands()
 	if (strands.empty())
 		return;
 
+	const bool reconstruct = settings.ReconstructSkin && surfaceShader.made && debugView != DebugView::Particles;
+	std::vector<BodyFluidsSurface::Bounds> bounds(reconstruct ? kMaxPointsDrawn : 0);
 	pointScratch.assign(kMaxPointsDrawn, {});
 	segmentScratch.assign(kMaxPointsDrawn, 0);
 	std::vector<std::vector<uint32_t>> lists(films.size() + 1);
@@ -2500,8 +3001,15 @@ void BodyFluids::UploadStrands()
 		const auto feeder = std::ranges::find(emitters, strand.id, &Emitter::strand);
 		const bool fed = feeder != emitters.end() && feeder->tipKnown;
 		const size_t shown = points.size() + (fed ? 1 : 0);
-		// On skin a run leaves a film. Other surfaces need geometry for the tail.
-		auto runs = [&](size_t a_point) { return points[a_point].grounded && points[a_point].tail > kMinTail; };
+		auto runs = [&](size_t a_point) {
+			const auto& point = points[a_point];
+			if (point.tail <= kMinTail || point.grounded)
+				return point.tail > kMinTail;
+			// The wet footprint carries the run. A second segment would fold back over the leading edge.
+			if (point.jetSpan <= 0.0f || point.film)
+				return false;
+			return point.tailAxis.LengthSquared() > 0.0f || (!point.hangs && point.velocity.LengthSquared() > 1e-8f);
+		};
 		auto connects = [&](size_t a_point) {
 			const auto& here = points[a_point];
 			if (here.torn || a_point + 1 == shown)
@@ -2512,7 +3020,7 @@ void BodyFluids::UploadStrands()
 			if (!here.film || !next.film)
 				return true;
 			// Cap each side of a skin seam before submitting the mesh.
-			return Joined(here, next) && (!here.surveyed || !next.surveyed || here.normal.Dot(next.normal) > 0.35f);
+			return Joined(here, next) && (here.jetSpan > 0.0f || !here.surveyed || !next.surveyed || here.normal.Dot(next.normal) > 0.35f);
 		};
 		auto opens = [&](size_t a_point) { return a_point == 0 || !connects(a_point - 1); };
 		auto closes = [&](size_t a_point) { return !connects(a_point); };
@@ -2545,6 +3053,8 @@ void BodyFluids::UploadStrands()
 				out.reach = FLT_MAX;
 				out.along = points.empty() ? 0.0f : points.back().along + float3::Distance(points.back().position, feeder->tip);
 				out.radius = feeder->tipRadius > 0.0f ? feeder->tipRadius : points.empty() ? 0.0f : points.back().radius;
+				if (!points.empty() && points.back().rupture > 0.0f)
+					out.radius = BodyFluidsJet::FlightRadius(points.back().radius, 0.0f);
 				out.flags = kPointLast | (points.empty() ? kPointFirst : 0) | (feeder->fluid << BodyFluidsContact::FluidShift);
 				continue;
 			}
@@ -2567,12 +3077,60 @@ void BodyFluids::UploadStrands()
 			// Steps are of a fixed length and frames are not: what is left over of the frame is added here
 			const float renderStep = point.edge > 0.0f ? 0.0f : static_cast<float>(stepDebt);
 			const float speed = point.velocity.Length();
-			const float3 run = speed > 1e-4f ? point.velocity / speed : point.downhill;
+			const float3 run = point.tailAxis.LengthSquared() > 0.0f ? point.tailAxis : (speed > 1e-4f ? point.velocity / speed : point.downhill);
 			const float2 uvRun = speed > 1e-4f ? point.slide / speed : float2();
 			out.position = point.position + point.velocity * renderStep - camera;
 			out.radius = point.radius * width;
+			if (point.rupture > 0.0f) {
+				out.radius = BodyFluidsJet::FlightRadius(point.radius, point.neck);
+			} else if (point.bridgeSpan > 0.0f && point.hangs && (!starts || !ends)) {
+				const float arc = (starts ? 0.0f : Apart(points[i - 1], point)) + (ends ? 0.0f : Apart(point, points[i + 1])) + point.tail;
+				out.radius = std::sqrt(point.Mass() / std::max(arc, 1e-4f));
+				out.normal = point.normal;
+			} else if (point.jetSpan > 0.0f && !Lies(point) && ends) {
+				float length = point.hangs && !starts ? Apart(point, points[i - 1]) : (before ? point.tail : 0.0f);
+				if (point.pendant && point.hangs && !starts) {
+					const float3 chord = point.position - points[i - 1].position;
+					out.normal = BodyFluidsMotion::PendantBend(chord, point.bendFromTip);
+					length = std::sqrt(chord.LengthSquared() + 4.0f * out.normal.LengthSquared());
+				}
+				out.radius = BodyFluidsJet::DropRadius(point.Mass(), point.hangs, length);
+			}
 			// What runs is narrower and stands higher than what lies still
-			out.spread = std::lerp(point.spread, 1.0f, point.tail / kMaxTail);
+			const bool skinJet = point.jetSpan > 0.0f && point.film;
+			out.spread = skinJet ? point.spread : std::lerp(point.spread, 1.0f, point.tail / kMaxTail);
+			const bool compactJet = point.jetSpan > 0.0f && (point.film || (point.grounded && point.impactRadius == 0.0f));
+			if (compactJet) {
+				// A tapered tail shares the bead's volume with the connected run.
+				const bool fromSkin = skinJet && !starts && points[i - 1].film;
+				const bool toSkin = skinJet && !ends && i + 1 < points.size() && points[i + 1].film;
+				const float left = fromSkin ? BodyFluidsContact::Ease(points[i - 1].skinDraw) : 1.0f;
+				const float right = toSkin ? BodyFluidsContact::Ease(point.skinDraw) : 1.0f;
+				const float tailShare = skinJet ? std::max(left, right) : float(before || after);
+				if (skinJet)
+					out.skinRun = point.runAxis * (tailShare * point.tail);
+				float runLength = 0.0f;
+				if (fromSkin)
+					runLength += 0.5f * (1.0f - left) * Apart(point, points[i - 1]);
+				if (toSkin)
+					runLength += 0.5f * (1.0f - right) * Apart(point, points[i + 1]);
+				// Two supported links carry a narrow section. Restore the broad end as either link drains.
+				const float middle = BodyFluidsJet::InteriorShare(runLength, point.radius, tailShare);
+				runLength += tailShare * point.tail * (1.0f + kTailRadius + kTailRadius * kTailRadius) / 3.0f;
+				const float cap = BodyFluidsJet::ContactRadius(point.Mass(), out.spread, runLength);
+				const float settled = BodyFluidsContact::Ease(point.lain / 0.09f);
+				out.spread = std::lerp(out.spread, 1.0f, middle * settled);
+				out.radius = std::lerp(out.radius, std::lerp(cap, std::min(cap, 1.16f * point.radius), middle), settled);
+				if (!ends && i + 1 < points.size() && points[i + 1].hangs && points[i + 1].bridgeSpan == 0.0f) {
+					const auto& tip = points[i + 1];
+					out.radius = BodyFluidsJet::DropRadius(tip.Mass(), true, Apart(point, tip));
+				}
+			}
+			if (point.grounded && point.impactRadius > 0.0f) {
+				const float reach = point.impactRadius;
+				out.radius = std::sqrt(2.5f * point.Mass() / (1.2f * reach));
+				out.spread = std::max(1.0f, reach / (1.5f * std::max(out.radius, 1e-5f)));
+			}
 			out.along = point.along;
 			out.seed = strand.seed;
 			// Where the texture cannot measure to the next point, the skin under either may have moved since the
@@ -2581,8 +3139,19 @@ void BodyFluids::UploadStrands()
 			out.reach = loose && !after ? Reach(point, points[i + 1]) : FLT_MAX;
 			out.uv = point.uv + point.slide * renderStep;
 			out.flags = (starts && !before ? kPointFirst : 0) | (ends && !after ? kPointLast : 0) | (point.hangs ? kPointHanging : 0) | (point.fluid << BodyFluidsContact::FluidShift);
+			if (point.rupture > 0.0f)
+				out.flags |= BodyFluidsContact::JetFlag;
+			if (compactJet)
+				out.flags |= BodyFluidsContact::WetJetFlag;
+			if (point.hangs && point.bridgeSpan > 0.0f)
+				out.flags |= BodyFluidsContact::BridgeFlag;
+			else if (point.pendant && ends)
+				out.flags |= (1u + static_cast<uint32_t>(254.0f * BodyFluidsJet::PendantLoad(point.Mass()) + 0.5f)) << BodyFluidsContact::DrawShift;
+			if (!ends && point.skinDraw >= 0.0f && i + 1 < points.size() && points[i + 1].film)
+				out.flags |= (1u + static_cast<uint32_t>(254.0f * point.skinDraw + 0.5f)) << BodyFluidsContact::DrawShift;
 			if (Lies(point)) {
-				const float impact = BodyFluidsContact::Unit((point.lain + renderStep) / BodyFluidsContact::ImpactSeconds);
+				const float duration = point.jetSpan > 0.0f ? 0.09f : BodyFluidsContact::ImpactSeconds;
+				const float impact = BodyFluidsContact::Unit((point.lain + renderStep) / duration);
 				out.flags |= BodyFluidsContact::ImpactFlag | (static_cast<uint32_t>(impact * 255.0f + 0.5f) << BodyFluidsContact::ImpactShift);
 			}
 			// In the air, how it flew; on skin, how it ran over the skin; on anything else, how that carried it as well
@@ -2590,9 +3159,15 @@ void BodyFluids::UploadStrands()
 			if (const auto* film = point.film ? FindFilm(point.film) : nullptr) {
 				out.film = static_cast<uint32_t>(film - films.data());
 				out.flags |= kPointOnSkin;
+				out.normal = point.normal;
+				if (reconstruct && skinJet) {
+					bounds[&out - pointScratch.data()] = BodyFluidsSurface::Footprint(out.uv.x, out.uv.y, out.skinRun.x, out.skinRun.y,
+						out.radius * out.spread, point.alongU.LengthSquared(), point.alongV.LengthSquared(), point.alongU.Dot(point.alongV));
+				}
 				if (film->part == kBody)
 					out.flags |= kPointOnTorso;
-				out.skinRun = uvRun * std::min(0.8f * point.tail, 2.2f * out.radius);
+				if (!skinJet && !before && !after)
+					out.skinRun = uvRun * std::min(0.8f * point.tail, 2.2f * out.radius);
 			} else if (point.grounded) {
 				out.normal = point.normal;
 				out.flags |= kPointOnSurface;
@@ -2602,13 +3177,20 @@ void BodyFluids::UploadStrands()
 				if (!tail)
 					continue;
 				*tail = out;
-				tail->position -= run * point.tail;
+				if (point.rupture > 0.0f && after && !starts && points[i - 1].rupture > 0.0f) {
+					float3 axis = point.position - points[i - 1].position;
+					axis.Normalize();
+					tail->position += axis * point.tail;
+				} else {
+					tail->position -= run * point.tail;
+				}
 				tail->uv -= uvRun * point.tail;
-				tail->radius *= kTailRadius;
+				if (!point.pendant)
+					tail->radius *= point.jetSpan > 0.0f && !Lies(point) ? 0.76f : kTailRadius;
 				tail->along += tail == before ? -point.tail : point.tail;
 				// Further off than this, the texture has led somewhere else on the body
 				tail->reach = 1.5f * point.tail + 0.5f;
-				tail->flags = (out.flags & (kPointOnSkin | kPointOnSurface | kPointOnTorso | BodyFluidsContact::ImpactMask | BodyFluidsContact::FluidMask)) |
+				tail->flags = (out.flags & (kPointOnSkin | kPointOnSurface | kPointOnTorso | BodyFluidsContact::ImpactMask | BodyFluidsContact::FluidMask | BodyFluidsContact::WetJetFlag)) |
 					kPointTail | (tail == before ? kPointFirst : kPointLast);
 			}
 		}
@@ -2638,22 +3220,144 @@ void BodyFluids::UploadStrands()
 	if (count == 0)
 		return;
 
+	using namespace BodyFluidsContact;
+	constexpr uint32_t wet = kPointOnSkin | WetJetFlag;
 	uint32_t offset = 0;
 	for (size_t i = 0; i < lists.size(); ++i) {
 		batches[i] = { offset, static_cast<uint32_t>(lists[i].size()) };
+		if (reconstruct && i && films[i - 1].Shown()) {
+			const auto split = std::stable_partition(lists[i].begin(), lists[i].end(), [&](uint32_t segment) {
+				const uint32_t first = segment & ~kSegmentDrop;
+				const auto& a = pointScratch[first];
+				const auto& b = pointScratch[first + ((segment & kSegmentDrop) ? 0 : 1)];
+				return (a.flags & b.flags & wet) != wet || a.film != b.film || ((a.flags ^ b.flags) & FluidMask) ||
+				       ((a.flags | b.flags) & kPointTail);
+			});
+			batches[i].replaced = static_cast<uint32_t>(lists[i].end() - split);
+		}
 		std::ranges::copy(lists[i], segmentScratch.begin() + offset);
 		offset += batches[i].count;
+	}
+
+	// The same coating can span torn links or separate pulses on one skin chart.
+	segmentScratch.resize(kMaxPointsDrawn + offset * PatchStride);
+	uint32_t largest = 0;
+	for (auto& batch : batches) {
+		if (!batch.replaced)
+			continue;
+		const uint32_t end = batch.offset + batch.count;
+		const uint32_t begin = end - batch.replaced;
+		const auto& sample = pointScratch[segmentScratch[begin] & ~kSegmentDrop];
+		BodyFluidsSurface::Grid grid{ (sample.flags & kPointOnTorso) ? 4096u : 2048u, {} };
+		bool valid = true;
+		for (uint32_t i = begin; i < end && valid; ++i) {
+			const auto segment = segmentScratch[i];
+			const auto first = segment & ~kSegmentDrop;
+			const auto fluid = (pointScratch[first].flags & FluidMask) >> FluidShift;
+			const bool link = !(segment & kSegmentDrop);
+			const auto next = first + unsigned(link);
+			valid = grid.Add(first | (link ? BodyFluidsSurface::Link : 0u), fluid, bounds[first], bounds[next]);
+			if (valid && link && (i + 1 == end || (segmentScratch[i + 1] & ~kSegmentDrop) != next))
+				valid = grid.Add(next, fluid, bounds[next], bounds[next]);
+		}
+		batch.tileOffset = static_cast<uint32_t>(segmentScratch.size());
+		if (valid && grid.Write(segmentScratch, kSegmentWords)) {
+			batch.tileCount = static_cast<uint32_t>(grid.tiles.size());
+			largest = std::max(largest, batch.tileCount);
+		}
+	}
+	if (largest > surfaceCapacity) {
+		try {
+			const UINT capacity = std::bit_ceil(largest);
+			const UINT vertices = capacity * BodyFluidsSurface::VertexCount;
+			auto desc = StructuredBufferDesc<std::array<float4, 3>>(uint64_t(vertices), true, false);
+			auto mesh = std::make_unique<StructuredBuffer>(desc, vertices, "BodyFluids::SurfaceVertices");
+			mesh->CreateSRV();
+			mesh->CreateUAV();
+			surfaceVertices = std::move(mesh);
+			surfaceCapacity = capacity;
+		} catch (const std::exception& e) {
+			logger::warn("[Body Fluids] Skin surface buffer unavailable, using strands: {}", e.what());
+			for (auto& batch : batches)
+				batch.tileCount = 0;
+			settings.ReconstructSkin = false;
+		}
+	}
+	for (auto& list : lists)
+		list.clear();
+	float maxExtent = 0.0f;
+	for (uint32_t j = 0; j < count; ++j) {
+		const auto& sample = pointScratch[j];
+		if ((sample.flags & (wet | kPointTail)) == wet) {
+			lists[sample.film].push_back(j);
+			maxExtent = std::max(maxExtent, sample.radius * sample.spread);
+		}
+	}
+	const auto x = [&](uint32_t index) { return pointScratch[index].position.x; };
+	for (auto& list : lists)
+		std::ranges::sort(list, {}, x);
+	for (uint32_t i = 0; i < offset; ++i) {
+		const uint32_t segment = segmentScratch[i];
+		const uint32_t first = segment & ~kSegmentDrop;
+		const auto& a = pointScratch[first];
+		const bool drop = (segment & kSegmentDrop) != 0;
+		const auto& b = pointScratch[first + (drop ? 0 : 1)];
+		if ((a.flags & b.flags & wet) != wet || a.film != b.film || debugView == DebugView::Particles)
+			continue;
+
+		const auto& batch = batches[a.film + 1];
+		if (batch.tileCount && i >= batch.offset + batch.count - batch.replaced)
+			continue;
+		const auto& anchor = (a.flags & kPointTail) ? b : a;
+		const float3 axis = b.position - a.position;
+		const float inverse = 1.0f / std::max(axis.LengthSquared(), 1e-8f);
+		const float extent = std::max(a.radius * a.spread, b.radius * b.spread);
+		auto* patch = segmentScratch.data() + kMaxPointsDrawn + i * PatchStride;
+		std::array<float, PatchStride - 1> scores;
+		uint32_t farthest = 0;
+		const auto& candidates = lists[anchor.film];
+		const float margin = 1.5f * (extent + maxExtent);
+		const float right = std::max(a.position.x, b.position.x) + margin;
+		const auto left = std::ranges::lower_bound(candidates, std::min(a.position.x, b.position.x) - margin, {}, x);
+		for (auto it = left; it != candidates.end() && x(*it) <= right; ++it) {
+			const auto j = *it;
+			const auto& other = pointScratch[j];
+			if (std::abs(other.position.y - a.position.y) > margin + std::abs(axis.y) ||
+			    std::abs(other.position.z - a.position.z) > margin + std::abs(axis.z))
+				continue;
+			if (((other.flags ^ anchor.flags) & FluidMask) || other.normal.Dot(anchor.normal) < 0.5f)
+				continue;
+			const float3 delta = other.position - a.position;
+			const float3 gap = drop ? delta : delta - axis * std::clamp(delta.Dot(axis) * inverse, 0.0f, 1.0f);
+			const float reach = 1.5f * (extent + other.radius * other.spread);
+			const float distance = gap.LengthSquared();
+			if (distance >= reach * reach)
+				continue;
+			const float score = distance / (reach * reach);
+			uint32_t slot = patch[0];
+			if (slot == scores.size()) {
+				slot = farthest;
+				if (score >= scores[slot])
+					continue;
+			} else {
+				++patch[0];
+			}
+			scores[slot] = score;
+			patch[1 + slot] = j;
+			if (patch[0] == scores.size())
+				farthest = static_cast<uint32_t>(std::max_element(scores.begin(), scores.end()) - scores.begin());
+		}
 	}
 
 	if (!strandPoints) {
 		strandPoints = std::make_unique<StructuredBuffer>(StructuredBufferDesc<StrandPoint>(kMaxPointsDrawn, true), kMaxPointsDrawn, "BodyFluids::StrandPoints");
 		strandPoints->CreateSRV();
-		strandSegments = std::make_unique<StructuredBuffer>(StructuredBufferDesc<uint32_t>(kMaxPointsDrawn, true), kMaxPointsDrawn, "BodyFluids::StrandSegments");
+		strandSegments = std::make_unique<StructuredBuffer>(StructuredBufferDesc<uint32_t>(kSegmentWords, true), kSegmentWords, "BodyFluids::StrandSegments");
 		strandSegments->CreateSRV();
 		strandBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<StrandBufferData>(), "BodyFluids::Strand");
 	}
 	strandPoints->Update(pointScratch.data(), sizeof(StrandPoint) * kMaxPointsDrawn);
-	strandSegments->Update(segmentScratch.data(), sizeof(uint32_t) * kMaxPointsDrawn);
+	strandSegments->UpdatePartial(segmentScratch.data(), sizeof(uint32_t) * segmentScratch.size());
 }
 
 void BodyFluids::Prepass()
@@ -2679,6 +3383,8 @@ void BodyFluids::Prepass()
 	OwnerPixelShader();
 	if (!REL::Module::IsVR())
 		TransmissionShader();
+	if (settings.ReconstructSkin)
+		Compile(surfaceShader, L"Data\\Shaders\\BodyFluids\\Surface.cs.hlsl", "cs_5_0", "main", "BodyFluids::SurfaceCS");
 	if (transmission.radiance && globals::state->frameCount - transmission.frame > 120)
 		transmission = {};
 	if (!rasterizer) {
@@ -2813,27 +3519,31 @@ void BodyFluids::Prepass()
 		// The splat shader reads the heights it writes, which every device allows only for a 32-bit format
 		if (!film.height)
 			film.height = MakeMap(DXGI_FORMAT_R32_FLOAT, "BodyFluids::Height");
-		if (!film.kind && std::ranges::any_of(film.pending, [](const Splat& a_splat) { return a_splat.fluid != 0; }))
+		if (!film.kind && std::ranges::any_of(film.pending, [](const Splat& a_splat) { return a_splat.fluid != 0 || a_splat.profile == BodyFluidsContact::JetProfile; }))
 			film.kind = MakeMap(DXGI_FORMAT_R8_UINT, "BodyFluids::Kind");
 		ID3D11UnorderedAccessView* maps[2]{ film.height->uav.get(), film.kind ? film.kind->uav.get() : nullptr };
 		context->CSSetUnorderedAccessViews(0, 2, maps, nullptr);
+		ID3D11ShaderResourceView* surface = film.atlas ? film.atlas->srv.get() : nullptr;
+		context->CSSetShaderResources(0, 1, &surface);
 		for (const auto& splat : film.pending) {
 			// Only the square of texels the splat can reach is visited
-			const float skirt = splat.smear ? kSmearReach : kSplatReach;
+			const float skirt = splat.profile == BodyFluidsContact::SmearProfile ? kSmearReach : kSplatReach;
 			const float reach = skirt * splat.radius * std::max(splat.stretch, 1.0f + std::abs(splat.taper));
 			const auto extent = static_cast<uint32_t>(std::ceil(2.0f * reach * kFilmSize)) + 1;
 			const SplatBufferData data{
 				splat.center, splat.axis, splat.radius, splat.stretch, splat.height, kFilmSize,
 				{ static_cast<int>(std::floor((splat.center.x - reach) * kFilmSize)), static_cast<int>(std::floor((splat.center.y - reach) * kFilmSize)) },
-				splat.seed, splat.unevenness, splat.merge ? 1u : 0u, splat.taper, splat.coat ? 2u : splat.smear ? 1u : 0u, splat.fluid
+				splat.seed, splat.unevenness, splat.merge ? 1u : 0u, splat.taper, splat.profile, splat.fluid
 			};
 			splatBuffer->Update(data);
-			context->Dispatch((extent + 7) / 8, (extent + 7) / 8, 1);
+			const UINT groups = splat.profile == BodyFluidsContact::JetProfile ? 1 : (extent + 7) / 8;
+			context->Dispatch(groups, groups, 1);
 		}
 		film.pending.clear();
 	}
 
 	ID3D11UnorderedAccessView* noMaps[2]{};
+	context->CSSetShaderResources(0, 1, &noFilm);
 	buffer = nullptr;
 	context->CSSetUnorderedAccessViews(0, 2, noMaps, nullptr);
 	context->CSSetConstantBuffers(0, 1, &buffer);
@@ -3239,7 +3949,7 @@ bool BodyFluids::PrepareTransmission(const D3D11_VIEWPORT& a_viewport, bool a_re
 {
 	auto* resolve = TransmissionShader();
 	if (!resolve || a_viewport.TopLeftX != 0.0f || a_viewport.TopLeftY != 0.0f ||
-		a_viewport.MinDepth != 0.0f || a_viewport.MaxDepth != 1.0f || a_viewport.Width < 1.0f || a_viewport.Height < 1.0f)
+		!BodyFluidsContact::SceneDepthRange(a_viewport.MinDepth, a_viewport.MaxDepth) || a_viewport.Width < 1.0f || a_viewport.Height < 1.0f)
 		return false;
 
 	auto* renderer = globals::game::renderer;
@@ -3438,7 +4148,7 @@ void BodyFluids::DrawStrands(size_t a_film)
 
 	// An atlas another body's draw has yet to renew this frame is still as last frame's camera saw it
 	StrandBufferData data{ camera - previousCamera };
-	data.Screen = { 0.5f * viewport.Height, 0.0f, 0.0f, 0.0f };
+	data.Screen = { 0.5f * viewport.Height, static_cast<float>(kMaxPointsDrawn), 0.0f, 0.0f };
 	static_assert(std::size(data.AtlasShift) == kMaxFilms);
 	std::array<ID3D11ShaderResourceView*, kStrandSlots> resources{ strandPoints->SRV(), strandSegments->SRV() };
 	for (size_t i = 0; i < films.size(); ++i) {
@@ -3450,7 +4160,7 @@ void BodyFluids::DrawStrands(size_t a_film)
 		}
 	}
 	ID3D11Buffer* buffer = strandBuffer->CB();
-	BindFluids(nullptr);
+	BindFluids(hosted && films[a_film].wet ? &films[a_film] : nullptr);
 	context->VSSetShader(vertexShader, nullptr, 0);
 	context->PSSetShader(pixelShader, nullptr, 0);
 	context->HSSetShader(nullptr, nullptr, 0);
@@ -3477,7 +4187,53 @@ void BodyFluids::DrawStrands(size_t a_film)
 		draw(batches[0]);
 	}
 	if (hosted) {
-		draw(batches[a_film + 1]);
+		const auto& batch = batches[a_film + 1];
+		const auto& film = films[a_film];
+		if (batch.tileCount && surfaceShader.made && film.Shown()) {
+			using namespace BodyFluidsSurface;
+			draw({ batch.offset, batch.count - batch.replaced });
+			data.SegmentOffset = batch.tileOffset;
+			data.Screen.z = film.part == kBody ? 4096.0f : 2048.0f;
+			strandBuffer->Update(data);
+			const Profiler::ScopedPass timing(*globals::profiler, "BodyFluids::SkinSurface");
+			winrt::com_ptr<ID3D11ComputeShader> oldShader;
+			winrt::com_ptr<ID3D11Buffer> oldCB;
+			winrt::com_ptr<ID3D11UnorderedAccessView> oldUAV;
+			ID3D11ShaderResourceView* inputs[]{ strandPoints->SRV(), strandSegments->SRV(), film.atlas->srv.get(),
+				film.atlasPrevious->srv.get(), film.wet && film.height ? film.height->srv.get() : nullptr, film.wet && film.kind ? film.kind->srv.get() : nullptr };
+			ID3D11ShaderResourceView* previous[ARRAYSIZE(inputs)]{};
+			context->CSGetShader(oldShader.put(), nullptr, nullptr);
+			context->CSGetConstantBuffers(kStrandBufferSlot, 1, oldCB.put());
+			context->CSGetShaderResources(0, ARRAYSIZE(inputs), previous);
+			context->CSGetUnorderedAccessViews(0, 1, oldUAV.put());
+			auto* output = surfaceVertices->UAV();
+			context->CSSetShader(static_cast<ID3D11ComputeShader*>(surfaceShader.made.get()), nullptr, 0);
+			context->CSSetConstantBuffers(kStrandBufferSlot, 1, &buffer);
+			context->CSSetShaderResources(0, ARRAYSIZE(inputs), inputs);
+			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+			context->Dispatch(batch.tileCount, 1, 1);
+			output = oldUAV.get();
+			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+			context->CSSetShaderResources(0, ARRAYSIZE(inputs), previous);
+			buffer = oldCB.get();
+			context->CSSetConstantBuffers(kStrandBufferSlot, 1, &buffer);
+			context->CSSetShader(oldShader.get(), nullptr, 0);
+			for (auto* view : previous)
+				if (view)
+					view->Release();
+
+			winrt::com_ptr<ID3D11ShaderResourceView> oldSurface;
+			context->VSGetShaderResources(93, 1, oldSurface.put());
+			auto* mesh = surfaceVertices->SRV();
+			context->VSSetShaderResources(93, 1, &mesh);
+			context->DrawInstanced(TileSide * TileSide * 6, batch.tileCount, 0, 0);
+			mesh = oldSurface.get();
+			context->VSSetShaderResources(93, 1, &mesh);
+			++strandDraws;
+			++tallyDraws;
+		} else {
+			draw(batch);
+		}
 		films[a_film].strandFrame = frame;
 	}
 }
