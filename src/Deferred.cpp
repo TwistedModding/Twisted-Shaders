@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "MeshInstancing.h"
 #include "Features/ViewAtmosphere.h"
 
 #include <DDSTextureLoader.h>
@@ -12,6 +13,7 @@
 #include "Features/CSEditor.h"
 #include "Features/BodyFluids.h"
 #include "Features/DynamicCubemaps.h"
+#include "Profiler.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedMaterials.h"
@@ -366,7 +368,10 @@ void Deferred::DeferredPasses()
 	// composite would otherwise see the background where those objects stand. Water also
 	// samples this copy for edge fade and refraction.
 	auto finalDepthCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
-	context->CopyResource(REX::W32::AsReal(finalDepthCopy.texture), REX::W32::AsReal(depth.texture));
+	{
+		Profiler::ScopedPass pass(*globals::profiler, "World::OpaqueDepthCopy");
+		context->CopyResource(REX::W32::AsReal(finalDepthCopy.texture), REX::W32::AsReal(depth.texture));
+	}
 	sceneDepthFinal = true;
 
 	// The pages the terrain shaders sample next frame: nothing is bound as a depth target here.
@@ -714,6 +719,7 @@ ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 
 void Deferred::ClearShaderCache()
 {
+	MeshInstancing::ClearShaderCache();
 	if (mainCompositeCS) {
 		mainCompositeCS->Release();
 		mainCompositeCS = nullptr;
@@ -864,10 +870,15 @@ void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 	const bool enabled = globals::shaderCache->IsEnabled();
 	if (enabled)
 		Feature::ForEachLoadedFeature("PreShadowMaps", [](Feature* feature) { feature->PreShadowMaps(); }, true, &Feature::WantsPreShadowMapsHook);
-	func();
+	{
+		Profiler::ScopedPass pass(*globals::profiler, "Shadows::EngineRemainder");
+		func();
+	}
 	// Before the features that take part in shadow map rendering clean up
-	if (globals::features::lightLimitFix.loaded)
+	if (globals::features::lightLimitFix.loaded) {
+		Profiler::ScopedPass pass(*globals::profiler, "Shadows::ManagedRemainder");
 		globals::features::lightLimitFix.RenderManagedShadowMaps();
+	}
 	if (enabled)
 		Feature::ForEachLoadedFeature("PostShadowMaps", [](Feature* feature) { feature->PostShadowMaps(); }, true, &Feature::WantsPostShadowMapsHook);
 	globals::deferred->EarlyPrepasses();
@@ -880,7 +891,10 @@ void Deferred::Hooks::Main_RenderWorld::thunk(bool a1)
 	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 	state->inWorld = true;
 	state->worldRenderedThisFrame = true;
-	func(a1);
+	{
+		Profiler::ScopedPass pass(*globals::profiler, "World::Other");
+		func(a1);
+	}
 
 	state->inWorld = false;
 	state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
@@ -890,10 +904,14 @@ void Deferred::Hooks::Main_RenderWorld_Start::thunk(RE::BSBatchRenderer* This, u
 {
 	if (globals::shaderCache->IsEnabled() && globals::state->inWorld) {
 		// Here is where the first opaque objects start rendering
+		Profiler::ScopedPass timing(*globals::profiler, "World::DeferredSetup");
 		globals::deferred->StartDeferred();
 	}
 
+	Profiler::ScopedPass timing(*globals::profiler, "World::OpaqueBatches");
+	MeshInstancing::Begin();
 	func(This, StartRange, EndRanges, RenderFlags, GeometryGroup);  // RenderBatches
+	MeshInstancing::End();
 };
 
 void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumulator* This, uint32_t RenderFlags)
@@ -904,20 +922,29 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 		auto& terrainBlending = globals::features::terrainBlending;
 		// Defer terrain rendering until after everything else
 		if ((terrainBlending.loaded && terrainBlending.settings.Enabled) || terrainBlending.useTerrainVT) {
+			Profiler::ScopedPass timing(*globals::profiler, "World::TerrainBlending");
 			terrainBlending.RenderTerrainBlendingPasses();
 		}
 
+		Profiler::ScopedPass timing(*globals::profiler, "World::BeforeDecals");
 		Feature::ForEachLoadedFeature("OnBeforeBlendedDecals", [](Feature* feature) { feature->OnBeforeBlendedDecals(); });
 	}
 
 	// Deferred blended decals
 
-	func(This, RenderFlags);
+	{
+		Profiler::ScopedPass pass(*globals::profiler, "World::BlendedDecals");
+		func(This, RenderFlags);
+	}
 
-	deferred->EndDeferred();
+	{
+		Profiler::ScopedPass pass(*globals::profiler, "World::DeferredResolve");
+		deferred->EndDeferred();
+	}
 
 	// Copy depth from before water, unless DeferredPasses already did
 	if (!deferred->sceneDepthFinal) {
+		Profiler::ScopedPass timing(*globals::profiler, "World::DepthCopy");
 		auto renderer = globals::game::renderer;
 		auto context = globals::d3d::context;
 
@@ -930,6 +957,7 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 	// After this point, water starts rendering
 	auto& oit = globals::features::orderIndependentTransparency;
 	if (oit.loaded) {
+		Profiler::ScopedPass timing(*globals::profiler, "World::BeginWater");
 		oit.BeginWater();
 	}
 };
@@ -941,7 +969,10 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 
 	deferred->ReflectionsPrepasses();
 	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
-	func(camera, a2, a3, a4, a5);
+	{
+		Profiler::ScopedPass pass(*globals::profiler, "Reflections::Other");
+		func(camera, a2, a3, a4, a5);
+	}
 	globals::features::viewAtmosphere.Unbind();
 	state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
 }
@@ -950,7 +981,10 @@ void Deferred::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 {
 	auto* const state = globals::state;
 	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
-	func(a1, a2);
+	{
+		Profiler::ScopedPass pass(*globals::profiler, "World::FirstPerson");
+		func(a1, a2);
+	}
 	state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 }
 

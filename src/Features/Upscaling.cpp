@@ -1288,19 +1288,25 @@ bool Upscaling::CopySharedD3D12Resources()
 	auto context = globals::d3d::context;
 
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
-	context->CopyResource(dx12SwapChain.motionVectorBufferShared12->resource11, REX::W32::AsReal(motionVector.texture));
+	const auto extent = Streamline::GetDLSSGRenderExtent();
+	const auto* graphics = globals::game::graphicsState;
+	const bool subrect = dx12SwapChain.useDLSSG && extent.width && extent.height &&
+	                     extent.width < graphics->screenWidth && extent.height < graphics->screenHeight;
+	auto* motionTarget = dx12SwapChain.motionVectorBufferShared12->resource11;
+	auto* motionSource = REX::W32::AsReal(motionVector.texture);
+	if (subrect) {
+		const D3D11_BOX box{ 0, 0, 0, extent.width, extent.height, 1 };
+		context->CopySubresourceRegion(motionTarget, 0, 0, 0, 0, motionSource, 0, &box);
+	} else {
+		context->CopyResource(motionTarget, motionSource);
+	}
 
 	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
 
 	{
-		// Set up viewport for fullscreen rendering
-		float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
-
-		D3D11_VIEWPORT viewport = {};
-		viewport.TopLeftX = 0.0f;
-		viewport.TopLeftY = 0.0f;
-		viewport.Width = screenSize.x;
-		viewport.Height = screenSize.y;
+		D3D11_VIEWPORT viewport{};
+		viewport.Width = static_cast<float>(subrect ? extent.width : graphics->screenWidth);
+		viewport.Height = static_cast<float>(subrect ? extent.height : graphics->screenHeight);
 		viewport.MinDepth = 0.0f;
 		viewport.MaxDepth = 1.0f;
 		context->RSSetViewports(1, &viewport);
@@ -1331,6 +1337,11 @@ bool Upscaling::CopySharedD3D12Resources()
 		globals::profiler->BeginPass("Upscaling::CopyDepthD3D12");
 		context->Draw(3, 0);
 		globals::profiler->EndPass();
+		if (subrect) {
+			viewport.Width = static_cast<float>(graphics->screenWidth);
+			viewport.Height = static_cast<float>(graphics->screenHeight);
+			context->RSSetViewports(1, &viewport);
+		}
 	}
 
 	// Clean up
@@ -1660,10 +1671,10 @@ Upscaling::BlurResources Upscaling::GetBlurResources() const
 	return {};
 }
 
-void Upscaling::Upscale()
+bool Upscaling::Upscale(UpscaleMethod a_method)
 {
 	ZoneScoped;
-	auto upscaleMethod = GetUpscaleMethod();
+	bool direct = false;
 
 	auto state = globals::state;
 	auto context = globals::d3d::context;
@@ -1701,7 +1712,7 @@ void Upscaling::Upscale()
 		ID3D11UnorderedAccessView* uavs[4] = {
 			reactiveMaskTexture->uav.get(),
 			transparencyCompositionMaskTexture->uav.get(),
-			(upscaleMethod == UpscaleMethod::kDLSS) ? motionVectorCopyTexture->uav.get() : nullptr,
+			(a_method == UpscaleMethod::kDLSS) ? motionVectorCopyTexture->uav.get() : nullptr,
 			nullptr
 		};
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -1729,22 +1740,23 @@ void Upscaling::Upscale()
 		state->BeginPerfEvent("Upscaling");
 		TracyD3D11Zone(globals::state->tracyCtx, "Upscaling Dispatch");
 
-		if (upscaleMethod == UpscaleMethod::kDLSS) {
-			streamline.Upscale(REX::W32::AsReal(main.texture), reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVectorCopyTexture->resource.get());
-		} else if (upscaleMethod == UpscaleMethod::kFSR) {
+		if (a_method == UpscaleMethod::kDLSS) {
+			direct = streamline.Upscale(REX::W32::AsReal(main.texture), reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVectorCopyTexture->resource.get());
+		} else if (a_method == UpscaleMethod::kFSR) {
 			fidelityFX.Upscale(REX::W32::AsReal(main.texture), reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), REX::W32::AsReal(motionVector.texture), settings.sharpnessFSR);
 		}
 
 		state->EndPerfEvent();
 		globals::profiler->EndPass();
 	}
+	return direct;
 }
 
-void Upscaling::PerformUpscaling()
+void Upscaling::PerformUpscaling(UpscaleMethod a_method)
 {
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "Upscaling");
-	Upscale();
+	const bool direct = Upscale(a_method);
 	UpscaleDepth();
 
 	auto& runtimeData = globals::game::graphicsState->GetRuntimeData();
@@ -1754,6 +1766,11 @@ void Upscaling::PerformUpscaling()
 
 	// Updates the PerFrame constant buffer so that dynamic resolution settings are disabled
 	UpdateCameraData();
+
+	if (direct)
+		globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
+	else if (a_method == UpscaleMethod::kDLSS)
+		ApplySharpening();
 }
 
 void Upscaling::UpscaleDepth()
@@ -1990,10 +2007,7 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 	upscaling.frameGenerationPrepared = prepareFrameGeneration && upscaling.CopySharedD3D12Resources();
 
 	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA)
-		upscaling.PerformUpscaling();
-
-	if (upscaleMethod == UpscaleMethod::kDLSS)
-		upscaling.ApplySharpening();
+		upscaling.PerformUpscaling(upscaleMethod);
 
 	Util::SetTemporal(upscaleMethod == UpscaleMethod::kTAA);
 

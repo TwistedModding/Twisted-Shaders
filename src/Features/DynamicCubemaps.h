@@ -48,10 +48,15 @@ public:
 
 	ID3D11ComputeShader* specularIrradianceCS = nullptr;
 	ConstantBuffer* spmapCB = nullptr;
-	Texture2D* envTexture = nullptr;
-	Texture2D* envReflectionsTexture = nullptr;
-	Texture2D* envFilteredTexture = nullptr;
-	ID3D11UnorderedAccessView* uavArray[8];
+	struct FilteredCube : Texture2D
+	{
+		using Texture2D::Texture2D;
+		winrt::com_ptr<ID3D11ShaderResourceView> arraySRV;
+		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 8> mipViews;
+	};
+	std::unique_ptr<FilteredCube> envTexture;
+	std::unique_ptr<FilteredCube> envReflectionsTexture;
+	std::unique_ptr<FilteredCube> envFilteredTexture;
 
 	// Reflection capture
 
@@ -136,8 +141,6 @@ public:
 
 	ID3D11ComputeShader* bc6hEncodeCS = nullptr;
 	ConstantBuffer* bc6hEncodeCB = nullptr;
-
-	ID3D11ShaderResourceView* envFilteredTextureArraySRV = nullptr;
 
 	Texture2D* envTextureBC6H = nullptr;
 	Texture2D* envReflectionsTextureBC6H = nullptr;

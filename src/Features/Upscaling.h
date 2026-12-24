@@ -179,7 +179,8 @@ public:
 
 	void ConfigureTAA();
 	void ConfigureUpscaling(RE::BSGraphics::State* a_state);
-	void Upscale();
+	/** @return True when DLSS wrote directly to the main target. */
+	[[nodiscard]] bool Upscale(UpscaleMethod a_method);
 
 	// D3D11 textures
 	Texture2D* reactiveMaskTexture = nullptr;
@@ -217,13 +218,13 @@ public:
 	/** @brief Copies depth and motion vectors for frame generation; returns false if its shaders or shared buffers are unavailable. */
 	bool CopySharedD3D12Resources();
 	void PostDisplay();
-	void PerformUpscaling();
+	void PerformUpscaling(UpscaleMethod a_method);
 	void UpscaleDepth();
 
 	/**
 	 * @brief Applies RCAS sharpening to the main render target after DLSS upscaling.
 	 *
-	 * Runs in HDR space before tonemapping. Only called when DLSS is active and sharpness > 0.
+	 * Resolves the intermediate DLSS output before tonemapping, with optional RCAS.
 	 */
 	void ApplySharpening();
 

@@ -1493,7 +1493,7 @@ std::pair<std::vector<DrawCallRow>, std::vector<DrawCallRow>> PerformanceOverlay
 	if (std::abs(otherFrameTime) < 1e-4f)
 		otherFrameTime = 0.0f;
 
-	globals::profiler->KeepActive();
+	globals::profiler->RequestOverlaySample();
 	float csPassesTime = globals::profiler->GetTotalTimeMs();
 	float csPercent = smoothedFrameTime > 0.0f ? (csPassesTime / smoothedFrameTime) * 100.0f : 0.0f;
 	float presentTime = CalculatePresentTime(Util::CalculateOtherFrameTime(smoothedFrameTime, measuredSum));

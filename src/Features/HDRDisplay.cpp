@@ -14,6 +14,7 @@
 #include "ScreenshotFeature.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Profiler.h"
 #include "Upscaling.h"
 #include "Util.h"
 #include <algorithm>
@@ -1198,10 +1199,14 @@ HRESULT HDRDisplay::HandleSwapChainPresent(
 	UINT viewportCount = 1;
 	globals::d3d::context->RSGetViewports(&viewportCount, &savedViewport);
 
-	DrawImGuiForPresent(frameGenActive, hdrReady);
-	globals::menu->DrawOverlay();
+	{
+		Profiler::ScopedPass pass(*globals::profiler, "Frame::Overlay");
+		DrawImGuiForPresent(frameGenActive, hdrReady);
+		globals::menu->DrawOverlay();
+	}
 	globals::d3d::context->RSSetViewports(1, &savedViewport);
 
+	Profiler::ScopedPass pass(*globals::profiler, "Frame::PresentChain");
 	return RunPresentChainWithHDR(swapChain, syncInterval, flags, hdrReady, frameGenActive, presentChain);
 }
 
@@ -1245,6 +1250,9 @@ void HDRDisplay::ApplyHDR()
 
 	state->BeginPerfEvent("HDR Processing");
 
+	auto* shared = upscaling.d3d12SwapChainActive ? upscaling.dx12SwapChain.swapChainBufferWrapped : nullptr;
+	const bool direct = shared && shared->uav && settings.enableHDR && hdrTexture->srv;
+
 	{
 		// When HDR is enabled, ISHDR wrote to hdrTexture (float16, values >1.0 preserved).
 		// When SDR, ISHDR wrote to kFRAMEBUFFER (UNORM, tonemapped 0-1).
@@ -1287,25 +1295,26 @@ void HDRDisplay::ApplyHDR()
 			return;
 		}
 
-		DispatchHDROutput(sceneSRV, uiSRV, outputTexture->uav.get());
+		DispatchHDROutput(sceneSRV, uiSRV, direct ? shared->uav : outputTexture->uav.get());
 	}
 
-	globals::profiler->BeginPass("HDRDisplay::BackBufferCopy");
-	if (upscaling.d3d12SwapChainActive) {
-		if (upscaling.dx12SwapChain.swapChainBufferWrapped &&
-			upscaling.dx12SwapChain.swapChainBufferWrapped->resource11 &&
-			outputTexture && outputTexture->resource) {
-			context->CopyResource(upscaling.dx12SwapChain.swapChainBufferWrapped->resource11, outputTexture->resource.get());
-		}
+	if (direct) {
+		globals::profiler->MarkPassSkipped("HDRDisplay::BackBufferCopy");
 	} else {
-		ID3D11Texture2D* backBuffer = nullptr;
-		HRESULT hr = globals::d3d::swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
-		if (SUCCEEDED(hr) && backBuffer) {
-			context->CopyResource(backBuffer, outputTexture->resource.get());
-			backBuffer->Release();
+		globals::profiler->BeginPass("HDRDisplay::BackBufferCopy");
+		if (upscaling.d3d12SwapChainActive) {
+			if (shared && shared->resource11 && outputTexture->resource)
+				context->CopyResource(shared->resource11, outputTexture->resource.get());
+		} else {
+			ID3D11Texture2D* backBuffer = nullptr;
+			HRESULT hr = globals::d3d::swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+			if (SUCCEEDED(hr) && backBuffer) {
+				context->CopyResource(backBuffer, outputTexture->resource.get());
+				backBuffer->Release();
+			}
 		}
+		globals::profiler->EndPass();
 	}
-	globals::profiler->EndPass();
 
 	RestoreCleanScene();
 	state->EndPerfEvent();

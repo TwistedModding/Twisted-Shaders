@@ -1,4 +1,5 @@
 #include "State.h"
+#include "MeshInstancing.h"
 
 #include <algorithm>
 #include <cmath>
@@ -451,6 +452,7 @@ void State::SetGrassFlags(bool sphereNormal, bool pbr)
 void State::Reset()
 {
 	globals::profiler->EndFrame();
+	globals::profiler->BeginFrame(true);
 
 	if (static bool deviceLossLogged = false; !deviceLossLogged && globals::d3d::device) {
 		if (const HRESULT reason = globals::d3d::device->GetDeviceRemovedReason(); FAILED(reason)) {
@@ -518,6 +520,7 @@ void State::Setup()
 
 	Feature::ForEachLoadedFeature("SetupResources", [](Feature* feature) { feature->SetupResources(); });
 	globals::deferred->SetupResources();
+	MeshInstancing::Setup();
 	Feature::ForEachLoadedFeature("PostSetupResources", [](Feature* feature) { feature->PostSetupResources(); });
 	PostProcessingMode::ApplyPending();
 	tonemapOwner.reset();
@@ -842,6 +845,8 @@ void State::SaveCoreToJson(json& settings)
 	advanced["Background Compiler Threads"] = shaderCache->backgroundCompilationThreadCount;
 	advanced["Use FileWatcher"] = shaderCache->UseFileWatcher();
 	advanced["Frame Annotations"] = frameAnnotations;
+	advanced["Mesh Instancing"] = MeshInstancing::enabled;
+	advanced["Mesh Occlusion Culling"] = MeshInstancing::occlusion;
 	advanced["Partial Precision"] = enablePartialPrecision.load(std::memory_order_relaxed);
 	advanced["Content Store"] = enableContentStore.load(std::memory_order_relaxed);
 	advanced["Content Store Max MB"] = contentStoreMaxMB.load(std::memory_order_relaxed);
@@ -998,6 +1003,10 @@ void State::LoadFromJson(nlohmann::json& settings)
 			shaderCache->SetFileWatcher(advanced["Use FileWatcher"]);
 		if (advanced.contains("Frame Annotations") && advanced["Frame Annotations"].is_boolean())
 			frameAnnotations = advanced["Frame Annotations"];
+		if (advanced.contains("Mesh Instancing") && advanced["Mesh Instancing"].is_boolean())
+			MeshInstancing::enabled = advanced["Mesh Instancing"];
+		if (advanced.contains("Mesh Occlusion Culling") && advanced["Mesh Occlusion Culling"].is_boolean())
+			MeshInstancing::occlusion = advanced["Mesh Occlusion Culling"];
 		if (advanced.contains("Partial Precision") && advanced["Partial Precision"].is_boolean())
 			enablePartialPrecision.store(advanced["Partial Precision"].get<bool>(), std::memory_order_relaxed);
 		if (advanced.contains("Content Store") && advanced["Content Store"].is_boolean())

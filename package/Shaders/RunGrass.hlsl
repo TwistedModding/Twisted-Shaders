@@ -318,7 +318,9 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 #	ifdef GRASS_OPTIMIZATIONS
 VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 {
+#		ifndef INDIRECT_GRASS
 	[branch] if (GrassBucketGroupCount == GrassInstance::VanillaDrawMarker) return VanillaVertex(input);
+#		endif
 
 	VS_OUTPUT vsout = (VS_OUTPUT)0;
 

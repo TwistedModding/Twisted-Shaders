@@ -235,7 +235,8 @@ public:
 		uint RegionOffset[2];
 		uint RegionSize[2];
 		uint SignatureIndex;
-		uint pad0[3];
+		uint Paired;
+		uint pad0[2];
 	};
 	STATIC_ASSERT_ALIGNAS_16(LocalShadowCopyCB);
 

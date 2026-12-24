@@ -1,4 +1,5 @@
 #include "Hooks.h"
+#include "MeshInstancing.h"
 
 #include "ShaderTools/BSShaderHooks.h"
 #include "ShaderTools/LegacyGraphicsCompatibility.h"
@@ -13,6 +14,7 @@
 #include "Menu.h"
 #include "Menu/BackgroundBlur.h"
 #include "Menu/HardwareCursor.h"
+#include "Profiler.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
@@ -22,6 +24,7 @@
 
 #include "CSEditor/SceneManager/WeatherTransition.h"
 #include "Features/Effects11.h"
+#include "Features/RemoteControl/DevFlags.h"
 #include "Features/ExtendedHorizon.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -130,6 +133,7 @@ struct BSShader_LoadShaders
 					feature->GenerateShaderPermutations(shader);
 				});
 				EngineFix::GenerateAllShaderPermutations(shader);
+				shaderCache->PrewarmCachedVariants(*shader);
 			}
 
 			for (const auto& entry : shader->vertexShaders) {
@@ -266,6 +270,137 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 namespace LightingExtensions
 {
+	static std::string_view LightingGroup(const State& state)
+	{
+		using Cache = SIE::ShaderCache;
+		using enum Cache::LightingShaderTechniques;
+		using Flags = Cache::LightingShaderFlags;
+		const auto ps = state.currentPixelDescriptor;
+		const auto technique = Cache::GetLightingTechnique(ps);
+		const bool skinned = state.currentVertexDescriptor & static_cast<uint32_t>(Flags::Skinned);
+		const bool pbr = state.modifiedPixelDescriptor & static_cast<uint32_t>(Flags::TruePbr);
+		const bool alpha = ps & static_cast<uint32_t>(Flags::DoAlphaTest);
+		if (state.permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) {
+			if (skinned)
+				return "Reflections::Skinned";
+			if (pbr)
+				return alpha ? "Reflections::PBRAlphaTest" : "Reflections::PBR";
+			return "Reflections::Lighting";
+		}
+		switch (technique) {
+		case Facegen:
+			return "Character::Facegen";
+		case FacegenRGBTint:
+			return "Character::FaceTint";
+		case Hair:
+			return "Character::Hair";
+		case Eye:
+			return "Character::Eye";
+		}
+		if (skinned) {
+			if (pbr)
+				return alpha ? "Character::SkinnedPBRAlphaTest" : "Character::SkinnedPBR";
+			return alpha ? "Character::SkinnedAlphaTest" : "Character::SkinnedOther";
+		}
+		switch (technique) {
+		case MTLand:
+		case MTLandLODBlend:
+			return "Lighting::Landscape";
+		case LODLand:
+		case LODLandNoise:
+			return "Lighting::LandscapeLOD";
+		case LODObjects:
+		case LODObjectHD:
+			return "Lighting::ObjectLOD";
+		case TreeAnim:
+			return "Lighting::Trees";
+		case Parallax:
+		case ParallaxOcc:
+		case MultilayerParallax:
+			return "Lighting::Parallax";
+		case Envmap:
+			return "Lighting::Envmap";
+		default:
+			if (pbr)
+				return alpha ? "Lighting::PBRAlphaTest" : "Lighting::PBR";
+			return alpha ? "Lighting::AlphaTest" : "Lighting::Static";
+		}
+	}
+
+	static std::string_view UtilityGroup(const State& state)
+	{
+		using enum SIE::ShaderCache::UtilityShaderFlags;
+		const auto flags = state.currentVertexDescriptor | state.currentPixelDescriptor;
+		if (flags & static_cast<uint32_t>(RenderShadowmaskSpot))
+			return "Utility::ShadowMaskSpot";
+		if (flags & (static_cast<uint32_t>(RenderShadowmaskPb) | static_cast<uint32_t>(RenderShadowmaskDpb)))
+			return "Utility::ShadowMaskPoint";
+		if (flags & static_cast<uint32_t>(RenderShadowmask))
+			return "Utility::ShadowMaskDirectional";
+		const bool skinned = flags & static_cast<uint32_t>(Skinned);
+		const bool alpha = flags & static_cast<uint32_t>(AlphaTest);
+		if (flags & static_cast<uint32_t>(RenderShadowmap))
+			return skinned ? "Utility::ShadowSkinned" : alpha ? "Utility::ShadowAlphaTest" : "Utility::ShadowOpaque";
+		if (flags & static_cast<uint32_t>(RenderDepth))
+			return skinned ? "Utility::DepthSkinned" : alpha ? "Utility::DepthAlphaTest" : "Utility::DepthOpaque";
+		return "Utility::Other";
+	}
+
+	template <RE::BSShader::Type T>
+	static std::string_view WorldGroup(const State& state)
+	{
+		using Type = RE::BSShader::Type;
+		const bool reflection = state.permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
+		if constexpr (T == Type::Effect)
+			return reflection ? "Reflections::Effect" : "World::Effect";
+		if constexpr (T == Type::Sky)
+			return reflection ? "Reflections::Sky" : "World::Sky";
+		if constexpr (T == Type::Particle)
+			return reflection ? "Reflections::Particles" : "World::Particles";
+		if constexpr (T == Type::DistantTree)
+			return reflection ? "Reflections::DistantTrees" : "World::DistantTrees";
+		if constexpr (T == Type::Water)
+			return reflection ? "Reflections::Water" : "World::Water";
+	}
+
+	// Time whole techniques so all geometry using one setup shares a timestamp pair.
+	template <auto Group>
+	struct TechniqueTimers
+	{
+		static inline bool open = false;
+
+		static void Install(const REL::VariantID& table)
+		{
+			stl::write_vfunc<0x2, Setup>(table);
+			stl::write_vfunc<0x3, Restore>(table);
+		}
+
+		struct Setup
+		{
+			static bool thunk(RE::BSShader* shader, uint32_t technique)
+			{
+				const bool ok = func(shader, technique);
+				if (ok && !open && globals::profiler->IsActive() && !DEV_FLAG("Profiler::SkipTechniques")) {
+					globals::profiler->BeginPass(Group(*globals::state));
+					open = true;
+				}
+				return ok;
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		struct Restore
+		{
+			static void thunk(RE::BSShader* shader, uint32_t technique)
+			{
+				if (std::exchange(open, false))
+					globals::profiler->EndPass();
+				func(shader, technique);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+	};
+
 	struct BSLightingShader_SetupGeometry
 	{
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
@@ -889,6 +1024,8 @@ namespace Hooks
 		{
 			if (globals::shaderCache->IsEnabled() && Feature::ShouldSkipRenderPassForFeatures(pass))
 				return;
+			if (MeshInstancing::Submit(pass, technique, alphaTest, renderFlags, func.get()))
+				return;
 			func(pass, technique, alphaTest, renderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -1464,6 +1601,14 @@ namespace Hooks
 		stl::detour_thunk<MenuManagerDrawInterfaceStart>(REL::RelocationID(79947, 82084));
 
 		logger::info("Installing SetupGeometry hooks");
+		using namespace LightingExtensions;
+		TechniqueTimers<LightingGroup>::Install(RE::VTABLE_BSLightingShader[0]);
+		TechniqueTimers<UtilityGroup>::Install(RE::VTABLE_BSUtilityShader[0]);
+		TechniqueTimers<WorldGroup<RE::BSShader::Type::Effect>>::Install(RE::VTABLE_BSEffectShader[0]);
+		TechniqueTimers<WorldGroup<RE::BSShader::Type::Sky>>::Install(RE::VTABLE_BSSkyShader[0]);
+		TechniqueTimers<WorldGroup<RE::BSShader::Type::Particle>>::Install(RE::VTABLE_BSParticleShader[0]);
+		TechniqueTimers<WorldGroup<RE::BSShader::Type::Water>>::Install(RE::VTABLE_BSWaterShader[0]);
+		TechniqueTimers<WorldGroup<RE::BSShader::Type::DistantTree>>::Install(RE::VTABLE_BSDistantTreeShader[0]);
 		stl::write_vfunc<0x6, LightingExtensions::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x6, EffectExtensions::BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
 		stl::write_vfunc<0x6, SkyExtensions::BSSkyShader_SetupGeometry>(RE::VTABLE_BSSkyShader[0]);

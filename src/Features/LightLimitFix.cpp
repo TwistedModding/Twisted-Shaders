@@ -1,5 +1,6 @@
 #include "LightLimitFix.h"
 #include "CSEditor/EditorWindow.h"
+#include "Deferred.h"
 #include "Effects11.h"
 #include "GPUShadows.h"
 #include "LightLimitFix/Common.h"
@@ -2308,6 +2309,13 @@ void LightLimitFix::CopyLocalShadowMap(ID3D11ShaderResourceView* a_engineShadowM
 	std::copy_n(a_region.begin(), 2, copyData.RegionOffset);
 	std::copy_n(a_region.begin() + 2, 2, copyData.RegionSize);
 	copyData.SignatureIndex = static_cast<uint32_t>(localShadowCopied.size());
+	const bool paired = scale == 4 || (scale <= 2 && a_region[2] % 2 == 0 && a_region[3] % 2 == 0);
+	static const bool gatherR16 = [] {
+		UINT support = 0;
+		return SUCCEEDED(globals::d3d::device->CheckFormatSupport(DXGI_FORMAT_R16_UNORM, &support)) && (support & D3D11_FORMAT_SUPPORT_SHADER_GATHER);
+	}();
+	auto* sampler = paired && scale == 1 && gatherR16 && localShadowCacheFormat == DXGI_FORMAT_R16_UNORM ? globals::deferred->linearSampler : nullptr;
+	copyData.Paired = sampler ? 2u : static_cast<uint32_t>(paired);
 	localShadowCopyCB->Update(copyData);
 
 	// Only what lights sample is compared between frames
@@ -2317,12 +2325,25 @@ void LightLimitFix::CopyLocalShadowMap(ID3D11ShaderResourceView* a_engineShadowM
 	context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
 	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
 	context->CSSetConstantBuffers(0, 1, &buffer);
+	winrt::com_ptr<ID3D11SamplerState> previousSampler;
+	if (sampler) {
+		context->CSGetSamplers(0, 1, previousSampler.put());
+		context->CSSetSamplers(0, 1, &sampler);
+	}
 	context->CSSetShader(localShadowCopyCS, nullptr, 0);
-	const uint32_t threadsPerTexel = std::min(scale, LOCAL_SHADOW_COPY_GROUP_SIZE);
-	const auto groups = [&](uint32_t a_texels) { return (a_texels * threadsPerTexel + LOCAL_SHADOW_COPY_GROUP_SIZE - 1) / LOCAL_SHADOW_COPY_GROUP_SIZE; };
-	globals::profiler->BeginPass("LightLimitFix::LocalShadowCopy");
+	const uint32_t threadsPerTexel = paired ? 1u : std::min(scale, LOCAL_SHADOW_COPY_GROUP_SIZE);
+	const auto groups = [&](uint32_t a_texels) {
+		const auto threads = paired && scale == 1 ? a_texels / 2 : a_texels * threadsPerTexel;
+		return (threads + LOCAL_SHADOW_COPY_GROUP_SIZE - 1) / LOCAL_SHADOW_COPY_GROUP_SIZE;
+	};
+	globals::profiler->BeginPass(&a_target != localShadowCache.get() ? "LightLimitFix::ShadowCopyStill" :
+		a_still ? "LightLimitFix::ShadowCopyMerge" : "LightLimitFix::ShadowCopyDirect");
 	context->Dispatch(groups(a_region[2]), groups(a_region[3]), 1);
 	globals::profiler->EndPass();
+	if (sampler) {
+		sampler = previousSampler.get();
+		context->CSSetSamplers(0, 1, &sampler);
+	}
 
 	inputs = {};
 	outputs = {};

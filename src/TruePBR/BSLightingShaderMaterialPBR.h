@@ -33,6 +33,17 @@ enum class PBRShaderFlags : uint32_t
 	Foliage = 1 << 13,
 	ThinSurface = 1 << 14,
 	HasFuzzRoughnessTexture = 1 << 15,
+
+	SingleLayerMask = HasEmissive | HasDisplacement | HasFeaturesTexture0 | HasFeaturesTexture1 |
+	                  Subsurface | Foliage | ThinSurface,
+};
+
+// Search the narrowest masks first. Index zero is the general single-layer fallback.
+inline constexpr std::array<uint32_t, 4> SingleLayerMasks{
+	static_cast<uint32_t>(PBRShaderFlags::SingleLayerMask),
+	static_cast<uint32_t>(PBRShaderFlags::SingleLayerMask) & ~static_cast<uint32_t>(PBRShaderFlags::HasDisplacement),
+	static_cast<uint32_t>(PBRShaderFlags::HasEmissive) | static_cast<uint32_t>(PBRShaderFlags::HasDisplacement),
+	static_cast<uint32_t>(PBRShaderFlags::HasEmissive)
 };
 
 /**

@@ -21,6 +21,7 @@
 #include <random>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace Util::ShaderCacheManifest
 {
@@ -98,6 +99,17 @@ namespace Util::ShaderCacheManifest
 		{
 			std::lock_guard lock(mutex);
 			return entries.empty();
+		}
+
+		/// Take a snapshot before queuing work that may update the manifest.
+		std::vector<std::string> KeysWithPrefix(const std::string& prefix) const
+		{
+			std::vector<std::string> keys;
+			std::lock_guard lock(mutex);
+			for (const auto& [key, digest] : entries)
+				if (key.starts_with(prefix))
+					keys.push_back(key);
+			return keys;
 		}
 
 		/// Digest last recorded for this relative blob path, if any.

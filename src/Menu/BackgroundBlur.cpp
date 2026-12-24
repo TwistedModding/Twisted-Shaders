@@ -661,16 +661,17 @@ namespace BackgroundBlur
 			CreateBlurTextures(texDesc.Width, texDesc.Height, texDesc.Format);
 		}
 
-		// Snapshot the clean scene before the in-place HDR blur, for clean captures.
-		if (hdrActive) {
-			hdr->SnapshotCleanScene();
-		}
+		bool snapshotPending = hdrActive;
+		const auto blur = [&](ImVec2 min, ImVec2 max, float radius) {
+			if (snapshotPending) {
+				hdr->SnapshotCleanScene();
+				snapshotPending = false;
+			}
+			PerformBlur(currentTexture.get(), sourceSRV, currentRTV.get(), min, max, radius, uiBuffer.srv, uiBuffer.rtv);
+		};
 
-		// CS editor mode: single fullscreen blur pass (better perf than per-window)
 		if (csEditorActive) {
-			ImVec2 screenMin = { 0, 0 };
-			ImVec2 screenMax = { static_cast<float>(texDesc.Width), static_cast<float>(texDesc.Height) };
-			PerformBlur(currentTexture.get(), sourceSRV, currentRTV.get(), screenMin, screenMax, 0.0f, uiBuffer.srv, uiBuffer.rtv);
+			blur({ 0, 0 }, { static_cast<float>(texDesc.Width), static_cast<float>(texDesc.Height) }, 0.0f);
 			return;
 		}
 
@@ -721,7 +722,7 @@ namespace BackgroundBlur
 
 			// Perform blur for this window area with rounded corners
 			// Pass UI buffer SRV/RTV for compositing and clearing during upscaling gameplay
-			PerformBlur(currentTexture.get(), sourceSRV, currentRTV.get(), windowMin, windowMax, cornerRadius, uiBuffer.srv, uiBuffer.rtv);
+			blur(windowMin, windowMax, cornerRadius);
 		}
 	}
 

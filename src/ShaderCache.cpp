@@ -1,4 +1,6 @@
 #include "ShaderCache.h"
+#include "MeshInstancing.h"
+#include <charconv>
 #include "Globals.h"
 #include "ShaderCompileStatus.h"
 #include "ShaderFileWatcher.h"
@@ -19,6 +21,7 @@
 #include "Deferred.h"
 #include "Feature.h"
 #include "HiZPyramid.h"
+#include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "State.h"
 #include "Utils/CacheInvalidation.h"
 #include "Utils/CompileDedupe.h"
@@ -874,15 +877,32 @@ namespace SIE
 		{
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
 			constexpr auto pbrMato = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::PbrMato);
-			VanillaGetLightingShaderDefines(descriptor & ~pbrMato, defines.data());
+			using Flag = ShaderCache::LightingShaderFlags;
+			const bool instanced = (descriptor & MeshInstancing::vertexFlag) && !(descriptor & uint32_t(Flag::FurShells));
+			if (instanced)
+				descriptor &= ~MeshInstancing::vertexFlag;
+			constexpr auto singleLayer = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SingleLayerPbr);
+			const auto cacheBits = (descriptor & singleLayer) ? (singleLayer | ShaderCache::PbrVariantBits) : 0u;
+			VanillaGetLightingShaderDefines(descriptor & ~(cacheBits | pbrMato), defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
 
+			if (instanced)
+				defines[lastIndex++] = { "MESH_INSTANCING", nullptr };
 			if (descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Deferred)) {
 				defines[lastIndex++] = { "DEFERRED", nullptr };
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::TruePbr)) != 0) {
 				defines[lastIndex++] = { "TRUE_PBR", nullptr };
+				if (descriptor & singleLayer) {
+					static const auto masks = [] {
+						std::array<std::string, SingleLayerMasks.size()> values;
+						std::ranges::transform(SingleLayerMasks, values.begin(), [](auto mask) { return std::to_string(mask); });
+						return values;
+					}();
+					const auto index = (descriptor & ShaderCache::PbrVariantBits) / ShaderCache::PbrVariantStep;
+					defines[lastIndex++] = { "PBR_SINGLE_LAYER_MASK", masks[index].c_str() };
+				}
 				if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::AnisoLighting)) != 0) {
 					defines[lastIndex++] = { "GLINT", nullptr };
 				}
@@ -1067,6 +1087,9 @@ namespace SIE
 				defines[lastIndex++] = { "RENDER_DEPTH", nullptr };
 			} else if (technique == static_cast<uint32_t>(ShaderCache::GrassShaderTechniques::TruePbr)) {
 				defines[lastIndex++] = { "TRUE_PBR", nullptr };
+			}
+			if (descriptor & static_cast<uint32_t>(ShaderCache::GrassShaderFlags::Indirect)) {
+				defines[lastIndex++] = { "INDIRECT_GRASS", nullptr };
 			}
 			if (descriptor & static_cast<uint32_t>(ShaderCache::GrassShaderFlags::AlphaTest)) {
 				defines[lastIndex++] = { "DO_ALPHA_TEST", nullptr };
@@ -3060,6 +3083,37 @@ namespace SIE
 		if (removedEntries > 0) {
 			logger::info("Pruned {} orphaned shader-cache entries ({} blob files) for shaders no longer on disk", removedEntries, removedBlobs);
 			manifest.Save();
+		}
+	}
+
+	void ShaderCache::PrewarmCachedVariants(const RE::BSShader& shader)
+	{
+		using Type = RE::BSShader::Type;
+		const auto type = shader.shaderType.get();
+		if (!IsAsync() || !shader.fxpFilename || (type != Type::Lighting && type != Type::Effect && type != Type::Utility))
+			return;
+
+		// Runtime variants (e.g. OIT and PBR) aren't necessarily present in the engine shader tables.
+		const auto prefix = std::string(shader.fxpFilename) + "/";
+		const auto suffix = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
+		for (const auto& key : GetShaderCacheManifest().KeysWithPrefix(prefix)) {
+			const auto name = std::string_view(key).substr(prefix.size());
+			const bool vertex = name.ends_with(".vso");
+			if ((!vertex && !name.ends_with(".pso")) || name.size() <= suffix.size() + 4)
+				continue;
+			const auto digits = name.size() - suffix.size() - 4;
+			if (digits > 8 || name.substr(digits, suffix.size()) != suffix)
+				continue;
+
+			uint32_t descriptor;
+			const auto end = name.data() + digits;
+			const auto [pos, error] = std::from_chars(name.data(), end, descriptor, 16);
+			if (error != std::errc{} || pos != end)
+				continue;
+			if (vertex)
+				GetVertexShader(shader, descriptor, true);
+			else
+				GetPixelShader(shader, descriptor, true);
 		}
 	}
 

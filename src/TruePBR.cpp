@@ -8,6 +8,7 @@
 
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
+#include "Features/RemoteControl/DevFlags.h"
 #include "Hooks.h"
 #include "I18n/I18n.h"
 #include "ShaderCache.h"
@@ -1130,6 +1131,38 @@ static bool HasFuzzRoughnessTexture(const BSLightingShaderMaterialPBR* material)
 	return texture != nullptr && texture->rendererTexture != nullptr && texture->rendererTexture->resourceView != nullptr;
 }
 
+static void BindPBRPixelShader(RE::BSLightingShader* shader, uint32_t flags)
+{
+	using Flags = SIE::ShaderCache::LightingShaderFlags;
+	const auto* state = globals::state;
+	const auto desc = state->modifiedPixelDescriptor;
+	if (state->currentShader != shader || !state->customPixelShader ||
+		!(desc & static_cast<uint32_t>(Flags::TruePbr)) || (desc & static_cast<uint32_t>(Flags::FurShells)))
+		return;
+
+	const bool deferred = (desc & static_cast<uint32_t>(Flags::Deferred)) != 0;
+	const bool reflection = (state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) != 0;
+	if (deferred ? DEV_FLAG("Render::GenericPBR") : (!reflection || DEV_FLAG("Render::GenericReflections")))
+		return;
+
+	// Materials can change without a new technique. Keep the original shader for other materials and cache misses.
+	auto* ps = state->customPixelShader;
+	if ((flags & ~SingleLayerMasks[0]) == 0) {
+		auto key = desc | static_cast<uint32_t>(Flags::SingleLayerPbr);
+		if (deferred && !DEV_FLAG("Next::BroadPBR")) {
+			for (uint32_t index = static_cast<uint32_t>(SingleLayerMasks.size()) - 1; index > 0; --index) {
+				if ((flags & ~SingleLayerMasks[index]) == 0) {
+					key |= index * SIE::ShaderCache::PbrVariantStep;
+					break;
+				}
+			}
+		}
+		if (auto* variant = globals::shaderCache->GetPixelShader(*shader, key))
+			ps = variant;
+	}
+	globals::d3d::context->PSSetShader(reinterpret_cast<ID3D11PixelShader*>(ps->shader), nullptr, 0);
+}
+
 bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::BSLightingShaderMaterialBase const* material)
 {
 	using enum SIE::ShaderCache::LightingShaderTechniques;
@@ -1383,9 +1416,8 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 				shaderFlags.set(PBRShaderFlags::HasFuzzRoughnessTexture);
 			}
 
-			{
-				shadowState->SetPSConstant(shaderFlags, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.PBRFlags);
-			}
+			BindPBRPixelShader(shader, shaderFlags.underlying());
+			shadowState->SetPSConstant(shaderFlags, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.PBRFlags);
 
 			{
 				std::array<float, 3> PBRParams1;

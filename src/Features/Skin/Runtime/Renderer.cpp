@@ -4,6 +4,7 @@
 #include "Globals.h"
 #include "State.h"
 
+#include <BS_thread_pool.hpp>
 #include <cmath>
 
 using namespace SkinMaterials;
@@ -87,8 +88,14 @@ std::shared_ptr<Skin::TextureEntry> Skin::RequestTexture(const std::string& a_pa
 	if (a_path.empty())
 		return {};
 	auto& entry = textures[a_path];
-	if (!entry)
-		entry = std::make_shared<TextureEntry>();
+	if (!entry) {
+		static BS::thread_pool<> loader(1);
+		winrt::com_ptr<ID3D11Device> device;
+		device.copy_from(globals::d3d::device);
+		auto request = std::make_shared<TextureEntry>();
+		request->pending = loader.submit_task([device, path = a_path] { return SkinTextures::Load(device.get(), path); });
+		entry = std::move(request);
+	}
 	return entry;
 }
 
@@ -226,7 +233,7 @@ void Skin::Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_charac
 			}
 		}
 		for (size_t i = 0; i < 2; ++i)
-			if (a_entry.textures[i] && a_entry.textures[i]->prepared && a_entry.textures[i]->resource.reconstructNormal)
+			if (a_entry.textures[i] && a_entry.textures[i]->resource.reconstructNormal)
 				a_entry.diagnostic += T("feature.skin.bc5_unorm_is_only_supported_for_detail_normals_without_a", "BC5 UNORM is only supported for detail normals without a mask.");
 		if (a_entry.effective.textures[2].empty())
 			a_entry.textures[2] = RequestTexture(settings.DetailTexture);
@@ -266,11 +273,10 @@ void Skin::Prepass()
 		if (!entry.ready || entry.revision != revision || entry.characterRevision != characters->revision)
 			Prepare(entry, *characters, *races);
 	}
+	// Each result belongs to its cache entry, so a reload discards stale work without waiting.
 	for (auto& [path, entry] : textures) {
-		if (!entry->prepared) {
-			entry->resource = SkinTextures::Load(path);
-			entry->prepared = true;
-		}
+		if (entry->pending.valid() && entry->pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+			entry->resource = entry->pending.get();
 	}
 	const auto frame = globals::state->frameCount;
 	if (frame - lastPrune >= 120) {

@@ -752,7 +752,7 @@ void ProfilingRenderer::OpenProfilingPage(const std::string& group)
 void ProfilingRenderer::RenderOverlayGraph()
 {
 	auto& profiler = (*globals::profiler);
-	profiler.KeepActive();
+	profiler.RequestOverlaySample();
 	const auto& overlay = globals::features::performanceOverlay;
 	const bool cpuMode = (timingMode == TimingMode::CPU);
 

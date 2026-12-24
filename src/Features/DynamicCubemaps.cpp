@@ -5,6 +5,7 @@
 #include <cassert>
 
 #include "Deferred.h"
+#include "Features/RemoteControl/DevFlags.h"
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
 #include "PhysicalSky.h"
@@ -496,7 +497,7 @@ void DynamicCubemaps::Irradiance(bool a_reflections, uint32_t a_startLevel, uint
 			const SpecularMapFilterSettingsCB spmapConstants = { level * delta_roughness };
 			spmapCB->Update(spmapConstants);
 
-			auto uav = uavArray[level - 1];
+			auto* uav = envFilteredTexture->mipViews[level - 1].get();
 
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->Dispatch(numGroups, numGroups, 6);
@@ -526,7 +527,7 @@ void DynamicCubemaps::CompressToBC6H(bool a_reflections)
 		return;
 	}
 
-	auto* srcSRV = envFilteredTextureArraySRV;
+	auto* srcSRV = envFilteredTexture->arraySRV.get();
 
 	context->CSSetShader(shader, nullptr, 0);
 	context->CSSetShaderResources(0, 1, &srcSRV);
@@ -577,7 +578,11 @@ void DynamicCubemaps::CompressToBC6H(bool a_reflections)
 			context->CopySubresourceRegion(dst->resource.get(), D3D11CalcSubresource(level, face, bc6hMipLevels), 0, 0, 0, src, srcSubresource, nullptr);
 		}
 	}
-	context->CopyResource((a_reflections ? envReflectionsTexture : envTexture)->resource.get(), envFilteredTexture->resource.get());
+	auto& published = a_reflections ? envReflectionsTexture : envTexture;
+	if (DEV_FLAG("Next::CopyCube"))
+		context->CopyResource(published->resource.get(), envFilteredTexture->resource.get());
+	else
+		std::swap(published, envFilteredTexture);
 	cubemapValid[a_reflections ? 1 : 0] = true;
 	globals::profiler->EndPass();
 }
@@ -757,35 +762,36 @@ void DynamicCubemaps::SetupResources()
 		srvDesc.Format = texDesc.Format;
 		uavDesc.Format = texDesc.Format;
 
-		envTexture = new Texture2D(texDesc, "DynamicCubemaps::Env");
-		envTexture->CreateSRV(srvDesc);
-		envTexture->CreateUAV(uavDesc);
+		auto createCube = [&](const char* name) {
+			auto cube = std::make_unique<FilteredCube>(texDesc, name);
+			cube->CreateSRV(srvDesc);
+			cube->CreateUAV(uavDesc);
 
-		envReflectionsTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvReflections");
-		envReflectionsTexture->CreateSRV(srvDesc);
-		envReflectionsTexture->CreateUAV(uavDesc);
+			D3D11_SHADER_RESOURCE_VIEW_DESC arrayDesc{};
+			arrayDesc.Format = texDesc.Format;
+			arrayDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+			arrayDesc.Texture2DArray.ArraySize = texDesc.ArraySize;
+			arrayDesc.Texture2DArray.MipLevels = MIPLEVELS;
+			DX::ThrowIfFailed(device->CreateShaderResourceView(cube->resource.get(), &arrayDesc, cube->arraySRV.put()));
+			Util::SetResourceName(cube->arraySRV.get(), "%s ArraySRV", name);
 
-		envFilteredTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvFiltered");
-		envFilteredTexture->CreateSRV(srvDesc);
-		envFilteredTexture->CreateUAV(uavDesc);
+			auto mipDesc = uavDesc;
+			for (UINT level = 1; level < MIPLEVELS; ++level) {
+				mipDesc.Texture2DArray.MipSlice = level;
+				auto& view = cube->mipViews[level - 1];
+				DX::ThrowIfFailed(device->CreateUnorderedAccessView(cube->resource.get(), &mipDesc, view.put()));
+				Util::SetResourceName(view.get(), "%s UAV mip%u", name, level);
+			}
+			return cube;
+		};
+		envTexture = createCube("DynamicCubemaps::Env");
+		envReflectionsTexture = createCube("DynamicCubemaps::EnvReflections");
+		envFilteredTexture = createCube("DynamicCubemaps::EnvFiltered");
 
 		const float clear[4]{};
-		for (auto* texture : { envTexture, envReflectionsTexture }) {
+		for (auto* texture : { envTexture.get(), envReflectionsTexture.get() }) {
 			globals::d3d::context->ClearUnorderedAccessViewFloat(texture->uav.get(), clear);
 			globals::d3d::context->GenerateMips(texture->srv.get());
-		}
-
-		// Texture2DArray SRVs used by BC6H encoder (Load() requires array dimension, not TextureCube)
-		{
-			D3D11_SHADER_RESOURCE_VIEW_DESC arraySRVDesc = {};
-			arraySRVDesc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
-			arraySRVDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-			arraySRVDesc.Texture2DArray.FirstArraySlice = 0;
-			arraySRVDesc.Texture2DArray.ArraySize = 6;
-			arraySRVDesc.Texture2DArray.MostDetailedMip = 0;
-			arraySRVDesc.Texture2DArray.MipLevels = MIPLEVELS;
-			DX::ThrowIfFailed(device->CreateShaderResourceView(envFilteredTexture->resource.get(), &arraySRVDesc, &envFilteredTextureArraySRV));
-			Util::SetResourceName(envFilteredTextureArraySRV, "DynamicCubemaps::EnvFiltered ArraySRV");
 		}
 
 		envInferredTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvInferred");
@@ -882,21 +888,6 @@ void DynamicCubemaps::SetupResources()
 
 	{
 		spmapCB = new ConstantBuffer(ConstantBufferDesc<SpecularMapFilterSettingsCB>(), "DynamicCubemaps::SpmapCB");
-	}
-
-	{
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
-		uavDesc.Format = envFilteredTexture->desc.Format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
-
-		uavDesc.Texture2DArray.FirstArraySlice = 0;
-		uavDesc.Texture2DArray.ArraySize = envTexture->desc.ArraySize;
-
-		for (std::uint32_t level = 1; level < MIPLEVELS; ++level) {
-			uavDesc.Texture2DArray.MipSlice = level;
-			DX::ThrowIfFailed(device->CreateUnorderedAccessView(envFilteredTexture->resource.get(), &uavDesc, &uavArray[level - 1]));
-			Util::SetResourceName(uavArray[level - 1], "DynamicCubemaps::EnvFiltered UAV mip%u", level);
-		}
 	}
 
 	{

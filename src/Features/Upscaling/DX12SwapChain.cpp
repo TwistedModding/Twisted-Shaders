@@ -740,9 +740,21 @@ std::optional<std::array<ID3D12Resource*, DX12SwapChain::kDLSSGInputCount>> DX12
 		return copies;
 
 	a_commandList->ResourceBarrier(barrierCount, toCopy.data());
+	const auto extent = Streamline::GetDLSSGRenderExtent();
+	const D3D12_BOX box{ 0, 0, 0, extent.width, extent.height, 1 };
+	const bool subrect = extent.width && extent.height &&
+	                     extent.width < swapChainDesc.Width && extent.height < swapChainDesc.Height;
 	for (uint32_t i = 0; i < kDLSSGInputCount; ++i) {
-		if (copies[i])
-			a_commandList->CopyResource(copies[i], sources[i]->resource.get());
+		if (!copies[i])
+			continue;
+		auto* source = sources[i]->resource.get();
+		if (subrect && (i == kDLSSGDepth || i == kDLSSGMotionVectors)) {
+			const CD3DX12_TEXTURE_COPY_LOCATION src(source, 0u);
+			const CD3DX12_TEXTURE_COPY_LOCATION dst(copies[i], 0u);
+			a_commandList->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+		} else {
+			a_commandList->CopyResource(copies[i], source);
+		}
 	}
 	a_commandList->ResourceBarrier(barrierCount, toCommon.data());
 	return copies;

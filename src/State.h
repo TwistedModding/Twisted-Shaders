@@ -558,7 +558,9 @@ public:
 
 		// Interior Sun window glow scale for the current lighting draw; 1 leaves emittance unchanged.
 		float MaterialEmissiveMultiplier = 1.0f;
-		float PerShaderPadding[3]{};
+		uint UseAmbientCharacterLight = 0;
+		float CharacterLightSecondaryWeight = 0.0f;
+		float CharacterLightFill = 0.0f;
 
 		bool operator==(const PermutationCB& other) const
 		{
@@ -569,7 +571,10 @@ public:
 			       EffectRadius == other.EffectRadius && BaseTextureIsWorking == other.BaseTextureIsWorking && RenderToUI == other.RenderToUI &&
 			       GrassCanopyHeight == other.GrassCanopyHeight &&
 			       std::equal(std::begin(HeightPyramidSlices), std::end(HeightPyramidSlices), std::begin(other.HeightPyramidSlices)) &&
-			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
+			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier &&
+			       UseAmbientCharacterLight == other.UseAmbientCharacterLight &&
+			       CharacterLightSecondaryWeight == other.CharacterLightSecondaryWeight &&
+			       CharacterLightFill == other.CharacterLightFill;
 		}
 	};
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);

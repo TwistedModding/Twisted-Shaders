@@ -92,7 +92,7 @@ struct VS_INPUT
 #	if defined(EYE)
 	float EyeParameter: TEXCOORD2;
 #	endif  // EYE
-#	if defined(FUR_SHELLS)
+#	if defined(FUR_SHELLS) || defined(MESH_INSTANCING)
 	uint InstanceID: SV_INSTANCEID;
 #	endif
 };
@@ -171,6 +171,14 @@ cbuffer PerMaterial : register(b1)
 	float4 TexcoordOffset : packoffset(c2);
 };
 
+#	if defined(MESH_INSTANCING)
+#		include "Common/MeshInstance.hlsli"
+StructuredBuffer<MeshInstance> MeshInstances : register(t125);
+cbuffer PerBatch : register(b2)
+{
+	uint FirstInstance;
+};
+#	else
 cbuffer PerGeometry : register(b2)
 {
 	row_major float3x4 World : packoffset(c0);
@@ -183,6 +191,7 @@ cbuffer PerGeometry : register(b2)
 	float IndexScale : packoffset(c13);
 	float4 WorldMapOverlayParameters : packoffset(c14);
 };
+#	endif
 
 #	if defined(EM_VT_BAKE)
 #		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
@@ -233,6 +242,12 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 {
 	VS_OUTPUT vsout;
+
+#	if defined(MESH_INSTANCING)
+	MeshInstance instance = MeshInstances[FirstInstance + input.InstanceID];
+	precise float3x4 World = instance.Current;
+	precise float3x4 PreviousWorld = instance.Previous;
+#	endif
 
 	precise float4 inputPosition = float4(input.Position.xyz, 1.0);
 
@@ -327,7 +342,16 @@ VS_OUTPUT main(VS_INPUT input)
 	previousWorldPosition.xyz += furDisplacement;
 #		endif
 	precise float4x4 world4x4 = float4x4(World[0], World[1], World[2], float4(0, 0, 0, 1));
+#		if defined(MESH_INSTANCING)
+	// Match the constant-buffer path's multiply/add order for depth-equal draws.
+	precise float4x4 modelView;
+	[unroll] for (uint row = 0; row < 4; ++row) {
+		modelView[row] = world4x4[0] * ViewProj[row].x + world4x4[1] * ViewProj[row].y +
+		                 world4x4[2] * ViewProj[row].z + world4x4[3] * ViewProj[row].w;
+	}
+#		else
 	precise float4x4 modelView = mul(ViewProj, world4x4);
+#		endif
 	float4 viewPos = mul(modelView, inputPosition);
 #		if defined(FUR_SHELLS)
 	viewPos += mul(ViewProj, float4(furDisplacement, 0.0));
@@ -866,6 +890,11 @@ cbuffer MaterialObject : register(b8)
 };
 #	endif
 
+#	ifdef PBR_SINGLE_LAYER_MASK
+static const uint SingleLayerFlags = PBRFlags & PBR_SINGLE_LAYER_MASK;
+#		define PBRFlags SingleLayerFlags
+#	endif
+
 cbuffer PerGeometry : register(b2)
 {
 	float3 DirLightDirection : packoffset(c0);
@@ -1162,6 +1191,13 @@ bool HasLightingFlag(uint flag)
 	flags |= Permutation::LightingFlags::BackLighting;
 #	endif
 	return flags & flag;
+}
+
+float CharacterLightFacing(float3 viewDirection, float3 normal, float2 weights)
+{
+	float viewFacing = saturate(dot(viewDirection, normal));
+	float groundFacing = saturate(dot(float2(0.164398998, -0.986393988), normal.yz));
+	return viewFacing * weights.x + weights.y * groundFacing;
 }
 
 bool IsEyeMaterial()
@@ -1567,7 +1603,7 @@ void AddFluidHighlight(BodyFluids::Layer fluid, DirectContext context, inout Dir
 		float3 underlying = (1.0 - fluid.Wet * BRDF::F_Schlick(BodyFluids::Reflectance, NdotL)) *
 		                    (1.0 - fluid.Wet * BRDF::F_Schlick(BodyFluids::Reflectance, NdotV));
 		lightingOutput.diffuse *= underlying;
-		lightingOutput.specular *= underlying;
+		lightingOutput.specular *= 1.0 - fluid.Wet;
 		lightingOutput.specular += fluid.Wet * context.lightColor * context.detailedShadow * MicrofacetSpecular(context, BodyFluids::Reflectance, fluid.Roughness) *
 		                           Color::PBRLightingCompensation * Color::PBRLightingScale;
 	}
@@ -1583,8 +1619,8 @@ float3 FluidEnvironmentReflectance(BodyFluids::Layer fluid, float3 viewDirection
 void ApplyFluidEnvironmentLayer(BodyFluids::Layer fluid, float3 viewDirection, bool viewSpace,
 	inout float3 normal, inout float roughness, inout float3 reflectance)
 {
-	// The G-buffer has one reflection lobe. Blend it continuously as the smoother film takes over.
-	float weight = fluid.Wet * saturate(1.0 - fluid.Roughness / max(roughness, 1e-4));
+	// The G-buffer stores a single reflection lobe. Only blend at the contact edge.
+	float weight = fluid.Wet;
 	[branch] if (weight > 0.0)
 	{
 		float3 layerNormal = viewSpace ? normalize(FrameBuffer::WorldToView(fluid.Normal, false)) : fluid.Normal;
@@ -2193,6 +2229,65 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #		else
 	baseColor = Permutation::BaseTextureIsWorking ? sampledBaseColor : ColorManagement::DiffuseToWorking(sampledBaseColor, PBRTextures);
 #		endif
+#		if !defined(BODY_FLUIDS_VOLUME) && defined(DO_ALPHA_TEST) && !defined(SPARKLE)
+	float alpha = baseColor.w;
+#			if defined(EMAT)
+#				if defined(PARALLAX)
+	alpha = TexColorSampler.SampleBias(SampColorSampler, uvOriginal, SharedData::MipBias).w;
+#				elif defined(TRUE_PBR)
+	[branch] if (PBRParallax)
+	{
+		alpha = TexColorSampler.SampleBias(SampColorSampler, uvOriginal, SharedData::MipBias).w;
+	}
+#				endif
+#			endif
+	[branch] if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::AdditionalAlphaMask) != 0)
+	{
+		uint2 alphaMask = input.Position.xy;
+		alphaMask.x = ((alphaMask.x << 2) & 12);
+		alphaMask.x = (alphaMask.y & 3) | (alphaMask.x & ~3);
+		const float maskValues[16] = {
+			0.003922,
+			0.533333,
+			0.133333,
+			0.666667,
+			0.800000,
+			0.266667,
+			0.933333,
+			0.400000,
+			0.200000,
+			0.733333,
+			0.066667,
+			0.600000,
+			0.996078,
+			0.466667,
+			0.866667,
+			0.333333,
+		};
+
+		float testTmp = 0;
+		if (MaterialData.z - maskValues[alphaMask.x] < 0) {
+			discard;
+		}
+	}
+	else
+	{
+		alpha *= MaterialData.z;
+	}
+#			if !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
+	alpha *= input.Color.w;
+#			endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
+#			if defined(DEPTH_WRITE_DECALS)
+	if (alpha - 0.0156862754 < 0) {
+		discard;
+	}
+	alpha = saturate(1.05 * alpha);
+#			endif  // DEPTH_WRITE_DECALS
+	if (alpha - AlphaTestRefRS < 0) {
+		discard;
+	}
+#		endif
+
 #		if defined(FUR_SHELLS)
 	[branch] if (FurShells::ShellColor > 0.0 && input.FurShell > 0.0)
 		baseColor.rgb = lerp(baseColor.rgb, ColorManagement::DiffuseToWorking(FurShells::GetShellColor(furSample), PBRTextures), FurShells::ShellColor);
@@ -2366,77 +2461,7 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	if (hairNormalFlow) {
 		sampledHairFlow = float3(packedHairFlow * 2.0f - 1.0f, 0.0f);
 		useHairFlowMap = true;
-	} else if (HasBackLighting() && SharedData::hairSpecularSettings.Enabled) {
-		// Without the marker, a back light texture larger than 32 px with nonzero RG is read as the flow map.
-		uint2 hairFlowDimensions = uint2(0, 0);
-		sampledHairFlow = float3(TexBackLightSampler.Sample(SampBackLightSampler, uv).xy, 0.5f);
-		TexBackLightSampler.GetDimensions(hairFlowDimensions.x, hairFlowDimensions.y);
-		useHairFlowMap = (sampledHairFlow.x > 0.0 || sampledHairFlow.y > 0.0) && hairFlowDimensions.x > 32 && hairFlowDimensions.y > 32;
-		sampledHairFlow = useHairFlowMap ? sampledHairFlow * 2.0f - 1.0f : float3(0.5f, 0.5f, 0.5f);
 	}
-#	endif
-
-#	if !defined(BODY_FLUIDS_VOLUME) && defined(DO_ALPHA_TEST) && !defined(SPARKLE) && !defined(LANDSCAPE)
-	float alpha = baseColor.w;
-#		if defined(EMAT) && !defined(LANDSCAPE)
-#			if defined(PARALLAX)
-	alpha = TexColorSampler.SampleBias(SampColorSampler, uvOriginal, SharedData::MipBias).w;
-#			elif defined(TRUE_PBR)
-	[branch] if (PBRParallax)
-	{
-		alpha = TexColorSampler.SampleBias(SampColorSampler, uvOriginal, SharedData::MipBias).w;
-	}
-#			endif
-#		endif
-#		if defined(DO_ALPHA_TEST)
-	[branch] if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::AdditionalAlphaMask) != 0)
-	{
-		uint2 alphaMask = input.Position.xy;
-		alphaMask.x = ((alphaMask.x << 2) & 12);
-		alphaMask.x = (alphaMask.y & 3) | (alphaMask.x & ~3);
-		const float maskValues[16] = {
-			0.003922,
-			0.533333,
-			0.133333,
-			0.666667,
-			0.800000,
-			0.266667,
-			0.933333,
-			0.400000,
-			0.200000,
-			0.733333,
-			0.066667,
-			0.600000,
-			0.996078,
-			0.466667,
-			0.866667,
-			0.333333,
-		};
-
-		float testTmp = 0;
-		if (MaterialData.z - maskValues[alphaMask.x] < 0) {
-			discard;
-		}
-	}
-	else
-#		endif  // defined(DO_ALPHA_TEST)
-	{
-		alpha *= MaterialData.z;
-	}
-#		if !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-	alpha *= input.Color.w;
-#		endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-#		if defined(DO_ALPHA_TEST)
-#			if defined(DEPTH_WRITE_DECALS)
-	if (alpha - 0.0156862754 < 0) {
-		discard;
-	}
-	alpha = saturate(1.05 * alpha);
-#			endif  // DEPTH_WRITE_DECALS
-	if (alpha - AlphaTestRefRS < 0) {
-		discard;
-	}
-#		endif  // DO_ALPHA_TEST
 #	endif
 
 	float4 backLightColor = 0.0;
@@ -2447,6 +2472,13 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	{
 		backLightColor = TexBackLightSampler.Sample(SampBackLightSampler, uv);
 #		if defined(CS_HAIR_SHADING)
+		if (SharedData::hairSpecularSettings.Enabled && !hairNormalFlow) {
+			uint2 hairFlowDimensions = uint2(0, 0);
+			sampledHairFlow = float3(backLightColor.xy, 0.5f);
+			TexBackLightSampler.GetDimensions(hairFlowDimensions.x, hairFlowDimensions.y);
+			useHairFlowMap = (sampledHairFlow.x > 0.0 || sampledHairFlow.y > 0.0) && hairFlowDimensions.x > 32 && hairFlowDimensions.y > 32;
+			sampledHairFlow = useHairFlowMap ? sampledHairFlow * 2.0f - 1.0f : float3(0.5f, 0.5f, 0.5f);
+		}
 		// The back light texture was the flow map; a marked mesh takes flow from its normal map instead.
 		if (useHairFlowMap && !hairNormalFlow) {
 			backLightColor = 0.0f;
@@ -2755,8 +2787,8 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 		const float visibleDepth = SharedData::GetScreenDepth(visibleRawDepth);
 		// Compare rasterized depths, not view z: some engine batches use a compressed viewport depth range to draw over coplanar geometry.
 		const float pixelDepth = SharedData::GetScreenDepth(input.Position.z);
-		// Objects read the 16-bit blended depth, so ignore differences within one of its steps.
-		const float depthStep = SharedData::GetScreenDepth(visibleRawDepth + 1.0 / 65535.0) - visibleDepth;
+		// Clamp the one-step tolerance for 16-bit depth before linearizing it at the far plane.
+		const float depthStep = SharedData::GetScreenDepth(saturate(visibleRawDepth + 1.0 / 65535.0)) - visibleDepth;
 		const float buriedDepth = max(pixelDepth - visibleDepth - depthStep, 0.0);
 		[branch] if (buriedDepth > 0.0)
 		{
@@ -2819,10 +2851,22 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #	endif
 
 #	if defined(BODY_FLUIDS_PS)
-#		if defined(SKINNED) || !defined(MODELSPACENORMALS)
+#		if defined(BODY_FLUIDS_VOLUME) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	float3 fluidShapeNormal = float3(input.TBN0.z, input.TBN1.z, input.TBN2.z);
 #		else
-	float3 fluidShapeNormal = worldNormal;
+	float3 fluidShapeNormal = vertexNormal;
+#			if defined(MODELSPACENORMALS) && !defined(BODY_FLUIDS_VOLUME)
+	// Model-space meshes have no separate vertex normal. Filter pores out of the reflection only.
+	float footprint = max(1.0 / 1024.0, max(length(ddx(uv)), length(ddy(uv))));
+	[branch] if (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::BFFilm) {
+		float3 coatNormal = TexNormalSampler.SampleGrad(SampNormalSampler, uv, float2(footprint, 0), float2(0, footprint)).xzy * 2.0 - 1.0;
+#				if defined(SKINNED)
+		coatNormal = mul(tbn, coatNormal);
+#				endif
+		if (dot(coatNormal, worldNormal) > 0.5)
+			fluidShapeNormal = normalize(coatNormal);
+	}
+#			endif
 #		endif
 	BodyFluids::Layer fluid = BodyFluids::GetLayer(baseColor.xyz, worldNormal, vertexNormal, uv, input.WorldPosition.xyz, fluidShapeNormal, input.Color.w, input.ModelPosition, input.Color.xyz, SampColorSampler);
 #		if defined(BODY_FLUIDS_VOLUME)
@@ -3615,10 +3659,10 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #	endif
 
 #	if defined(PHYSICAL_SKY)
-		if (SharedData::physSkyData.enabled) {
+		if (SharedData::physSkyData.enabled)
 			dirLightColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+		if (SharedData::physSkyData.enableVolumetricClouds)
 			dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampColorSampler, true);
-		}
 #	endif
 
 #	if defined(WATER_EFFECTS)
@@ -4006,8 +4050,8 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	specularColor += lightsSpecularColor;
 
 #	if !defined(LANDSCAPE)
-	if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) {
-		float charLightMul = saturate(dot(viewDirection, worldNormal.xyz)) * CharacterLightParams.x + CharacterLightParams.y * saturate(dot(float2(0.164398998, -0.986393988), worldNormal.yz));
+	if (!Permutation::UseAmbientCharacterLight && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight)) {
+		float charLightMul = CharacterLightFacing(viewDirection, worldNormal.xyz, CharacterLightParams.xy);
 		float charLightColor = min(CharacterLightParams.w, max(0, CharacterLightParams.z));
 		diffuseColor += (charLightMul * charLightColor).xxx;
 	}
@@ -4118,6 +4162,16 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	vertexColor.rgb = snowFactor + (1 - snowFactor) * vertexColor.rgb;
 #	endif
 
+#	if defined(SSS) && !defined(LANDSCAPE)
+	// Bottled Shaders scales the scene's indirect light before albedo and skylight occlusion.
+	float3 characterLightIrradiance = 0;
+	[branch] if (Permutation::CharacterLightFill > 0) {
+		float fill = Permutation::CharacterLightFill * CharacterLightFacing(viewDirection, worldNormal.xyz, float2(1, Permutation::CharacterLightSecondaryWeight));
+		characterLightIrradiance = directionalAmbientColor * fill;
+		directionalAmbientColor *= 1.0 + fill;
+	}
+#	endif
+
 	float3 reflectionDiffuseColor = diffuseColor + directionalAmbientColor;
 
 	float2 screenMotionVector = MotionBlur::GetSSMotionVector(input.WorldPosition, input.PreviousWorldPosition);
@@ -4183,7 +4237,7 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 		indirectLobeWeights.specular *= envMask;
 #	endif
 
-#	if !defined(TRUE_PBR) && !defined(EM_LOD_TERRAIN)  // LOD land leaves MaterialData at the previous draw's
+#	if !defined(TRUE_PBR) && !defined(EM_LOD_TERRAIN) && !defined(BODY_FLUIDS_VOLUME)
 	if (HasSpecular()) {
 		indirectLobeWeights.specular *= MaterialData.yyy;
 		specularColor *= MaterialData.yyy;
@@ -4282,6 +4336,11 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	skylightingAlbedo /= Color::PBRLightingScale;
 #		endif
 	Skylighting::ApplySkylighting(color.xyz, directionalAmbientColor, skylightingAlbedo, skylightingDiffuse);
+#	endif
+
+#	if defined(SSS) && !defined(LANDSCAPE) && (defined(DEFERRED) || defined(DYNAMIC_CUBEMAPS))
+	[branch] if (Permutation::CharacterLightFill > 0)
+		specularColor += indirectLobeWeights.specular * ColorManagement::SceneToLinear(characterLightIrradiance);
 #	endif
 
 #	if defined(TRUE_PBR)

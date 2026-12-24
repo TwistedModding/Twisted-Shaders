@@ -115,8 +115,8 @@ struct OrderIndependentTransparency final : Feature
 	void PreDrawHack();
 	void SetupGeometry(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags);
 	void RestoreGeometry(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags);
-	void BeginAlphaGroup();
-	void EndAlphaGroup();
+	[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> BeginAlphaGroup();
+	void EndAlphaGroup(ID3D11ShaderResourceView* a_waterDepth);
 	void BeginWater();
 	void EndWater();
 	[[nodiscard]] bool ShouldCapture() const { return inAlphaPass /*&& closeEnough*/; }

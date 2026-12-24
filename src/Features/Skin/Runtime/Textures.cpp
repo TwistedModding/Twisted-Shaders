@@ -1,7 +1,6 @@
 #include "Textures.h"
 
 #include "../Editor/Files.h"
-#include "Globals.h"
 
 #include <DirectXTex.h>
 
@@ -45,7 +44,7 @@ namespace SkinTextures
 		return DXGI_FORMAT_UNKNOWN;
 	}
 
-	Resource Load(const std::string& a_path)
+	Resource Load(ID3D11Device* a_device, const std::string& a_path)
 	{
 		Resource result;
 		if (a_path.empty())
@@ -57,9 +56,8 @@ namespace SkinTextures
 			if (FAILED(DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, image)))
 				throw std::runtime_error(T("feature.skin.dds_decoding_failed", "DDS decoding failed."));
 			image.OverrideFormat(DirectX::MakeLinear(metadata.format));
-			if (FAILED(DirectX::CreateShaderResourceView(globals::d3d::device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), result.view.put())))
+			if (FAILED(DirectX::CreateShaderResourceView(a_device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), result.view.put())))
 				throw std::runtime_error(T("feature.skin.dds_resource_creation_failed", "DDS resource creation failed."));
-			result.fingerprint = SkinEditor::Fingerprint(bytes);
 			result.reconstructNormal = metadata.format == DXGI_FORMAT_BC5_UNORM;
 			if (metadata.format == DXGI_FORMAT_BC5_SNORM)
 				throw std::runtime_error(T("feature.skin.use_unsigned_bc5_or_an_rgb_normal_texture", "Use unsigned BC5 or an RGB normal texture."));

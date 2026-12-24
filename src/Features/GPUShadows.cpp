@@ -336,15 +336,25 @@ void GPUShadows::DrawCasters(const ShadowScene::SceneRegistry::View& a_view, RE:
 		}
 
 		const auto draw = [&](const ViewCasters& a_casters) {
+			std::string target;
+			if (globals::profiler->IsActive()) {
+				if (local) {
+					target = paraboloid ? "Point" : "Spot";
+					target += &a_casters == &a_view.moving ? "Moving" : &a_casters == &someCasters ? "Still" : "All";
+				} else {
+					target = a_volumetric ? "Volumetric" : windows ? "Window" : "Sun";
+					target += std::to_string(&a_map - &a_light.GetRuntimeData().shadowmapDescriptors[0]);
+				}
+			}
 			{
 				ZoneScopedN("GPUShadows Cull");
 				TracyD3D11Zone(globals::state->tracyCtx, "GPUShadows Cull");
-				const Profiler::ScopedPass timing(*globals::profiler, "GPUShadows::Cull");
+				const Profiler::ScopedPass timing(*globals::profiler, "GPUShadows::Cull" + target);
 				renderer.Cull(registry.Pool(), a_casters, volume, set);
 			}
 			ZoneScopedN("GPUShadows Draw");
 			TracyD3D11Zone(globals::state->tracyCtx, "GPUShadows Draw");
-			const Profiler::ScopedPass timing(*globals::profiler, "GPUShadows::Draw");
+			const Profiler::ScopedPass timing(*globals::profiler, "GPUShadows::Draw" + target);
 			DrawBatches(a_casters, projection, set);
 		};
 

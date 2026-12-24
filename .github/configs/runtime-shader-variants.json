@@ -207,7 +207,13 @@
             { "defines": ["BLUR_HORIZONTAL"] },
             { "defines": ["BLUR_VERTICAL"] }
         ],
+        "Effects11/RaymarchVolumetricRaysPS.hlsl": [
+            { "defines": ["PHYSICAL_SKY"] },
+            { "defines": ["PHYSICAL_SKY", "CLOUD_SHADOWS", "TERRAIN_SHADOWS", "LOD_SHADOWS"] }
+        ],
         "Effects11/SunRaysPS.hlsl": [
+            { "defines": ["MASK", "PHYSICAL_SKY"] },
+            { "defines": ["MASK", "PHYSICAL_SKY", "CLOUD_SHADOWS"] },
             { "defines": ["MASK"] },
             { "defines": ["MASK", "CLOUD_SHADOWS"] },
             { "defines": ["BLUR"] },

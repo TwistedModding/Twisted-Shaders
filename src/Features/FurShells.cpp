@@ -536,6 +536,14 @@ void FurShells::GenerateShaderPermutations(RE::BSShader* a_shader)
 	}
 }
 
+bool FurShells::NeedsIndividualDraw(RE::BSRenderPass* a_pass)
+{
+	if (!loaded || !settings.Enabled || !shellAssetsPresent.load(std::memory_order_relaxed))
+		return false;
+	const auto lookup = FindShell(a_pass);
+	return !lookup.resolved || lookup.shell;
+}
+
 FurShells::ShellLookup FurShells::FindShell(RE::BSRenderPass* a_pass)
 {
 	auto* property = a_pass->shaderProperty;
@@ -1018,19 +1026,6 @@ struct FurShells::Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// Installed after Body Fluids' detour of the same function, so it runs first and the atlas draws Body Fluids
-	// issues through its own trampoline never reach it
-	struct ID3D11DeviceContext_DrawIndexed
-	{
-		static void WINAPI thunk(ID3D11DeviceContext* a_context, UINT a_indexCount, UINT a_startIndexLocation, INT a_baseVertexLocation)
-		{
-			auto& furShells = globals::features::furShells;
-			if (!furShells.IsDrawing() || a_context != globals::d3d::context || !furShells.DrawShells(a_indexCount, a_startIndexLocation, a_baseVertexLocation))
-				func(a_context, a_indexCount, a_startIndexLocation, a_baseVertexLocation);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
 	struct BSBatchRenderer_RenderPassImmediately
 	{
 		static void thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
@@ -1148,8 +1143,6 @@ void FurShells::OnBeforeBlendedDecals()
 
 void FurShells::SetupResources()
 {
-	static bool drawHookInstalled = false;
-
 	perPassCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PerPass>(), "FurShells::PerPass");
 	lastPerPass.Reset();
 
@@ -1166,12 +1159,6 @@ void FurShells::SetupResources()
 		Util::SetResourceName(noColorWrite.get(), "FurShells::NoColorWrite");
 	else
 		logger::warn("[Fur Shells] Failed to create blend state");
-
-	if (!drawHookInstalled && globals::d3d::context) {
-		drawHookInstalled = true;
-		stl::detour_vfunc<12, Hooks::ID3D11DeviceContext_DrawIndexed>(globals::d3d::context);
-		logger::info("[Fur Shells] Installed draw hook");
-	}
 }
 
 void FurShells::PostPostLoad()

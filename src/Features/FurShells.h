@@ -106,6 +106,9 @@ struct FurShells : Feature
 	/** @brief True while a fur pass is active or deferred passes are replaying. */
 	bool IsDrawing() const { return instanceCount != 0 || replaying; }
 
+	/** Reports whether a repeated material needs distance-dependent shell passes. */
+	bool NeedsIndividualDraw(RE::BSRenderPass* a_pass);
+
 private:
 	struct Hooks;
 

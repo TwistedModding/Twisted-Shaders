@@ -211,6 +211,16 @@ namespace Hair
 		lightDirVS *= max(SharedData::hairSpecularSettings.SelfShadowScale * GAME_UNIT_TO_CM, 0.05);
 		float stepSize = 1.0 / stepCount;
 
+		// Once the ray spans only a few pixels the march finds little but the hair's own depth, and the per-frame
+		// offset makes that flicker. Far hair instead counts as occluded by its own volume when the light is behind it
+		// as seen from the camera, which is what the march finds there on average.
+		const float rayPixels = length(lightDirVS) * 0.5 * FrameBuffer::CameraProj[1][1] *
+		                        SharedData::BufferDim.y * FrameBuffer::DynamicResolutionParams1.y / max(positionVS.z, 1.0);
+		const float marchWeight = smoothstep(stepCount, 4.0 * stepCount, rayPixels);
+		const float lightBehind = smoothstep(0.0, 0.5, dot(normalize(lightDirVS), normalize(positionVS)));
+		[branch] if (marchWeight == 0.0)
+			return lerp(1.0, OcclusionToShadow(lightBehind), SharedData::hairSpecularSettings.SelfShadowStrength);
+
 		float3 ray = positionVS + lightDirVS * (noise - 0.5) * 2 * stepSize;
 		int hitCount = 0;
 
@@ -227,13 +237,6 @@ namespace Hair
 			}
 		}
 
-		// Once the ray spans only a few pixels the march finds little but the hair's own depth, and the per-frame
-		// offset makes that flicker. Far hair instead counts as occluded by its own volume when the light is behind it
-		// as seen from the camera, which is what the march finds there on average.
-		const float rayPixels = length(lightDirVS) * 0.5 * FrameBuffer::CameraProj[1][1] *
-		                        SharedData::BufferDim.y * FrameBuffer::DynamicResolutionParams1.y / max(positionVS.z, 1.0);
-		const float marchWeight = smoothstep(stepCount, 4.0 * stepCount, rayPixels);
-		const float lightBehind = smoothstep(0.0, 0.5, dot(normalize(lightDirVS), normalize(positionVS)));
 		const float shadow = lerp(OcclusionToShadow(lightBehind), OcclusionToShadow((float)hitCount / (float)stepCount), marchWeight);
 		return lerp(1.0, shadow, SharedData::hairSpecularSettings.SelfShadowStrength);
 	}

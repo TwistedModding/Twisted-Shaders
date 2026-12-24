@@ -1,6 +1,7 @@
 #include "GrassOptimizations.h"
 
 #include "Features/GrassCollision.h"
+#include "Features/RemoteControl/DevFlags.h"
 #include "Profiler.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -461,6 +462,16 @@ void GrassOptimizations::DrawBucketDrawGroup(GrassBucket& b, uint32_t drawGroup,
 	UINT bucketNum = 16;
 	ctx1->VSSetConstantBuffers1(13, 1, &bucketCB, &bucketFirst, &bucketNum);
 
+	const auto* state = globals::state;
+	auto* base = state->customVertexShader;
+	RE::BSGraphics::VertexShader* indirect = nullptr;
+	if (base && state->currentShader && state->currentShader->shaderType.get() == RE::BSShader::Type::Grass && !DEV_FLAG("Render::GenericGrass")) {
+		const auto desc = state->modifiedVertexDescriptor | static_cast<uint32_t>(SIE::ShaderCache::GrassShaderFlags::Indirect);
+		indirect = globals::shaderCache->GetVertexShader(*state->currentShader, desc);
+		if (indirect)
+			ctx->VSSetShader(reinterpret_cast<ID3D11VertexShader*>(indirect->shader), nullptr, 0);
+	}
+
 	// A zero-stride instance stream satisfies the input layout while the shader reads cull records.
 	ID3D11Buffer* vbs[2] = { vertexBuffer, vertexBuffer };
 	const UINT strides[2] = { stride, 0 };
@@ -482,6 +493,9 @@ void GrassOptimizations::DrawBucketDrawGroup(GrassBucket& b, uint32_t drawGroup,
 	}
 
 	ctx->DrawIndexedInstancedIndirect(bucketStore.arguments->resource.get(), (b.cullSlot * kDrawGroupCount + drawGroup) * kArgsStride);
+
+	if (indirect)
+		ctx->VSSetShader(reinterpret_cast<ID3D11VertexShader*>(base->shader), nullptr, 0);
 }
 
 void GrassOptimizations::DrawBucket(GrassBucket& b, bool isSimplePass)

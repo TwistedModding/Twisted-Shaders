@@ -11,6 +11,7 @@
 #include "Skin/Runtime/Textures.h"
 #include "Utils/RevisionCache.h"
 
+#include <future>
 #include <mutex>
 
 struct Skin : Feature
@@ -104,7 +105,7 @@ private:
 	struct TextureEntry
 	{
 		SkinTextures::Resource resource;
-		bool prepared = false;
+		std::future<SkinTextures::Resource> pending;
 	};
 	struct GeometryEntry
 	{

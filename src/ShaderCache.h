@@ -758,6 +758,7 @@ namespace SIE
 		bool IsShaderKeyAbsent(const std::string& a_key);
 		std::string GetShaderStatsString(bool a_timeOnly = false);
 
+		void PrewarmCachedVariants(const RE::BSShader& shader);
 		/** Requests a vertex shader; optional startup precompiles are skipped in background mode. */
 		RE::BSGraphics::VertexShader* GetVertexShader(const RE::BSShader& shader, uint32_t descriptor, bool a_precompile = false);
 		/** Requests a pixel shader; optional startup precompiles are skipped in background mode. */
@@ -1043,6 +1044,7 @@ namespace SIE
 			OIT = 1 << 6,
 			SoftBody = 1 << 7,
 			PbrMato = LandscapeSeams,  // Pixel descriptor only. Shares the bit: terrain never takes a projected material
+			SingleLayerPbr = 1 << 8,  // Pixel cache key only
 			// Community Shaders end
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,
@@ -1063,6 +1065,10 @@ namespace SIE
 			FurShells = 1u << 30,
 			FurShellsDepth = 1u << 31
 		};
+
+		// ModifyShaderLookup strips the two shadow bits. Reuse them only in single-layer PBR pixel cache keys.
+		static constexpr uint32_t PbrVariantBits = static_cast<uint32_t>(LightingShaderFlags::ShadowDir) | static_cast<uint32_t>(LightingShaderFlags::DefShadow);
+		static constexpr uint32_t PbrVariantStep = static_cast<uint32_t>(LightingShaderFlags::ShadowDir);
 
 		enum class BloodSplatterShaderTechniques
 		{
@@ -1114,6 +1120,7 @@ namespace SIE
 			SimpleShading = 0x20000,
 			PbrNoFuzz = 0x40000,
 			PbrNoDisplacement = 0x80000,
+			Indirect = 0x100000,  // Vertex cache key only
 		};
 
 		enum class ParticleShaderTechniques

@@ -418,6 +418,19 @@ namespace
 					entry["gpuHistory"] = hist;
 					passes.push_back(entry);
 				}
+				const auto& gpu = profiler->GetGpuWindow();
+				const auto& elapsed = gpu.elapsed;
+				json byPass = json::object();
+				for (const auto& [name, history] : gpu.passes) {
+					double sum = 0;
+					for (float sample : history)
+						sum += sample;
+					if (sum > 0 && elapsed.count)
+						byPass[name] = sum / elapsed.count;
+				}
+				json gpuHistory = json::array();
+				for (uint32_t i = 0; i < elapsed.count; ++i)
+					gpuHistory.push_back(elapsed.history[(elapsed.head + Profiler::kHistorySize - elapsed.count + i) % Profiler::kHistorySize]);
 				const auto frame = profiler->GetFrameStats();
 				return json{
 					{ "frame", {
@@ -428,6 +441,21 @@ namespace
 								   { "samples", frame.count },
 								   { "frameGeneration", globals::features::upscaling.IsFrameGenerationActive() },
 							   } },
+					{ "gpuFrame", {
+						{ "samples", elapsed.count },
+						{ "avgMs", elapsed.GetAverage() },
+						{ "p95Ms", elapsed.GetPercentile(95) },
+						{ "p99Ms", elapsed.GetPercentile(99) },
+						{ "history", std::move(gpuHistory) },
+						{ "frameOnly", gpu.frameOnly },
+						{ "accepted", gpu.accepted },
+						{ "dropped", gpu.dropped },
+						{ "overflow", gpu.overflow },
+						{ "peakIntervals", gpu.peakIntervals },
+						{ "namedAvgMs", gpu.named.GetAverage() },
+						{ "unscopedAvgMs", elapsed.GetAverage() - gpu.named.GetAverage() },
+						{ "byPassMs", std::move(byPass) },
+					} },
 					{ "totalGpuMs", profiler->GetTotalTimeMs() },
 					{ "totalCpuMs", profiler->GetCpuTotalTimeMs() },
 					{ "frame_count", EnqueuedFrame() },
@@ -987,7 +1015,7 @@ namespace DevBenchBridge
 		dvb->RegisterTool("communityshaders.feature", featureDesc, &FeatureToolHandler, nullptr);
 
 		static constexpr const char* inspectDesc =
-			R"({"description":"Read non-feature Twisted Shaders engine state. Kind-dispatched; response is a JSON object. kind=state -> {plugin,frame_count}. kind=shadercache -> {compiling,standalonePending (on-demand compiles that compiling does not count),completedTasks,totalTasks,failedTasks,currentFailedCount,frame_count}. kind=profiler -> {frame:{ms,avgMs,p95Ms,p99Ms,samples,frameGeneration} (engine-frame wall clock; presents run ~2x when frameGeneration),totalGpuMs,totalCpuMs,frame_count,passes:[{name,gpuMs,gpuAvgMs,gpuP95Ms,gpuP99Ms,cpuMs,cpuAvgMs,gpuHistory:[...]}]}; optional filter param to match pass names. kind=gpushadows -> GPU Shadows' counts for the last frame: {active,lights,casters,batches,updates,residentRoots,instances,meshes,bytes}. kind=lights -> Light Limit Fix counts: {lights,clusters,attach,shadows}.","readOnly":true,"inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["state","shadercache","profiler","gpushadows","lights"]},"filter":{"type":"string"}},"required":["kind"]}})";
+			R"({"description":"Read non-feature Twisted Shaders engine state. Kind-dispatched; response is a JSON object. kind=state -> {plugin,frame_count}. kind=shadercache -> {compiling,standalonePending (on-demand compiles that compiling does not count),completedTasks,totalTasks,failedTasks,currentFailedCount,frame_count}. kind=profiler -> {frame:{ms,avgMs,p95Ms,p99Ms,samples,frameGeneration} (engine-frame wall clock; presents run ~2x when frameGeneration),gpuFrame:{avgMs,p95Ms,p99Ms,samples,history,namedAvgMs,unscopedAvgMs,byPassMs} (GPU timestamp interval including waits, exclusive pass means over the same complete frames),totalGpuMs,totalCpuMs,frame_count,passes:[{name,gpuMs,gpuAvgMs,gpuP95Ms,gpuP99Ms,cpuMs,cpuAvgMs,gpuHistory:[...]}]}; optional filter param to match pass names. kind=gpushadows -> GPU Shadows' counts for the last frame: {active,lights,casters,batches,updates,residentRoots,instances,meshes,bytes}. kind=lights -> Light Limit Fix counts: {lights,clusters,attach,shadows}.","readOnly":true,"inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["state","shadercache","profiler","gpushadows","lights"]},"filter":{"type":"string"}},"required":["kind"]}})";
 		dvb->RegisterTool("communityshaders.inspect", inspectDesc, &InspectToolHandler, nullptr);
 
 		static constexpr const char* shadercacheDesc =

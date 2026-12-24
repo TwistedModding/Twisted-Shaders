@@ -687,7 +687,7 @@ void Streamline::EvaluateDLSS(sl::ViewportHandle vp,
 	}
 }
 
-void Streamline::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_reactiveMask, ID3D11Resource* a_transparencyCompositionMask, ID3D11Resource* a_motionVectors)
+bool Streamline::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_reactiveMask, ID3D11Resource* a_transparencyCompositionMask, ID3D11Resource* a_motionVectors)
 {
 	auto renderer = globals::game::renderer;
 	auto& depthTexture = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
@@ -695,19 +695,29 @@ void Streamline::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_r
 	float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
 	auto renderSize = Util::ConvertToDynamic(screenSize);
 
-	// DLSS input and output must not alias. Always write to the intermediate texture,
-	// then either sharpen or copy the result back to kMAIN.
-	auto& upscaling = globals::features::upscaling;
-	ID3D11Resource* colorOut =
-		upscaling.sharpenerTexture ? upscaling.sharpenerTexture->resource.get() : a_upscalingTexture;
-
 	sl::Extent extentIn{ 0, 0, (uint)renderSize.x, (uint)renderSize.y };
 	sl::Extent extentOut{ 0, 0, (uint)screenSize.x, (uint)screenSize.y };
 
+	auto& upscaling = globals::features::upscaling;
+	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+	ID3D11Resource* colorIn = a_upscalingTexture;
+	ID3D11Resource* colorOut = upscaling.sharpenerTexture ? upscaling.sharpenerTexture->resource.get() : a_upscalingTexture;
+	const bool direct = colorOut && colorOut != colorIn && main.UAV &&
+	                    !(upscaling.settings.sharpnessEnabledDLSS && upscaling.settings.sharpnessDLSS > 0.0f) &&
+	                    extentIn.width >= 16 && extentIn.height >= 16 &&
+	                    extentIn.width < extentOut.width && extentIn.height < extentOut.height;
+	if (direct) {
+		// Keep DLSS input and output separate by copying the smaller input instead of the full result.
+		const D3D11_BOX box{ 0, 0, 0, extentIn.width, extentIn.height, 1 };
+		globals::d3d::context->CopySubresourceRegion(colorOut, 0, 0, 0, 0, colorIn, 0, &box);
+		std::swap(colorIn, colorOut);
+	}
+
 	EvaluateDLSS(viewport,
-		a_upscalingTexture, colorOut,
+		colorIn, colorOut,
 		REX::W32::AsReal(depthTexture.texture), a_motionVectors, a_reactiveMask, a_transparencyCompositionMask,
 		extentIn, extentOut, (uint)screenSize.x);
+	return direct;
 }
 
 void Streamline::UpdateReflex()
@@ -912,6 +922,14 @@ void Streamline::QueueWaitForDLSSGInputs(ID3D12CommandQueue* a_queue)
 	}
 }
 
+sl::Extent Streamline::GetDLSSGRenderExtent()
+{
+	const auto& resolutionScale = globals::features::upscaling.resolutionScale;
+	return { 0, 0,
+		static_cast<uint32_t>(globals::game::graphicsState->screenWidth * resolutionScale.x),
+		static_cast<uint32_t>(globals::game::graphicsState->screenHeight * resolutionScale.y) };
+}
+
 void Streamline::TagDX12Resources(ID3D12GraphicsCommandList* cmdList,
 	ID3D12Resource* depth, ID3D12Resource* mvec, ID3D12Resource* hudLessColor,
 	ID3D12Resource* uiColorAndAlpha, uint32_t width, uint32_t height)
@@ -923,10 +941,7 @@ void Streamline::TagDX12Resources(ID3D12GraphicsCommandList* cmdList,
 
 	// Depth and motion vectors hold valid data only in the render-resolution subrect of
 	// their display-sized targets; declare that extent, matching the FSR FG dispatch.
-	const auto& resolutionScale = globals::features::upscaling.resolutionScale;
-	sl::Extent renderExtent{ 0, 0,
-		static_cast<uint32_t>(globals::game::graphicsState->screenWidth * resolutionScale.x),
-		static_cast<uint32_t>(globals::game::graphicsState->screenHeight * resolutionScale.y) };
+	auto renderExtent = GetDLSSGRenderExtent();
 
 	sl::Resource depthRes = { sl::ResourceType::eTex2d, depth, D3D12_RESOURCE_STATE_COMMON };
 	sl::Resource mvecRes = { sl::ResourceType::eTex2d, mvec, D3D12_RESOURCE_STATE_COMMON };

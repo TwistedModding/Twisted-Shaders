@@ -28,6 +28,7 @@
 class Streamline
 {
 public:
+	static sl::Extent GetDLSSGRenderExtent();
 	Streamline() = default;
 
 	/** @brief Returns the short identifier used for logging. */
@@ -232,12 +233,13 @@ public:
 
 	/**
 	 * @brief Dispatches DLSS upscaling for the current frame.
-	 * @param a_upscalingTexture The input color texture to upscale.
+	 * @param a_upscalingTexture The main color texture.
+	 * @return Whether the output is already in the main texture.
 	 * @param a_reactiveMask Reactive mask for temporal stability hints.
 	 * @param a_transparencyCompositionMask Mask for transparency handling.
 	 * @param a_motionVectors Per-pixel motion vectors for temporal reprojection.
 	 */
-	void Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_reactiveMask, ID3D11Resource* a_transparencyCompositionMask, ID3D11Resource* a_motionVectors);
+	bool Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_reactiveMask, ID3D11Resource* a_transparencyCompositionMask, ID3D11Resource* a_motionVectors);
 	/** @brief Updates Reflex latency reduction state and performs the Reflex sleep call. */
 	void UpdateReflex();
 

@@ -1,4 +1,5 @@
 #include "AdvancedSettingsRenderer.h"
+#include "MeshInstancing.h"
 #include "CSEditor/Browser/BrowserWidgets.h"
 
 #include <algorithm>
@@ -40,6 +41,8 @@ namespace
 		{ Ids::kDeveloper, "menu.advanced.enable_file_watcher", "Enable File Watcher" },
 		{ Ids::kDeveloper, "menu.advanced.dump_feature_defaults", "Dump All Feature Defaults to JSON" },
 		{ Ids::kDeveloper, "menu.advanced.statistics", "Statistics" },
+		{ Ids::kDeveloper, "menu.advanced.mesh_instancing", "Mesh Instancing" },
+		{ Ids::kDeveloper, "menu.advanced.mesh_occlusion_culling", "GPU Mesh Occlusion Culling" },
 		{ Ids::kDeveloper, "menu.advanced.frame_annotations", "Frame Annotations" },
 		{ Ids::kDeveloper, "menu.advanced.half_precision", "Half Precision (Partial Precision)" },
 		{ Ids::kDeveloper, "menu.advanced.content_store", "Persistent Shader Store (Developers/Testers)" },
@@ -547,6 +550,30 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 	// The shader compiler flags share a card on the right
 	ImGui::TableNextColumn();
 	if (BrowserUI::BeginCard("##CompilerFlags", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY)) {
+		ImGui::SeparatorText(T("menu.advanced.static_meshes", "Static Meshes"));
+		Util::CheckboxTip(T("menu.advanced.mesh_instancing", "Mesh Instancing"), &MeshInstancing::enabled, T("menu.advanced.mesh_instancing_tooltip", "Batch consecutive static meshes with matching geometry, materials and lighting. Cutout meshes must also match their alpha settings."));
+		Util::CheckboxTip(T("menu.advanced.mesh_occlusion_culling", "GPU Mesh Occlusion Culling"), &MeshInstancing::occlusion, T("menu.advanced.mesh_occlusion_culling_tooltip", "Test mesh bounds against current scene depth. Individual draws keep their own materials, lights and LOD ranges. Animated and transparent geometry is excluded."));
+		if (MeshInstancing::enabled || MeshInstancing::occlusion) {
+			const auto& stats = MeshInstancing::GetStatistics();
+			if (stats.failed) {
+				Util::Text::Error(T("menu.advanced.mesh_failed", "Mesh rendering fell back to native draws. Check the shader log."));
+			} else if (stats.frame == UINT32_MAX || state->frameCount - stats.frame > 1) {
+				ImGui::TextDisabled("%s", T("menu.advanced.mesh_waiting", "Waiting for the main opaque world pass."));
+			} else if (!stats.dispatched) {
+				ImGui::TextWrapped(T("menu.advanced.mesh_collecting", "%u candidates this frame. No GPU dispatch."), stats.candidates);
+			} else {
+				ImGui::TextWrapped(T("menu.advanced.mesh_counts", "This frame • %u candidates, %u indirect draws, %u draws merged, %u fallbacks"),
+					stats.candidates, stats.indirectDraws, stats.drawsMerged, stats.nativeFallbacks);
+				if (stats.liveDepth) {
+					ImGui::TextDisabled("%s", T("menu.advanced.mesh_depth", "Testing against current scene depth."));
+					if (stats.submitted)
+						ImGui::TextWrapped(T("menu.advanced.mesh_sample", "GPU sample at frame %u • %u of %u meshes culled, %llu triangles skipped"),
+							stats.sampleFrame, stats.culled, stats.submitted, stats.trianglesSkipped);
+				} else if (MeshInstancing::occlusion) {
+					ImGui::TextDisabled("%s", T("menu.advanced.mesh_no_depth", "No current scene depth. Culling skipped."));
+				}
+			}
+		}
 		ImGui::SeparatorText(T("menu.advanced.compiler_flags", "Shader Compiler Flags"));
 		Util::CheckboxTip(T("menu.advanced.frame_annotations", "Frame Annotations"), &globals::state->frameAnnotations, T("menu.advanced.frame_annotations_tooltip", "Enable detailed frame annotations for debugging render passes and draw calls."));
 

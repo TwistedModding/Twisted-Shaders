@@ -1,4 +1,5 @@
 #include "Profiler.h"
+#include "Features/RemoteControl/DevFlags.h"
 
 #include <algorithm>
 #include <span>
@@ -47,10 +48,15 @@ void Profiler::Initialize(ID3D11Device* device, ID3D11DeviceContext* a_context)
 			return;
 		}
 
+		D3D11_QUERY_DESC tsDesc{ D3D11_QUERY_TIMESTAMP, 0 };
+		if (FAILED(device->CreateQuery(&tsDesc, frame.start.put())) ||
+			FAILED(device->CreateQuery(&tsDesc, frame.finish.put()))) {
+			Release();
+			logger::warn("Profiler disabled: failed to create frame timestamps");
+			return;
+		}
 		frame.timers.resize(kMaxTimers);
 		for (auto& timer : frame.timers) {
-			D3D11_QUERY_DESC tsDesc{};
-			tsDesc.Query = D3D11_QUERY_TIMESTAMP;
 			if (FAILED(device->CreateQuery(&tsDesc, timer.begin.put())) ||
 				FAILED(device->CreateQuery(&tsDesc, timer.end.put()))) {
 				Release();
@@ -65,6 +71,7 @@ void Profiler::Initialize(ID3D11Device* device, ID3D11DeviceContext* a_context)
 	readFrame = 0;
 	pendingFrames = 0;
 	frameSkipped = false;
+	overflowReported = false;
 	initialized = true;
 }
 
@@ -72,31 +79,41 @@ void Profiler::Release()
 {
 	for (auto& frame : frames) {
 		frame.disjoint = nullptr;
+		frame.start = nullptr;
+		frame.finish = nullptr;
 		frame.timers.clear();
 		frame.activeCount = 0;
 		frame.skipped = {};
 	}
 	pendingSkipped = {};
-	results.clear();
-	knownTimers.clear();
-	knownTimerIndex.clear();
-	collectedFrames = 0;
-	totalTimeMs = 0.0f;
-	cpuTotalTimeMs = 0.0f;
+	ClearTimers();
 	initialized = false;
 	frameActive = false;
 	context = nullptr;
 }
 
-void Profiler::BeginFrame()
+void Profiler::RequestOverlaySample()
+{
+	// A prime interval avoids always sampling the same stage of multi-frame passes.
+	const auto next = frameCounter.load(std::memory_order_relaxed) + 1;
+	if (next % 17 == 0 || DEV_FLAG("Profiler::ContinuousOverlay"))
+		overlayFrame.store(next, std::memory_order_relaxed);
+}
+
+void Profiler::BeginFrame(bool atBoundary)
 {
 	if (!initialized || !context || frameActive || frameSkipped || !IsActive())
 		return;
 
+	if (DEV_FLAG("Profiler::PauseQueries")) {
+		frameSkipped = true;
+		return;
+	}
 	CollectResults();
 
 	// Reusing a pending slot would discard its results when the GPU lags.
 	if (pendingFrames >= kFrameLatency) {
+		++gpuWindow.dropped;
 		frameSkipped = true;
 		return;
 	}
@@ -108,7 +125,10 @@ void Profiler::BeginFrame()
 	std::swap(frame.skipped, pendingSkipped);
 	frameActive = true;
 	passOpen = false;
+	frame.full = atBoundary;
+	frame.frameOnly = DEV_FLAG("Profiler::FrameOnly");
 	context->Begin(frame.disjoint.get());
+	context->End(frame.start.get());
 }
 
 void Profiler::BeginPass(std::string_view name)
@@ -120,34 +140,43 @@ void Profiler::BeginPass(std::string_view name)
 		BeginFrame();
 
 	// A pass begun inside another splits it, so each reports only its own time
-	CloseTimer();
+	const bool contiguous = CloseTimer();
 	passStack.emplace_back(name);
-	OpenTimer(name);
+	OpenTimer(name, contiguous);
 
 	if (beginPerfEvent)
 		beginPerfEvent(name);
 }
 
-void Profiler::OpenTimer(std::string_view name)
+void Profiler::OpenTimer(std::string_view name, bool contiguous)
 {
 	if (!frameActive)
 		return;
 	auto& frame = frames[writeFrame];
+	if (frame.frameOnly)
+		return;
 	if (frame.activeCount < kMaxTimers) {
 		auto& timer = frame.timers[frame.activeCount];
 		timer.name.assign(name);
-		context->End(timer.begin.get());
+		// A nested pass shares the GPU boundary with the interval that just ended.
+		timer.contiguous = contiguous;
+		if (!contiguous)
+			context->End(timer.begin.get());
 		QueryPerformanceCounter(&timer.cpuBegin);
 		passOpen = true;
 	} else {
+		if (!frame.overflowed && !overflowReported) {
+			logger::warn("GPU profiler exceeded {} intervals in a frame, timings are incomplete", kMaxTimers);
+			overflowReported = true;
+		}
 		frame.overflowed = true;
 	}
 }
 
-void Profiler::CloseTimer()
+bool Profiler::CloseTimer()
 {
 	if (!frameActive)
-		return;
+		return false;
 	auto& frame = frames[writeFrame];
 	if (frame.activeCount < kMaxTimers && std::exchange(passOpen, false)) {
 		auto& timer = frame.timers[frame.activeCount];
@@ -158,7 +187,9 @@ void Profiler::CloseTimer()
 
 		context->End(timer.end.get());
 		frame.activeCount++;
+		return true;
 	}
+	return false;
 }
 
 void Profiler::EndPass()
@@ -166,12 +197,12 @@ void Profiler::EndPass()
 	if (!initialized || !context)
 		return;
 
-	CloseTimer();
+	const bool contiguous = CloseTimer();
 	if (!passStack.empty()) {
 		passStack.pop_back();
 		// Times of one name add up within a frame, so the outer pass carries on under its own name
 		if (!passStack.empty())
-			OpenTimer(passStack.back());
+			OpenTimer(passStack.back(), contiguous);
 	}
 
 	if (endPerfEvent)
@@ -210,6 +241,8 @@ void Profiler::EndFrame()
 		return;
 
 	// A pass left open must not wrap the next frame's passes
+	if (frameActive && !passStack.empty())
+		frames[writeFrame].full = false;
 	passStack.clear();
 	// Marks no frame took belong to a frame that recorded nothing.
 	pendingSkipped.count = 0;
@@ -224,7 +257,9 @@ void Profiler::EndFrame()
 
 	frameActive = false;
 	passOpen = false;
-	context->End(frames[writeFrame].disjoint.get());
+	auto& frame = frames[writeFrame];
+	context->End(frame.finish.get());
+	context->End(frame.disjoint.get());
 	writeFrame = (writeFrame + 1) % kFrameLatency;
 	pendingFrames++;
 }
@@ -273,19 +308,35 @@ void Profiler::CollectResults()
 			}
 		}
 
-		if (disjointData.Disjoint)
+		auto& window = gpuWindow;
+		window.peakIntervals = (std::max)(window.peakIntervals, frame.activeCount);
+		window.overflow += frame.overflowed;
+		if (disjointData.Disjoint || !disjointData.Frequency) {
+			++window.dropped;
 			continue;
+		}
+
+		UINT64 start = 0, finish = 0;
+		bool complete = frame.full && !frame.overflowed &&
+			context->GetData(frame.start.get(), &start, sizeof(start), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+			context->GetData(frame.finish.get(), &finish, sizeof(finish), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+			finish > start;
 
 		double ticksToMs = 1000.0 / static_cast<double>(disjointData.Frequency);
 
+		UINT64 tsEnd = 0;
+		bool endReady = false;
 		for (uint32_t i = 0; i < frame.activeCount; i++) {
 			auto& timer = frame.timers[i];
-			UINT64 tsBegin = 0, tsEnd = 0;
-
-			if (context->GetData(timer.begin.get(), &tsBegin, sizeof(tsBegin), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
+			UINT64 tsBegin = tsEnd;
+			const bool beginReady = timer.contiguous ? endReady :
+				context->GetData(timer.begin.get(), &tsBegin, sizeof(tsBegin), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+			endReady = context->GetData(timer.end.get(), &tsEnd, sizeof(tsEnd), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+			if (!beginReady || !endReady || tsEnd < tsBegin) {
+				complete = false;
 				continue;
-			if (context->GetData(timer.end.get(), &tsEnd, sizeof(tsEnd), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
-				continue;
+			}
+			complete &= tsBegin >= start && tsEnd <= finish;
 
 			float ms = static_cast<float>(static_cast<double>(tsEnd - tsBegin) * ticksToMs);
 			auto& entry = activeTimers[timer.name];
@@ -299,6 +350,27 @@ void Profiler::CollectResults()
 				kt.name = timer.name;
 				knownTimers.push_back(std::move(kt));
 			}
+		}
+
+		if (complete) {
+			if (window.frameOnly != frame.frameOnly) {
+				window.passes.clear();
+				window.elapsed = {};
+				window.named = {};
+				window.frameOnly = frame.frameOnly;
+			}
+			const auto slot = window.elapsed.head;
+			for (auto& row : window.passes)
+				row.second[slot] = 0.0f;
+			for (const auto& [name, data] : activeTimers)
+				window.passes[name][slot] = data.gpuMs;
+			window.elapsed.PushSample(static_cast<float>(static_cast<double>(finish - start) * ticksToMs));
+			window.named.PushSample(activeTotalMs);
+			++window.accepted;
+			if (!window.elapsed.head)
+				std::erase_if(window.passes, [](const auto& row) { return std::ranges::max(row.second) == 0.0f; });
+		} else {
+			++window.dropped;
 		}
 
 		// A name timed several times in one frame is one sample: its frame total.

@@ -19,7 +19,7 @@
 class Profiler
 {
 public:
-	static constexpr uint32_t kMaxTimers = 128;
+	static constexpr uint32_t kMaxTimers = 2048;
 	static constexpr uint32_t kFrameLatency = 6;
 	static constexpr uint32_t kHistorySize = 300;
 	// Must exceed the longest legitimate gap between samples of a still-running pass;
@@ -125,7 +125,21 @@ public:
 	}
 
 	/** @brief Collects resolved frames; begins one unless the ring is full. */
-	void BeginFrame();
+	void BeginFrame(bool atBoundary = false);
+
+	// Complete frames only. Each pass uses the same slot, including zero on frames where it didn't run.
+	struct GpuWindow
+	{
+		RollingHistory elapsed;
+		RollingHistory named;
+		std::unordered_map<std::string, std::array<float, kHistorySize>> passes;
+		uint64_t accepted = 0;
+		uint64_t dropped = 0;
+		uint64_t overflow = 0;
+		uint32_t peakIntervals = 0;
+		bool frameOnly = false;
+	};
+	const GpuWindow& GetGpuWindow() const { return gpuWindow; }
 
 	/**
 	 * @brief Begins a named GPU/CPU timing pass within the current frame.
@@ -173,8 +187,15 @@ public:
 		while (current < until && !activeUntilFrame.compare_exchange_weak(current, until, std::memory_order_relaxed)) {
 		}
 	}
+	/** @brief Samples the overlay at a reduced cadence, without throttling explicit captures. */
+	void RequestOverlaySample();
+
 	/** @brief True while a consumer asked for timings within its KeepActive window. */
-	bool IsActive() const { return frameCounter.load(std::memory_order_relaxed) <= activeUntilFrame.load(std::memory_order_relaxed); }
+	bool IsActive() const
+	{
+		const auto frame = frameCounter.load(std::memory_order_relaxed);
+		return frame <= activeUntilFrame.load(std::memory_order_relaxed) || frame == overlayFrame.load(std::memory_order_relaxed);
+	}
 
 	/** @brief Gets the live timings and history from the last collected frame. Rolling statistics are left at zero; see GetStatistics. */
 	const std::vector<TimerResult>& GetResults() const { return results; }
@@ -203,6 +224,7 @@ public:
 	/** @brief Resets all timer history and results. */
 	void ClearTimers()
 	{
+		gpuWindow = {};
 		results.clear();
 		knownTimers.clear();
 		knownTimerIndex.clear();
@@ -226,9 +248,9 @@ public:
 
 private:
 	/** @brief Starts a timer for the named pass, if the frame has one left. */
-	void OpenTimer(std::string_view name);
+	void OpenTimer(std::string_view name, bool contiguous);
 	/** @brief Records the open timer, if any. */
-	void CloseTimer();
+	bool CloseTimer();
 
 	/** @brief Pass names marked skipped for one frame. The string slots are reused, so marking allocates only on first use. */
 	struct SkipMarks
@@ -242,6 +264,10 @@ private:
 	struct FrameQueries
 	{
 		winrt::com_ptr<ID3D11Query> disjoint;
+		winrt::com_ptr<ID3D11Query> start;
+		winrt::com_ptr<ID3D11Query> finish;
+		bool full = false;
+		bool frameOnly = false;
 		struct TimerPair
 		{
 			winrt::com_ptr<ID3D11Query> begin;
@@ -249,6 +275,7 @@ private:
 			std::string name;
 			LARGE_INTEGER cpuBegin{};
 			float cpuMs = 0.0f;
+			bool contiguous = false;
 		};
 		std::vector<TimerPair> timers;
 		uint32_t activeCount = 0;
@@ -265,6 +292,7 @@ private:
 	// Ended frames awaiting collection, oldest at readFrame.
 	uint32_t pendingFrames = 0;
 	bool initialized = false;
+	bool overflowReported = false;
 	bool frameActive = false;
 	bool passOpen = false;
 	// Names of the passes begun and not yet ended, innermost last
@@ -276,7 +304,9 @@ private:
 	double cpuTicksToMs = QpcTicksToMs();
 	std::atomic<uint64_t> frameCounter{ 0 };
 	std::atomic<uint64_t> activeUntilFrame{ 0 };
+	std::atomic<uint64_t> overlayFrame{ 0 };
 	RollingHistory frameHistory;
+	GpuWindow gpuWindow;
 	int64_t lastFrameTicks = 0;
 
 	PerfEventCallback beginPerfEvent;

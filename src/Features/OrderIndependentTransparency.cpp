@@ -945,7 +945,42 @@ void OrderIndependentTransparency::RestoreGeometry(RE::BSShader*, RE::BSRenderPa
 	drawWriteDepth = false;
 }
 
-void OrderIndependentTransparency::BeginAlphaGroup()
+namespace
+{
+	// The alpha group depth-tests against read-only pre-water depth. A separately backed
+	// water-depth view can also be sampled while the resolve writes to main depth.
+	winrt::com_ptr<ID3D11ShaderResourceView> BoundWaterDepth(ID3D11DeviceContext* context, ID3D11ShaderResourceView* requested, ID3D11Texture2D* mainDepth)
+	{
+		winrt::com_ptr<ID3D11ShaderResourceView> bound;
+		context->PSGetShaderResources(120, 1, bound.put());
+		if (!bound || !requested || bound.get() == requested || !mainDepth)
+			return {};
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+		bound->GetDesc(&view);
+		if (view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || view.Format != DXGI_FORMAT_R32_FLOAT || view.Texture2D.MostDetailedMip != 0)
+			return {};
+
+		winrt::com_ptr<ID3D11Resource> source, sample;
+		requested->GetResource(source.put());
+		bound->GetResource(sample.put());
+		if (source.get() != mainDepth || sample.get() == mainDepth || !sample)
+			return {};
+
+		D3D11_TEXTURE2D_DESC original{}, copy{};
+		mainDepth->GetDesc(&original);
+		const auto texture = sample.try_as<ID3D11Texture2D>();
+		if (!texture)
+			return {};
+		texture->GetDesc(&copy);
+		if (original.Width != copy.Width || original.Height != copy.Height || original.SampleDesc.Count != 1 ||
+			original.ArraySize != 1 || copy.ArraySize != 1 || copy.SampleDesc.Count != 1 || copy.Format != DXGI_FORMAT_R32_FLOAT)
+			return {};
+		return bound;
+	}
+}
+
+winrt::com_ptr<ID3D11ShaderResourceView> OrderIndependentTransparency::BeginAlphaGroup()
 {
 	EndWater();
 
@@ -975,13 +1010,8 @@ void OrderIndependentTransparency::BeginAlphaGroup()
 		0x0UL
 	};
 
-	if (settings.WriteDepth) {
-		// We need main depth (depth after water) in composition
-		// Copying it so that we can read from MainCopy and write write to Main (depth cannot be UAV)
-		auto& main = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-		auto& mainCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_WATER_COPY];
-		context->CopyResource(REX::W32::AsReal(mainCopy.texture), REX::W32::AsReal(main.texture));
-	}
+	winrt::com_ptr<ID3D11ShaderResourceView> groupWaterDepth;
+	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
 
 	// Weighted blending keeps no per-pixel lists.
 	if (settings.Method != OIT_BLENDED)
@@ -1005,8 +1035,10 @@ void OrderIndependentTransparency::BeginAlphaGroup()
 		context->OMSetRenderTargets((UINT)rtvs.size(), rtvs.data(), dsv);
 
 		using globals::features::terrainBlending;
-		ID3D11ShaderResourceView* waterDepthSrv = terrainBlending.loaded ? terrainBlending.depthSRVBackup : REX::W32::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV);
+		ID3D11ShaderResourceView* waterDepthSrv = terrainBlending.loaded ? terrainBlending.depthSRVBackup : REX::W32::AsReal(depth.depthSRV);
 		context->PSSetShaderResources(120, 1, &waterDepthSrv);
+		if (settings.WriteDepth && !REL::Module::IsVR())
+			groupWaterDepth = BoundWaterDepth(context, waterDepthSrv, REX::W32::AsReal(depth.texture));
 		context->OMSetBlendState(wboitBlendState.get(), nullptr, 0xffffffff);
 	} else if (settings.Method == OIT_RVO) {
 		rtvs = { REX::W32::AsReal(main.RTV), REX::W32::AsReal(TAAMask.RTV), REX::W32::AsReal(alphaOnly.RTV) };
@@ -1022,7 +1054,13 @@ void OrderIndependentTransparency::BeginAlphaGroup()
 		context->OMSetRenderTargetsAndUnorderedAccessViews(3, rtvs.data(), dsv, 3, 2, uavs.data(), uavcounters);
 	}
 
+	if (settings.WriteDepth && !groupWaterDepth) {
+		auto& copy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_WATER_COPY];
+		context->CopyResource(REX::W32::AsReal(copy.texture), REX::W32::AsReal(depth.texture));
+	}
+
 	context->OMSetDepthStencilState(depthStencilState.get(), 0xFF);
+	return groupWaterDepth;
 }
 
 template <typename ShaderType, typename ViewType, size_t N>
@@ -1056,7 +1094,7 @@ struct ScopedShaderResource
 template <typename ShaderType, typename ViewType, size_t N, typename... TArgs>
 ScopedShaderResource(ShaderType*, ViewType* (&)[N], TArgs&&...) -> ScopedShaderResource<ShaderType, ViewType, N>;
 
-void OrderIndependentTransparency::EndAlphaGroup()
+void OrderIndependentTransparency::EndAlphaGroup(ID3D11ShaderResourceView* a_waterDepth)
 {
 	inAlphaPass = false;
 	closeEnough = false;
@@ -1090,12 +1128,9 @@ void OrderIndependentTransparency::EndAlphaGroup()
 
 	using globals::features::terrainBlending;
 	ID3D11ShaderResourceView* waterDepthSrv = REX::W32::AsReal(mainDepth.depthSRV);
-	// If we need to write depth in composition pass, we need to use the copied depth
 	if (settings.WriteDepth)
-		waterDepthSrv = REX::W32::AsReal(mainDepthCopy.depthSRV);
-	// Water depth is rendered at kMain after water pass
-	// But mainDepth.depthSRV was REDIRECTED by terrain blending to its own copy (for UAV access)
-	// At this point, we need to access the actual main depth as SRV
+		waterDepthSrv = a_waterDepth ? a_waterDepth : REX::W32::AsReal(mainDepthCopy.depthSRV);
+	// Terrain Blending redirects main depth to a UAV-compatible copy.
 	else if (terrainBlending.loaded)
 		waterDepthSrv = terrainBlending.depthSRVBackup;
 
@@ -1210,13 +1245,14 @@ void Main_RenderWorld_RenderTransparency::thunk(RE::BSShaderAccumulator* accumul
 	auto& oit = globals::features::orderIndependentTransparency;
 	auto& hdr = globals::features::hdrDisplay;
 
+	winrt::com_ptr<ID3D11ShaderResourceView> waterDepth;
 	bool began = false;
 	auto passBegin = clock::now();
 	if (globals::shaderCache->IsEnabled() && globals::state->inWorld && oit.loaded && oit.settings.Method != OrderIndependentTransparency::Method::OIT_DISABLED) {
 		began = true;
 		hdr.EnableCustomBlending(true);
 		// Override the pixel shaders & OM state for OIT
-		oit.BeginAlphaGroup();
+		waterDepth = oit.BeginAlphaGroup();
 	}
 
 	// Render the alpha blending geometries
@@ -1229,7 +1265,7 @@ void Main_RenderWorld_RenderTransparency::thunk(RE::BSShaderAccumulator* accumul
 
 	if (began) {
 		// OIT resolve and blend in image space
-		oit.EndAlphaGroup();
+		oit.EndAlphaGroup(waterDepth.get());
 		oit.compositeTime = duration_cast<duration<float, std::milli>>(clock::now() - passEnd).count();
 	} else {
 		oit.compositeTime = 0;
