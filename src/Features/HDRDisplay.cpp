@@ -575,7 +575,7 @@ void HDRDisplay::DrawSettings()
 			float oldUIBrightness = settings.hdrUIBrightness;
 			float currentUIBrightness = settings.hdrUIBrightness;
 
-			ImGui::SliderFloat(T(TKEY("ui_brightness_multiplier"), "UI Brightness Multiplier"), &currentUIBrightness, 0.5f, 5.0f, "%.2fx");
+			ImGui::SliderFloat(T(TKEY("ui_brightness_multiplier"), "UI Brightness Multiplier"), &currentUIBrightness, kHdrUIBrightnessMin, kHdrUIBrightnessMax, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 			if (oldUIBrightness != currentUIBrightness) {
 				settings.hdrUIBrightness = currentUIBrightness;
 				UpdateHDRData();
@@ -606,8 +606,7 @@ void HDRDisplay::LoadSettings(json& o_json)
 	settings = o_json;
 	settings.hdrPeakNits = std::clamp(settings.hdrPeakNits, kHdrPeakNitsMin, kHdrPeakNitsMax);
 	settings.hdrPaperWhite = std::clamp(settings.hdrPaperWhite, 80u, settings.hdrPeakNits - 1);
-	if (!std::isfinite(settings.hdrUIBrightness))
-		settings.hdrUIBrightness = 1.0f;
+	settings.hdrUIBrightness = Util::ClampFinite(settings.hdrUIBrightness, 1.0f, kHdrUIBrightnessMin, kHdrUIBrightnessMax);
 
 	// Defer auto-detection to SetupResources where the swap chain is available.
 	// DetectHDR() needs globals::d3d::swapChain which isn't valid during early plugin init.

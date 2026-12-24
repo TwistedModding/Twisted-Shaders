@@ -119,6 +119,21 @@
             },
             { "profile": "ps_5_0", "entry": "PSColorGrading", "defines": ["TONEMAP_FUNC=Reinhard"] }
         ],
+        "RealRain/DropSkyLight.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": [] }
+        ],
+        "RealRain/Layers.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": [] },
+            { "profile": "vs_5_0", "defines": ["SHELL_FIELDS"] },
+            { "profile": "ps_5_0", "defines": ["SHELL_FIELDS"] }
+        ],
+        "RealRain/Curtains.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": ["CURTAINS_TRACE"] },
+            { "profile": "ps_5_0", "defines": ["CURTAINS_COMPOSITE"] }
+        ],
         "LODShadows/Caster.hlsl": [
             { "profile": "vs_5_0", "defines": [] },
             { "profile": "vs_5_0", "defines": ["INSTANCED_TREE"] },

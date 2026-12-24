@@ -1678,13 +1678,16 @@ void EditorWindow::ShowSettingsWindow()
 		ImGui::TableSetColumnIndex(1);
 
 		if (settingsSelectedCategory == "General") {
-			ImGui::Checkbox(T(TKEY("auto_apply_changes"), "Auto-Apply Changes"), &settings.autoApplyChanges);
+			if (ImGui::Checkbox(T(TKEY("auto_apply_changes"), "Auto-Apply Changes"), &settings.autoApplyChanges))
+				Save();
 			Util::AddTooltip(T(TKEY("auto_apply_changes_tooltip"), "Automatically apply weather changes to the game as you edit"));
 
-			ImGui::Checkbox(T(TKEY("use_text_buttons"), "Use text buttons instead of icons"), &settings.useTextButtons);
+			if (ImGui::Checkbox(T(TKEY("use_text_buttons"), "Use text buttons instead of icons"), &settings.useTextButtons))
+				Save();
 			Util::AddTooltip(T(TKEY("text_buttons_tooltip"), "Display action buttons as text labels instead of icons"));
 
-			ImGui::Checkbox(T(TKEY("enable_inherit_feature"), "Enable 'Inherit From Parent' feature"), &settings.enableInheritFromParent);
+			if (ImGui::Checkbox(T(TKEY("enable_inherit_feature"), "Enable 'Inherit From Parent' feature"), &settings.enableInheritFromParent))
+				Save();
 			Util::AddTooltip(T(TKEY("enable_inherit_feature_tooltip"), "Show checkboxes to copy settings from parent weather (editor-only feature)"));
 
 			if (ImGui::Checkbox(T(TKEY("skip_tool_discard_prompt"), "Discard unwritten tool changes without asking"), &settings.skipToolDiscardPrompt))
@@ -1711,7 +1714,11 @@ void EditorWindow::ShowSettingsWindow()
 			ImGui::Separator();
 			ImGui::TextUnformatted(T(TKEY("session_history"), "Session & History"));
 
-			ImGui::SliderInt(T(TKEY("max_recent_widgets"), "Max recent widgets"), &settings.maxRecentWidgets, 5, 20);
+			ImGui::SliderInt(T(TKEY("max_recent_widgets"), "Max recent widgets"), &settings.maxRecentWidgets, 5, 20, "%d", ImGuiSliderFlags_AlwaysClamp);
+			if (ImGui::IsItemDeactivatedAfterEdit()) {
+				TrimRecent();
+				Save();
+			}
 			Util::AddTooltip(T(TKEY("max_recent_widgets_tooltip"), "Maximum number of recent widgets to remember"));
 
 			if (Util::ButtonWithFlash(T(TKEY("clear_recent_history"), "Clear Recent History"))) {
@@ -1786,6 +1793,7 @@ void EditorWindow::ShowSettingsWindow()
 					if (recordMarkers.find(renameInfo.second) == recordMarkers.end()) {
 						auto color = recordMarkers[renameInfo.first];
 						recordMarkers.erase(renameInfo.first);
+						labelBuffers.erase(renameInfo.first);
 						recordMarkers[renameInfo.second] = color;
 
 						// Update any records that were using the old marker name
@@ -1803,6 +1811,7 @@ void EditorWindow::ShowSettingsWindow()
 				// Process deletion
 				if (!markerToDelete.empty()) {
 					recordMarkers.erase(markerToDelete);
+					labelBuffers.erase(markerToDelete);
 
 					// Remove any records that were using this marker
 					for (auto it = settings.markedRecords.begin(); it != settings.markedRecords.end();) {
@@ -1826,7 +1835,11 @@ void EditorWindow::ShowSettingsWindow()
 					ImGui::AlignTextToFramePadding();
 					ImGui::TextUnformatted(T(TKEY("add_new_marker"), "Add new marker"));
 					if (addMarker) {
-						recordMarkers.insert({ std::format("New marker {}", recordMarkers.size()), { 0.5f, 0.5f, 0.5f, 1.0f } });
+						// Deleting a marker can leave the next number in use; one of these is always free.
+						const size_t count = recordMarkers.size();
+						for (size_t number = count; number <= 2 * count; ++number)
+							if (recordMarkers.insert({ std::format("New marker {}", number), { 0.5f, 0.5f, 0.5f, 1.0f } }).second)
+								break;
 						Save();
 					}
 				}
@@ -2825,12 +2838,16 @@ void EditorWindow::AddToRecent(const std::string& widgetId, const std::string& c
 	// Add to front
 	categoryRecent.insert(categoryRecent.begin(), widgetId);
 
-	// Limit size
-	if (categoryRecent.size() > static_cast<size_t>(settings.maxRecentWidgets)) {
-		categoryRecent.resize(settings.maxRecentWidgets);
-	}
-
+	TrimRecent();
 	Save();
+}
+
+void EditorWindow::TrimRecent()
+{
+	for (auto& [category, recent] : settings.recentWidgets) {
+		if (recent.size() > static_cast<size_t>(settings.maxRecentWidgets))
+			recent.resize(settings.maxRecentWidgets);
+	}
 }
 
 void EditorWindow::ToggleFavorite(const std::string& widgetId)

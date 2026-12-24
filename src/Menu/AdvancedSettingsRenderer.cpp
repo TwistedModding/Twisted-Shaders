@@ -223,7 +223,7 @@ void AdvancedSettingsRenderer::RenderLoggingSection()
 	if (const auto logPath = Util::PathHelpers::GetLogPath(); !logPath.empty()) {
 		ImGui::SameLine();
 		if (Util::LabeledButton("##OpenLogs", Icons::TI(MenuIcons::kLogs), T("menu.advanced.open_logs", "Open Logs")))
-			ShellExecuteA(NULL, "open", logPath.string().c_str(), NULL, NULL, SW_SHOWNORMAL);
+			Util::FileHelpers::OpenWithShell(logPath);
 	}
 }
 

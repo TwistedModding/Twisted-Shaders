@@ -184,7 +184,7 @@ namespace FeatureIssues
 						}
 					}
 				}
-			} catch (const std::filesystem::filesystem_error& e) {
+			} catch (const std::exception& e) {
 				logger::warn("Error scanning deployed shader directory {}: {}", deployedShaderDir.string(), e.what());
 			}
 		}
@@ -464,16 +464,15 @@ namespace FeatureIssues
 		ImGui::TableNextColumn();
 		if (BrowserUI::BeginCard("##CleanupActions", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY)) {
 			const ImVec2 buttonSize(ImGui::GetContentRegionAvail().x, 0.0f);
-			const auto openPath = [](const std::filesystem::path& path) { ShellExecuteA(NULL, "open", path.string().c_str(), NULL, NULL, SW_SHOWNORMAL); };
 			if (Util::LabeledButton("##OpenFeatures", Icons::TI(MenuIcons::kFolder), featuresLabel, buttonSize))
-				openPath(Util::PathHelpers::GetFeaturesRealPath());
+				Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetFeaturesRealPath());
 			Util::HoverTip(T("menu.issues.open_features_folder_tooltip", "Opens the Features folder containing INI files for manual review."));
 			if (Util::LabeledButton("##OpenShaders", Icons::TI(MenuIcons::kFolder), shadersLabel, buttonSize))
-				openPath(Util::PathHelpers::GetShadersRealPath());
+				Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetShadersRealPath());
 			Util::HoverTip(T("menu.issues.open_shaders_tooltip", "Opens the main Shaders directory to view individual feature shader folders."));
 			if (!logPath.empty()) {
 				if (Util::LabeledButton("##OpenLogs", Icons::TI(MenuIcons::kLogs), logsLabel, buttonSize))
-					openPath(logPath);
+					Util::FileHelpers::OpenWithShell(logPath);
 				Util::HoverTip(T("menu.issues.open_logs_tooltip", "Opens the TwistedShaders.log file for manual review."));
 			}
 			if (Util::LabeledButton("##ClearIssues", Icons::TI(ICON_TI_TRASH), clearLabel, buttonSize))
@@ -886,7 +885,13 @@ namespace FeatureIssues
 		try {
 			for (const auto& entry : std::filesystem::directory_iterator(featuresPath)) {
 				if (entry.is_regular_file() && entry.path().extension() == ".ini") {
-					std::string featureName = entry.path().stem().string();
+					std::string featureName;
+					try {
+						featureName = entry.path().stem().string();
+					} catch (const std::exception&) {
+						logger::warn("Ignoring {}: its name is outside the system code page", Util::PathHelpers::ToUtf8(entry.path()));
+						continue;
+					}
 
 					// Skip if this feature is in the active list (it will be processed normally)
 					if (activeFeatureNames.find(featureName) != activeFeatureNames.end()) {

@@ -1077,8 +1077,7 @@ void SettingsTabRenderer::RenderThemesSection()
 
 	ImGui::SameLine();
 	if (Util::LabeledButton("##OpenThemesFolder", Icons::TI(MenuIcons::kFolder), T("menu.settings.open_themes_folder", "Open Themes Folder"))) {
-		std::filesystem::path themesPath = Util::PathHelpers::GetThemesRealPath();
-		ShellExecuteA(NULL, "open", themesPath.string().c_str(), NULL, NULL, SW_SHOWNORMAL);
+		Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetThemesRealPath());
 	}
 	Util::HoverTip(T("menu.settings.open_themes_folder_tooltip", "Opens the Themes folder where you can add custom theme files."));
 
@@ -1156,6 +1155,8 @@ void SettingsTabRenderer::RenderThemesSection()
 					showUpdateFeedback = true;
 					changedSettings.clear();
 				}
+				// Saving rebuilds the theme list, so the old pointer is no longer valid.
+				currentThemeInfo = themeManager->GetThemeInfo(currentThemePreset);
 			} else {
 				logger::warn("Cannot update theme '{}' - theme info not found", currentThemePreset);
 				updateSuccess = false;
@@ -1456,7 +1457,7 @@ void SettingsTabRenderer::RenderFontsSection()
 			}
 			ImGui::EndChild();
 			ImGui::PopStyleVar();
-			Util::SettingHint(Util::PathHelpers::ToUtf8(std::filesystem::path(roleSettings.File).filename()).c_str(), false);
+			Util::SettingHint(Util::PathHelpers::ToUtf8(Util::PathHelpers::FromUtf8(roleSettings.File).filename()).c_str(), false);
 
 			// Actions for this role
 			ImGui::Spacing();
@@ -1837,10 +1838,11 @@ void SettingsTabRenderer::RenderColorsSection()
 	DrawColorCard("##ColorsBase", MenuIcons::kPresets, T("menu.settings.colors_card_base", "Base"), baseColors);
 	DrawColorCard("##ColorsStatus", ICON_TI_ALERT_TRIANGLE, T("menu.settings.status", "Status"), statusColors);
 
-	const bool minimizedShown = pageState.filter.PassFilter("Minimized Transparency") && (!pageState.changedOnly || minimizedChanged);
+	const char* minimizedLabel = T("menu.settings.color_minimized_transparency", "Minimized Transparency");
+	const bool minimizedShown = pageState.filter.PassFilter(minimizedLabel) && (!pageState.changedOnly || minimizedChanged);
 	DrawColorCard("##ColorsHeadings", ICON_TI_LAYOUT_COLUMNS, T("menu.settings.feature_headings", "Feature Headings"), headingColors,
 		minimizedShown ? std::function<void()>([&] {
-			ImGui::SliderFloat(T("menu.settings.color_minimized_transparency", "Minimized Transparency"), &themeSettings.FeatureHeading.MinimizedFactor, 0.0f, 1.0f, "%.2f");
+			ImGui::SliderFloat(minimizedLabel, &themeSettings.FeatureHeading.MinimizedFactor, 0.0f, 1.0f, "%.2f");
 			if (minimizedChanged) {
 				ImGui::SameLine();
 				if (Util::IconButton("##ResetMinimized", Icons::TI(MenuIcons::kRestore), T("menu.settings.color_reset_tooltip", "Reset to the theme's colour")))

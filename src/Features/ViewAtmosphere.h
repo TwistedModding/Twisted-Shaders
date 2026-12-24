@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/TexturePreview.h"
 
 class ViewAtmosphere : public Feature
@@ -100,6 +101,8 @@ private:
 	};
 	STATIC_ASSERT_ALIGNAS_16(DispatchParameters);
 	TexturePreview preview;
+	Util::AsyncShaderSet shaders;  ///< Every shader of this feature; compiled off the render thread.
+	uint32_t shadersPublishedFrame = UINT32_MAX;
 	Parameters data{};
 	std::unique_ptr<StructuredBuffer> parameters;
 	std::unique_ptr<ConstantBuffer> dispatchCB;
@@ -122,6 +125,7 @@ private:
 	bool reflectionShadersRequested = false;
 	uint32_t mediumCompositeFrame = UINT32_MAX;
 	bool mediumShaderRequested = false;
+	bool scatteringShadersRequested = false;
 	bool prepared = false;
 	bool ready = false;
 	uint32_t lastFrame = UINT32_MAX;

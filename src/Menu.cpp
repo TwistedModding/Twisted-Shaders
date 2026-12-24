@@ -758,7 +758,7 @@ void Menu::Init()
 	imgui_io.ConfigDockingWithShift = settings.RequireShiftToDock;
 	imgui_io.BackendFlags = ImGuiBackendFlags_HasMouseCursors | ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_HasGamepad;
 
-	cachedIniPath = Util::PathHelpers::GetImGuiIniPath().string();
+	cachedIniPath = Util::PathHelpers::ToUtf8(Util::PathHelpers::GetImGuiIniPath());
 	imgui_io.IniFilename = cachedIniPath.c_str();
 
 	// Register settings handler to persist display size for cross-session resolution change detection

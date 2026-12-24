@@ -412,7 +412,7 @@ void ExtendedEffect::SyncWeatherVarFromUI(size_t index, uint32_t weatherID)
 	// Empty when the effect failed to load, since LoadWeatherData only runs on compiled effects
 	const int slotIndex = index < weatherSlotOfVariable.size() ? weatherSlotOfVariable[index] : -1;
 
-	for (uint32_t linkedID : entry->weatherIDs) {
+	for (uint32_t linkedID : WeatherManager::GetSingleton().GetWeatherIDsSharingFile(*entry)) {
 		auto& values = weatherData[linkedID];
 		for (const auto& [key, value] : updates)
 			values[key] = value;

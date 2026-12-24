@@ -341,13 +341,13 @@ void I18n::DiscoverLocales()
 	for (const auto& entry : std::filesystem::directory_iterator(translationsPath)) {
 		if (!entry.is_regular_file())
 			continue;
-		auto ext = entry.path().extension().string();
+		auto ext = Util::PathHelpers::ToUtf8(entry.path().extension());
 		// Case-insensitive extension check
 		std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 		if (ext != ".json")
 			continue;
 
-		auto locale = entry.path().stem().string();
+		auto locale = Util::PathHelpers::ToUtf8(entry.path().stem());
 		if (!IsValidLocaleCode(locale))
 			continue;
 		std::string displayName = locale;  // default to code

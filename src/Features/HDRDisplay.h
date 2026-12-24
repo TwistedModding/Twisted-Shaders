@@ -54,6 +54,8 @@ public:
 	static constexpr float kHdrMenuSceneMainOrLoading = 1.f;
 
 	static constexpr uint kHdrPeakNitsMin = 400;
+	static constexpr float kHdrUIBrightnessMin = 0.5f;
+	static constexpr float kHdrUIBrightnessMax = 5.0f;
 	static constexpr uint kHdrPeakNitsMax = 10000;
 	// AutoHDR expansion stops looking good past this brightness, so its peak is capped here.
 	static constexpr uint kAutoHDRMaxNits = 500;

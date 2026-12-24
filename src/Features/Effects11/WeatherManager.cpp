@@ -3,6 +3,7 @@
 #include "EffectManager.h"
 #include "PresetManager.h"
 #include "SettingManager.h"
+#include "Utils/Format.h"
 #include <Windows.h>
 #include <charconv>
 #include <filesystem>
@@ -154,6 +155,16 @@ uint32_t WeatherManager::ParseHexID(const std::string& hexStr)
 		throw std::invalid_argument("Invalid hexadecimal form ID");
 
 	return id & LocalFormIDMask;
+}
+
+std::vector<uint32_t> WeatherManager::GetWeatherIDsSharingFile(const WeatherEntry& entry) const
+{
+	std::vector<uint32_t> weatherIDs;
+	for (const auto& [sectionName, other] : weatherEntries) {
+		if (Util::IEquals(other.fileName, entry.fileName))
+			weatherIDs.insert(weatherIDs.end(), other.weatherIDs.begin(), other.weatherIDs.end());
+	}
+	return weatherIDs;
 }
 
 void WeatherManager::LoadLocationWeather()

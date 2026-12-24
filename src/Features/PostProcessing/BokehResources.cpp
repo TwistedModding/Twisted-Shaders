@@ -67,7 +67,7 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 			DX::ThrowIfFailed(DirectX::LoadFromTGAFile(path.c_str(), nullptr, image));
 		else
 			DX::ThrowIfFailed(DirectX::LoadFromWICFile(path.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, image));
-	} catch (std::runtime_error& e) {
+	} catch (const std::exception& e) {
 		logger::warn("BokehResources: Error loading bokeh shape {}: {}", path.string(), e.what());
 		return false;
 	}
@@ -75,7 +75,7 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 	ID3D11Resource* pRsrc = nullptr;
 	try {
 		DX::ThrowIfFailed(CreateTexture(device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), &pRsrc));
-	} catch (std::runtime_error& e) {
+	} catch (const std::exception& e) {
 		logger::warn("BokehResources: Error creating texture for bokeh shape {}: {}", path.string(), e.what());
 		return false;
 	}
@@ -89,7 +89,13 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 			.MostDetailedMip = 0,
 			.MipLevels = 1 }
 	};
-	texBokehShapes[index]->CreateSRV(srvDesc);
+	try {
+		texBokehShapes[index]->CreateSRV(srvDesc);
+	} catch (const std::exception& e) {
+		logger::warn("BokehResources: Error creating texture view for bokeh shape {}: {}", path.string(), e.what());
+		texBokehShapes[index].reset();
+		return false;
+	}
 	if (!BuildShapeSamples(image, index)) {
 		logger::warn("BokehResources: Failed to generate gather samples for bokeh shape {}", path.string());
 		texBokehShapes[index].reset();

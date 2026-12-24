@@ -1065,8 +1065,22 @@ void LightLimitFix::ParticleLightConfigStore::Load()
 	if (std::filesystem::exists("Data\\ParticleLights")) {
 		logger::info("[LLF] Loading particle lights configs");
 
-		auto iniFiles = clib_util::distribution::get_configs("Data\\ParticleLights", "", ".ini");
-		std::sort(iniFiles.begin(), iniFiles.end());
+		std::vector<std::string> iniFiles;
+		std::error_code ec;
+		for (std::filesystem::directory_iterator it("Data\\ParticleLights", ec), end; !ec && it != end; it.increment(ec)) {
+			const auto& path = it->path();
+			if (path.extension() != ".ini")
+				continue;
+			// A name outside the system code page can't match a texture name, which the game stores as narrow text.
+			try {
+				iniFiles.push_back(path.string());
+			} catch (const std::exception&) {
+				logger::warn("[LLF] Skipping {}: its name is outside the system code page", Util::PathHelpers::ToUtf8(path));
+			}
+		}
+		if (ec)
+			logger::error("[LLF] Could not list Data\\ParticleLights: {}", ec.message());
+		std::ranges::sort(iniFiles);
 
 		if (iniFiles.empty()) {
 			logger::warn("[LLF] No .ini files in Data\\ParticleLights");

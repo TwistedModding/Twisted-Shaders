@@ -167,14 +167,20 @@ namespace Util
 		}
 	}
 
+	/** @brief Whether a pointer is aligned and in the user address range, without reading the object. */
+	static bool IsPlausibleObjectAddress(std::uintptr_t a_address)
+	{
+		return a_address >= 0x10000 && a_address < 0x0000800000000000ull && a_address % alignof(void*) == 0;
+	}
+
 	RE::BSVisit::BSVisitControl TraverseCollision(RE::NiAVObject* a_root, const std::function<RE::BSVisit::BSVisitControl(RE::bhkNiCollisionObject*)>& a_func)
 	{
 		if (!a_root)
 			return RE::BSVisit::BSVisitControl::kContinue;
 
 		const RE::NiPointer<RE::NiAVObject> keepAlive{ a_root };
-		if (auto* collision = static_cast<RE::bhkNiCollisionObject*>(a_root->collisionObject.get())) {
-			if (a_func(collision) == RE::BSVisit::BSVisitControl::kStop)
+		if (auto* collision = a_root->collisionObject.get(); collision && IsPlausibleObjectAddress(reinterpret_cast<std::uintptr_t>(collision))) {
+			if (auto* havok = collision->AsBhkNiCollisionObject(); havok && a_func(havok) == RE::BSVisit::BSVisitControl::kStop)
 				return RE::BSVisit::BSVisitControl::kStop;
 		}
 

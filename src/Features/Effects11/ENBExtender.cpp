@@ -184,6 +184,7 @@ namespace ENBExtender
 			return false;
 
 		std::string inner = line.substr(openParen + 1, closeParen - openParen - 1);
+		Trim(inner, " \t\r");
 
 		size_t typeEnd = inner.find_first_of(" \t");
 		if (typeEnd == std::string::npos)
@@ -1136,72 +1137,78 @@ namespace ENBExtender
 
 	HRESULT PresetInclude::Open(D3D_INCLUDE_TYPE, LPCSTR pFileName, LPCVOID, LPCVOID* ppData, UINT* pBytes)
 	{
-		std::string_view name(pFileName);
-		while (!name.empty() && (name.front() == '/' || name.front() == '\\'))
-			name.remove_prefix(1);
+		// Nothing may escape into the D3D compiler, which would end the game.
+		try {
+			std::string_view name(pFileName);
+			while (!name.empty() && (name.front() == '/' || name.front() == '\\'))
+				name.remove_prefix(1);
 
-		std::filesystem::path fullPath;
-		bool found = false;
+			std::filesystem::path fullPath;
+			bool found = false;
 
-		auto baseCanonical = std::filesystem::weakly_canonical(basePath);
-		for (auto& dir : includeDirs) {
-			auto candidate = std::filesystem::weakly_canonical(dir / name);
-			auto [baseEnd, _] = std::mismatch(baseCanonical.begin(), baseCanonical.end(), candidate.begin(), candidate.end());
-			if (baseEnd != baseCanonical.end())
-				continue;
-			if (std::filesystem::exists(candidate)) {
-				fullPath = candidate;
-				found = true;
-				break;
+			auto baseCanonical = std::filesystem::weakly_canonical(basePath);
+			for (auto& dir : includeDirs) {
+				auto candidate = std::filesystem::weakly_canonical(dir / name);
+				auto [baseEnd, _] = std::mismatch(baseCanonical.begin(), baseCanonical.end(), candidate.begin(), candidate.end());
+				if (baseEnd != baseCanonical.end())
+					continue;
+				if (std::filesystem::exists(candidate)) {
+					fullPath = candidate;
+					found = true;
+					break;
+				}
 			}
-		}
 
-		if (!found) {
-			auto candidate = std::filesystem::weakly_canonical(basePath / name);
-			auto [baseEnd, _] = std::mismatch(baseCanonical.begin(), baseCanonical.end(), candidate.begin(), candidate.end());
-			if (baseEnd != baseCanonical.end()) {
-				logger::warn("[ENBEXTENDER] Include path escapes base directory: '{}'", std::string(name));
+			if (!found) {
+				auto candidate = std::filesystem::weakly_canonical(basePath / name);
+				auto [baseEnd, _] = std::mismatch(baseCanonical.begin(), baseCanonical.end(), candidate.begin(), candidate.end());
+				if (baseEnd != baseCanonical.end()) {
+					logger::warn("[ENBEXTENDER] Include path escapes base directory: '{}'", std::string(name));
+					auto* buf = new char[1];
+					buf[0] = '\n';
+					*ppData = buf;
+					*pBytes = 1;
+					return S_OK;
+				}
+				fullPath = candidate;
+			}
+
+			std::ifstream file(fullPath, std::ios::binary | std::ios::ate);
+			if (!file.is_open()) {
+				logger::debug("[ENBEXTENDER] Include file not found: '{}' (resolved: '{}')", std::string(name), fullPath.string());
 				auto* buf = new char[1];
 				buf[0] = '\n';
 				*ppData = buf;
 				*pBytes = 1;
 				return S_OK;
 			}
-			fullPath = candidate;
-		}
 
-		std::ifstream file(fullPath, std::ios::binary | std::ios::ate);
-		if (!file.is_open()) {
-			logger::debug("[ENBEXTENDER] Include file not found: '{}' (resolved: '{}')", std::string(name), fullPath.string());
-			auto* buf = new char[1];
-			buf[0] = '\n';
+			auto size = file.tellg();
+			if (size < 0)
+				return E_FAIL;
+			file.seekg(0, std::ios::beg);
+
+			std::string content(static_cast<size_t>(size), '\0');
+			if (!file.read(content.data(), size))
+				return E_FAIL;
+
+			Util::ShaderPatches::Apply(pFileName, content);
+			ConvertExtenderSyntax(content, basePath, uiDefines, iniPath, iniSection);
+			StripStringifyDefines(content, stringifyMacros);
+
+			auto parentDir = fullPath.parent_path();
+			if (std::find(includeDirs.begin(), includeDirs.end(), parentDir) == includeDirs.end())
+				includeDirs.push_back(parentDir);
+
+			auto* buf = new char[content.size()];
+			memcpy(buf, content.data(), content.size());
 			*ppData = buf;
-			*pBytes = 1;
+			*pBytes = static_cast<UINT>(content.size());
 			return S_OK;
+		} catch (const std::exception& e) {
+			logger::warn("[ENBEXTENDER] Could not read an include file: {}", e.what());
+			return E_FAIL;
 		}
-
-		auto size = file.tellg();
-		if (size < 0)
-			return E_FAIL;
-		file.seekg(0, std::ios::beg);
-
-		std::string content(static_cast<size_t>(size), '\0');
-		if (!file.read(content.data(), size))
-			return E_FAIL;
-
-		Util::ShaderPatches::Apply(pFileName, content);
-		ConvertExtenderSyntax(content, basePath, uiDefines, iniPath, iniSection);
-		StripStringifyDefines(content, stringifyMacros);
-
-		auto parentDir = fullPath.parent_path();
-		if (std::find(includeDirs.begin(), includeDirs.end(), parentDir) == includeDirs.end())
-			includeDirs.push_back(parentDir);
-
-		auto* buf = new char[content.size()];
-		memcpy(buf, content.data(), content.size());
-		*ppData = buf;
-		*pBytes = static_cast<UINT>(content.size());
-		return S_OK;
 	}
 
 	HRESULT PresetInclude::Close(LPCVOID pData)
