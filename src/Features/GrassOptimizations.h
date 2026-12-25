@@ -419,8 +419,12 @@ private:
 	bool cullCSFailed = false;
 	// Startup capability decision for replacing engine grass draws.
 	std::atomic<bool> ownsGrass{ false };
+	// Set on a mid-frame failure. Proxies already queued need their owner until Present.
+	bool releaseGrassAtPresent = false;
 
 	std::unique_ptr<ConstantBuffer> cullParamsCB;
+	// FeatureData has no skylighting data yet when culling runs.
+	std::unique_ptr<ConstantBuffer> cullSkylightingCB;
 
 	std::unique_ptr<ConstantBuffer> cullBucketCB;
 	uint32_t cullBucketCBSlots = 0;

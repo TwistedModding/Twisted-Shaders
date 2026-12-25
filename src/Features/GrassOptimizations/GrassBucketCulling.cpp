@@ -156,7 +156,8 @@ ID3D11ComputeShader* GrassOptimizations::GetCullCS()
 				defines.emplace_back(feature->GetShaderDefineName().data(), "");
 		}
 
-		cullCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\GrassCullingCS.hlsl", defines, "cs_5_0")));
+		// Bump the entry point's version with any binding or record layout change, so a mismatched DLL and shader fail to compile.
+		cullCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\GrassCullingCS.hlsl", defines, "cs_5_0", "CullGrassV3")));
 		if (!cullCS) {
 			cullCSFailed = true;
 			logger::error("[GRASS OPTIMIZATIONS] cull CS load failed; optimized drawing disabled");
@@ -597,7 +598,7 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	if (!outputsReady) {
 		// Covered shapes draw nothing, so return grass to the engine.
 		logger::error("[GRASS OPTIMIZATIONS] cull output unavailable; optimized drawing disabled");
-		ownsGrass.store(false, std::memory_order_release);
+		releaseGrassAtPresent = true;
 	}
 
 	const bool prepared = outputsReady && UploadCullBucketConstants(ctx) && UploadSliceTable(ctx);
@@ -633,6 +634,9 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	// Later compute passes inherit b5 and b6.
 	ID3D11Buffer* sharedCBs[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 	ctx->CSSetConstantBuffers(5, 2, sharedCBs);
+	cullSkylightingCB->Update(globals::features::skylighting.BuildBufferData({ params.cameraPos[0], params.cameraPos[1], params.cameraPos[2] }));
+	ID3D11Buffer* skylightingCB = cullSkylightingCB->CB();
+	ctx->CSSetConstantBuffers(7, 1, &skylightingCB);
 	ID3D11Buffer* perFrameCB = *globals::game::perFrame;
 	ctx->CSSetConstantBuffers(12, 1, &perFrameCB);
 	ctx->CSSetShader(cullCS.get(), nullptr, 0);
@@ -670,6 +674,7 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	ctx->CSSetShaderResources(0, (UINT)std::size(nullSRVs), nullSRVs);
 	ID3D11Buffer* nullCB = nullptr;
 	ctx->CSSetConstantBuffers(3, 1, &nullCB);
+	ctx->CSSetConstantBuffers(7, 1, &nullCB);
 	// Leave the cloud and terrain shadows at t25 and t60 bound for later compute passes.
 	ctx->CSSetShaderResources(50, 5, nullSRVs);
 	ctx->CSSetShaderResources(69, 1, nullSRVs);
