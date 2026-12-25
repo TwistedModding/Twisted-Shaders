@@ -159,7 +159,8 @@ namespace LightLimitFix
 
 	// position is relative to eyePosition; each cached projection is relative to its own Origin.
 	// backHalfShadow is the shadow behind a hemisphere light; Skyrim's vanilla mask leaves it lit.
-	// geometricNormal is the receiver's, or zero for one that has no surface.
+	// geometricNormal is the receiver's, or zero for one that has no surface. The lookup takes the larger of the
+	// light's depth bias and the slope offset: their sum reaches past thin casters, by a different amount per triangle.
 	float GetLocalShadow(Texture2DArray<float> shadowMaps, SamplerState samp, LocalShadowData data, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise, uint sampleCount, float radiusUV, float backHalfShadow = 1.0, float3 geometricNormal = 0.0)
 	{
 		const float texel = data.Params2.w;
@@ -175,6 +176,7 @@ namespace LightLimitFix
 
 			const float footprintUV = 1.5 * texel + (sampleCount > 1 ? radiusUV : 0.0);
 			const float footprint = GetLocalShadowFootprint(data.ShadowProj, shadowType, positionLS, footprintUV);
+			const float4 unbiasedLS = positionLS;
 			shadowPosition += ShadowBias::GetOffset(geometricNormal, towardLight, footprint);
 			positionLS = mul(data.ShadowProj, float4(shadowPosition, 1.0));
 
@@ -188,7 +190,7 @@ namespace LightLimitFix
 					[branch] if (all(abs(positionLS.xy) < 1.0) && positionLS.z >= 0.0)
 					{
 						float2 uv = positionLS.xy * 0.5 + 0.5;
-						float receiverDepth = positionLS.z - data.Params.z;
+						float receiverDepth = min(positionLS.z, unbiasedLS.z / unbiasedLS.w - data.Params.z);
 						float spotFalloff = saturate(1.0 - pow(length(positionLS.xy), data.Params2.x));
 						rawShadow = SampleLocalShadowPCF(shadowMaps, samp, data, uv, receiverDepth, noise, texel, 1.0 - texel, sampleCount, radiusUV) * spotFalloff;
 					}
@@ -215,7 +217,8 @@ namespace LightLimitFix
 						clampMax.y = lowerHalf ? 1.0 - texel : 0.5 - texel;
 					}
 
-					float receiverDepth = saturate(length(positionLS.xyz) / data.Params.y) - data.Params.z;
+					float receiverDepth = min(saturate(length(positionLS.xyz) / data.Params.y),
+						saturate(length(unbiasedLS.xyz) / data.Params.y) - data.Params.z);
 					rawShadow = SampleLocalShadowPCF(shadowMaps, samp, data, uv, receiverDepth, noise, clampMin, clampMax, sampleCount, radiusUV, true, omni, lowerHalf);
 				}
 				else
