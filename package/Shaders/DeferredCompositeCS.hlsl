@@ -281,8 +281,12 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #	if defined(INTERIOR)
 			float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
 			float specularIrradianceLuminance = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
-			// Interior DALC can sit far below the captured room: never reflect darker than the capture
-			float3 specularIrradiance = max((envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular, envSample);
+			// Interior DALC can sit far below the captured room: never reflect darker than the capture. Eyes skip the floor,
+			// which would outshine the light on a face in the dark.
+			float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+			const bool eyePixel = MasksTexture[dispatchID.xy].y > 3.5;
+			if (!eyePixel)
+				specularIrradiance = max(specularIrradiance, envSample);
 			finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 #	elif defined(SKYLIGHTING)
 			float3 specularIrradianceReflections = 0.0;

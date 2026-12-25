@@ -301,17 +301,7 @@ void RealRain::SetupResources()
 	}
 	Util::SetResourceName(alphaBlendState.get(), "RealRain::AlphaBlendState");
 
-	// The copy flag never changes; without the buffer only the engine's own drops are drawn
-	const uint32_t dropCopyFlag[4]{ 1, 0, 0, 0 };
-	const D3D11_SUBRESOURCE_DATA dropCopyData{ dropCopyFlag, 0, 0 };
-	D3D11_BUFFER_DESC dropCopyDesc{};
-	dropCopyDesc.ByteWidth = sizeof(dropCopyFlag);
-	dropCopyDesc.Usage = D3D11_USAGE_IMMUTABLE;
-	dropCopyDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-	if (SUCCEEDED(globals::d3d::device->CreateBuffer(&dropCopyDesc, &dropCopyData, dropCopyBuffer.put())))
-		Util::SetResourceName(dropCopyBuffer.get(), "RealRain::DropCopyFlag");
-	else
-		logger::warn("[Real Rain] Failed to create the drop copy buffer, drawing the engine's drops only");
+	dropDrawCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<DropDraw>(), "RealRain::DropDrawCB");
 
 	// The shells are seen from inside, so neither face may be culled
 	D3D11_RASTERIZER_DESC rasterizerDesc{};
@@ -663,7 +653,7 @@ RealRain::PerFrame RealRain::GetCommonBufferData()
 
 	if (IsManagedByENB()) {
 		auto& settingManager = SettingManager::GetSingleton();
-		data.MotionStretch = settingManager.GetInterpolatedTimeOfDayValue("MotionStretch", "RAIN");
+		data.MotionStretch = RealRainMotion::ScalePresetMotionStretch(settingManager.GetInterpolatedTimeOfDayValue("MotionStretch", "RAIN"));
 		data.MotionTransparency = settingManager.GetInterpolatedTimeOfDayValue("MotionTransparency", "RAIN");
 	}
 	data.Enable = enabled;
@@ -947,6 +937,20 @@ void RealRain::UpdateMotionHistory()
 	}
 }
 
+namespace
+{
+	/** @brief The pass's emitter if it is the engine's rain emitter, whose layout we read. */
+	const RE::BSParticleShaderCubeEmitter* GetRainCubeEmitter(const RE::BSRenderPass* a_pass)
+	{
+		const auto* property = a_pass ? netimmerse_cast<RE::BSParticleShaderProperty*>(a_pass->shaderProperty) : nullptr;
+		const auto* emitter = property ? property->particleEmitter : nullptr;
+		static const std::uintptr_t rainVtable = RE::VTABLE_BSParticleShaderRainEmitter[0].address();
+		if (!emitter || *reinterpret_cast<const std::uintptr_t*>(emitter) != rainVtable)
+			return nullptr;
+		return static_cast<const RE::BSParticleShaderCubeEmitter*>(emitter);
+	}
+}
+
 void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 {
 	if (!dropVelocityChecker.IsNewFrame())
@@ -957,20 +961,12 @@ void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 	hasRainCameraPosition = true;
 	const uint32_t frame = globals::state->frameCount;
 	rainCameraFrame = frame;
-	const auto* property = a_pass ? netimmerse_cast<RE::BSParticleShaderProperty*>(a_pass->shaderProperty) : nullptr;
-	auto* emitter = property ? property->particleEmitter : nullptr;
-	// Only the engine's rain emitter, whose BSParticleShaderCubeEmitter layout we read
-	static const std::uintptr_t rainVtable = RE::VTABLE_BSParticleShaderRainEmitter[0].address();
-	// Velocity is measured only between consecutive rain draws: across a gap the offset's change belongs to many frames
-	if (lastDriftFrame + 1u != frame)
-		hasLastDriftOffset = false;
-	lastDriftFrame = frame;
-	if (!emitter || *reinterpret_cast<const std::uintptr_t*>(emitter) != rainVtable) {
-		hasLastDriftOffset = false;
+	const auto* cube = GetRainCubeEmitter(a_pass);
+	if (!cube) {
+		driftTracker.Reset();
 		dropVelocity = {};
 		return;
 	}
-	const auto* cube = static_cast<const RE::BSParticleShaderCubeEmitter*>(emitter);
 	// Wind drift only. compositeOffsetVector also includes the camera offset that holds the rain still in the world,
 	// which would count the player's movement as wind
 	const RE::NiPoint3 offset = cube->offsetVector;
@@ -982,17 +978,8 @@ void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 	const auto* timer = RE::BSTimer::GetSingleton();
 	const float seconds = timer->realTimeDelta;
 	const float fall = -referenceFallSpeed * timer->delta;
-	if (hasLastDriftOffset) {
-		// The offset wraps over the cube: take the shortest step
-		const auto step = [cubeSize](float a_now, float a_last) {
-			const float d = std::fmod(a_now - a_last, cubeSize);
-			if (d > 0.5f * cubeSize)
-				return d - cubeSize;
-			if (d < -0.5f * cubeSize)
-				return d + cubeSize;
-			return d;
-		};
-		const float3 travelled{ step(offset.x, lastDriftOffset.x), step(offset.y, lastDriftOffset.y), fall };
+	if (const auto step = driftTracker.Step(reinterpret_cast<std::uintptr_t>(cube), frame, offset.x, offset.y, cubeSize)) {
+		const float3 travelled{ (*step)[0], (*step)[1], fall };
 		// Wrapped over kFallSpeedSteps cubes, so every speed step's fall is a whole number of cubes at the wrap, which
 		// the shader's cube wrap hides
 		if (std::isfinite(travelled.z))
@@ -1005,8 +992,6 @@ void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 				std::lerp(dropVelocity.z, measured.z, blend), 1.0f };
 		}
 	}
-	lastDriftOffset = offset;
-	hasLastDriftOffset = true;
 }
 
 void RealRain::ModifyParticle(RE::BSRenderPass* a_pass)
@@ -1019,6 +1004,17 @@ void RealRain::ModifyParticle(RE::BSRenderPass* a_pass)
 	auto context = globals::d3d::context;
 	ID3D11Buffer* cbs[] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 	context->VSSetConstantBuffers(5, 2, cbs);
+
+	const auto* cube = GetRainCubeEmitter(a_pass);
+	dropDraw = { .engineZOffset = cube && std::isfinite(cube->offsetVector.z) ? cube->offsetVector.z : 0.0f };
+	dropDrawCB->Update(dropDraw);
+	if (!dropDrawBound) {
+		context->VSGetConstantBuffers(kDropDrawSlot, 1, savedDropDrawBuffer.put());
+		dropDrawBound = true;
+	}
+	ID3D11Buffer* drawBuffer = dropDrawCB->CB();
+	context->VSSetConstantBuffers(kDropDrawSlot, 1, &drawBuffer);
+
 	if (!perFrameCache.Enable)
 		return;
 
@@ -1044,7 +1040,7 @@ namespace
 void RealRain::DrawDropCopies()
 {
 	// The engine draws the rain volume once per frame; its buffers, shaders and states are still bound
-	if (!dropCopyBuffer || !IsRefractiveRainPass() || !dropCopiesChecker.IsNewFrame())
+	if (!dropDrawBound || !IsRefractiveRainPass() || !dropCopiesChecker.IsNewFrame())
 		return;
 	// DropDensity copies at kReferenceRainRate, scaled by rain rate, never fewer than the engine's own
 	static const float referenceDensity = VisibleDropDensity(kReferenceRainRate);
@@ -1075,13 +1071,9 @@ void RealRain::DrawDropCopies()
 		return;
 
 	globals::profiler->BeginPass("RealRain::DropCopies");
-	winrt::com_ptr<ID3D11Buffer> previousBuffer;
-	context->VSGetConstantBuffers(kDropCopySlot, 1, previousBuffer.put());
-	ID3D11Buffer* copyBuffer = dropCopyBuffer.get();
-	context->VSSetConstantBuffers(kDropCopySlot, 1, &copyBuffer);
+	dropDraw.dropCopy = 1;
+	dropDrawCB->Update(dropDraw);
 	context->DrawIndexedInstanced(indexCount, copyCount - 1, 0, 0, 0);
-	ID3D11Buffer* restored = previousBuffer.get();
-	context->VSSetConstantBuffers(kDropCopySlot, 1, &restored);
 	globals::profiler->EndPass();
 }
 

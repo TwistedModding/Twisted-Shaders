@@ -2209,6 +2209,28 @@ void EditorWindow::ResumeTime()
 	}
 }
 
+void EditorWindow::ReleaseTimeForSave()
+{
+	if (!timePaused && pauseReturnFrames == 0)
+		return;
+	ResumeTime();
+	pauseReturnFrames = kFramesUntilPauseReturns;
+}
+
+void EditorWindow::ReturnPauseAfterSave()
+{
+	if (pauseReturnFrames == 0)
+		return;
+	if (RE::BGSSaveLoadGame::GetSingleton()->GetSaveGameSaving())
+		pauseReturnFrames = kFramesUntilPauseReturns;
+	if (--pauseReturnFrames > 0)
+		return;
+	if (timeRestoredForMenu)
+		wasPausedBeforeMenu = true;
+	else
+		PauseTime();
+}
+
 void EditorWindow::ResetTimeScale()
 {
 	auto calendar = Util::Climate::GetCalendar();

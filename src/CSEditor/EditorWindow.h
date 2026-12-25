@@ -272,6 +272,11 @@ public:
 	/** @brief Toggle between paused and resumed time states. */
 	inline void TogglePause() { timePaused ? ResumeTime() : PauseTime(); }
 
+	/** @brief Give the game its own timescale back while it saves, since a save stores it; ReturnPauseAfterSave() pauses it again. */
+	void ReleaseTimeForSave();
+	/** @brief Called once a frame; returns the pause once the save is over. */
+	void ReturnPauseAfterSave();
+
 	/** @brief Reset the timescale to the vanilla default (20x). */
 	void ResetTimeScale();
 
@@ -536,6 +541,9 @@ private:
 
 	// Time control state
 	bool timePaused = false;
+	/// SKSE announces a save before the engine flags it, so the pause returns only this many frames after the last flagged one.
+	static constexpr uint32_t kFramesUntilPauseReturns = 30;
+	uint32_t pauseReturnFrames = 0;
 	float savedTimeScale = kVanillaTimeScale;
 	float timeScaleSlider = kVanillaTimeScale;
 	bool timeRestoredForMenu = false;

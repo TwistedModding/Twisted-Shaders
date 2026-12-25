@@ -574,14 +574,17 @@ void LodTerrain::WorkerLoop(std::stop_token stop)
 		std::visit(Overloaded{
 					   [this](const LoadRequest& load) {
 						   LandRecord land;
-						   std::vector<uint8_t> acquired;
 						   CellJob job{ load.id, load.x, load.y };
-						   if (workerWorldSpace && ReadLand(workerWorldSpace, load.x, load.y, land)) {
-							   job = BuildCell(load, land, acquired);
-							   cellRefs[load.id] = std::move(acquired);
+						   try {
+							   if (workerWorldSpace && ReadLand(workerWorldSpace, load.x, load.y, land))
+								   job = BuildCell(load, land, cellRefs[load.id]);
+							   std::lock_guard lock(mutex);
+							   jobs.push_back(std::move(job));
+						   } catch (...) {
+							   // Update() posts no release for a cell that never loaded.
+							   Release(load.id);
+							   throw;
 						   }
-						   std::lock_guard lock(mutex);
-						   jobs.push_back(std::move(job));
 					   },
 					   [this](const ReleaseRequest& release) { Release(release.id); },
 					   [this](const ResetRequest& reset) {
@@ -729,15 +732,17 @@ LodTerrain::CellJob LodTerrain::BuildCell(const LoadRequest& request, const Land
 						borders[q].border[i][LandscapeSeamsFix::PerimeterIndex(column, row)] = static_cast<uint8_t>(weights[i]);
 				}
 
-				uint32_t rgb565 = 0xFFFF;
+				// 8 bits a channel: normalized by its largest one, a coarser near-black grey turns green.
+				uint32_t rgb = 0xFFFFFF;
 				if (land.hasColors) {
 					const size_t colorIndex = ((qy * 16 + row) * 33 + qx * 16 + column) * 3;
-					rgb565 = ((land.colors[colorIndex] >> 3) << 11) | ((land.colors[colorIndex + 1] >> 2) << 5) | (land.colors[colorIndex + 2] >> 3);
+					rgb = land.colors[colorIndex] | (land.colors[colorIndex + 1] << 8) | (land.colors[colorIndex + 2] << 16);
 				}
 
 				const size_t texel = ((qy * kQuadVertices + row) * kSlotTexels + qx * kQuadVertices + column) * 4;
 				job.vertices[texel] = weights[0] | (weights[1] << 8) | (weights[2] << 16) | (weights[3] << 24);
-				job.vertices[texel + 1] = weights[4] | (weights[5] << 8) | (rgb565 << 16);
+				job.vertices[texel + 1] = weights[4] | (weights[5] << 8);
+				job.vertices[texel + 3] = rgb;
 				job.vertices[texel + 2] = std::bit_cast<uint32_t>(land.heights[(qy * 16 + row) * 33 + qx * 16 + column]);
 			}
 		}

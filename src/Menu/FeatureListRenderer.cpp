@@ -1421,8 +1421,8 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 			Util::kTooltipWhenDisabled);
 
 		if (ImGui::MenuItem(T("menu.features.load_at_boot", "Load at Boot"), nullptr, !isDisabled)) {
-			const bool enabled = feat->ToggleAtBootSetting();
-			logger::info("{}: {} at boot.", featureName, enabled ? "Enabled" : "Disabled");
+			const bool disabled = feat->ToggleAtBootSetting();
+			logger::info("{}: {} at boot.", featureName, disabled ? "Disabled" : "Enabled");
 		}
 		Util::AddTooltip(T("menu.features.load_at_boot_tooltip", "Whether the game loads this feature at startup. Takes effect after a restart."));
 
@@ -1653,8 +1653,8 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 		// The toggle is shorter than the icon buttons; centre it on them instead of aligning the tops
 		ImGui::SetCursorScreenPos(ImVec2(x, rowY + (iconSize - bootToggleHeight) * 0.5f));
 		if (Util::FeatureToggle("##BootToggle", &bootEnabled)) {
-			bool newState = feat->ToggleAtBootSetting();
-			logger::info("{}: {} at boot.", featureName, newState ? "Enabled" : "Disabled");
+			const bool disabled = feat->ToggleAtBootSetting();
+			logger::info("{}: {} at boot.", featureName, disabled ? "Disabled" : "Enabled");
 		}
 
 		if (failed)
@@ -1833,8 +1833,8 @@ void FeatureListRenderer::DrawMenuVisitor::RenderDisabledAtBootNotice(Feature* f
 	const float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
 	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - width) * 0.5f));
 	if (Util::Button(label)) {
-		const bool enabled = feat->ToggleAtBootSetting();
-		logger::info("{}: {} at boot.", feat->GetShortName(), enabled ? "Enabled" : "Disabled");
+		const bool disabled = feat->ToggleAtBootSetting();
+		logger::info("{}: {} at boot.", feat->GetShortName(), disabled ? "Disabled" : "Enabled");
 	}
 }
 

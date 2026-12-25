@@ -376,7 +376,7 @@ void EffectManager::RegisterSettings()
 	settingManager.RegisterTimeOfDaySetting("Curve", "LIGHTSPRITE", 1.0f, 0.1f, 8.0f, 0.01f, true);
 
 	settingManager.RegisterBoolSetting("Enable", "RAIN", true, false);
-	settingManager.RegisterTimeOfDaySetting("MotionStretch", "RAIN", 0.28f, 0.0f, 1.0f, 0.01f, true);
+	settingManager.RegisterTimeOfDaySetting("MotionStretch", "RAIN", RealRainMotion::kPresetDefaultMotionStretch, 0.0f, RealRainMotion::kPresetMaxMotionStretch, 0.01f, true);
 	settingManager.RegisterTimeOfDaySetting("MotionTransparency", "RAIN", 0.1f, 0.0f, 1.0f, 0.01f, true);
 
 	settingManager.RegisterTimeOfDaySetting("Coverage", "VOLUMETRICCLOUDS", 0.45f, 0.f, 1.f, 0.01f, true);

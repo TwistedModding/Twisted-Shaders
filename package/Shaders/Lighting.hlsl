@@ -3074,8 +3074,10 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	material.SpecularColor = 1.0;
 	// PBR pages: GetIndirectLobeWeights runs EnvBRDF where F0 > 0, and the G-buffer gloss is 1 - roughness, so
 	// image-based and deferred reflections follow the page like TruePBR land (min roughness: PBR::Constants).
-	material.F0 = lerp(lodPbrRmaos.w, baseColor.xyz, lodPbrRmaos.y) * lodPbrWeight;
-	material.Roughness = lerp(1.0, clamp(lodPbrRmaos.x, 0.04, 1.0), lodPbrWeight);
+	const float3 lodPbrF0 = lerp(lodPbrRmaos.w, baseColor.xyz, lodPbrRmaos.y);
+	const float lodPbrRoughness = clamp(lodPbrRmaos.x, 0.04, 1.0);
+	material.F0 = lodPbrF0 * lodPbrWeight;
+	material.Roughness = lerp(1.0, lodPbrRoughness, lodPbrWeight);
 	material.AO = lerp(1.0, lodPbrRmaos.z, lodPbrWeight);
 #		else
 	material.SpecularColor = hasSpecular ? SpecularColor.xyz : 0;
@@ -3088,7 +3090,7 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	const bool isEyeMaterial = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
 	material.F0 = enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0;
 	if (enableVanillaFresnel && hasSpecular && !isEyeMaterial) {
-		material.F0 = saturate(glossiness * SpecularColor.xyz / Math::PI);
+		material.F0 = saturate(glossiness * material.SpecularColor / Math::PI);
 		float roughnessFromSpecular = (1.0 - glossiness) * (1.0 - glossiness);
 		float roughnessFromShininess = ShininessToRoughness(material.Shininess);
 		material.Roughness = lerp(roughnessFromShininess, roughnessFromSpecular, SharedData::vanillaFresnelSettings.SpecularRoughnessBlend * (1.0 - glossiness));
@@ -3098,6 +3100,12 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 		material.Roughness = 0.1;
 	}
 	material.F0 = max((enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0), material.F0 * SharedData::vanillaFresnelSettings.BaseF0Multiplier);
+#			if defined(EM_LOD_TERRAIN)
+	// TruePBR pages keep their own F0 and roughness, as TruePBR land skips this conversion.
+	material.F0 = lerp(material.F0, lodPbrF0, lodPbrWeight);
+	if (enableVanillaFresnel)
+		material.Roughness = lerp(material.Roughness, lodPbrRoughness, lodPbrWeight);
+#			endif
 	const float3 baseF0 = material.F0;
 #		endif  // VANILLA_FRESNEL
 #	endif      // TRUE_PBR
@@ -3364,19 +3372,33 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 		}
 #		endif
 
+#		if defined(LANDSCAPE)
+		float snowLandHeight = 0;  // Blended (raw - 0.5) * HeightScale
+#			if defined(EMAT)
+		[branch] if (LANDSCAPE_PARALLAX_ENABLED)
+		{
+			if (!COMPUTE_TERRAIN_SHADOW_BASE(snowLandHeight))
+				snowLandHeight = 0;
+		}
+#			endif
+#		endif
+
 		float3 adjustedWorldPos = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+#		if defined(TREE_ANIM) || defined(DO_ALPHA_TEST)
+		const float snowEnvironment = SnowCover::GetEnvironmentalMultiplier(adjustedWorldPos);
+#		endif
 #		if defined(TRUE_PBR)
 #			if defined(TREE_ANIM)
 		float disp = 0;
 #			elif defined(LANDSCAPE)
-		float disp = sh0;  // GetTerrainHeight is already (raw - 0.5) * HeightScale
+		float disp = snowLandHeight;
 #			elif defined(EMAT)
 		float disp = snowHeightSampled ? (sh0 - 0.5) * displacementParams.HeightScale : 0;
 #			else
 	float disp = 0;
 #			endif
 #		elif defined(LANDSCAPE) && defined(EMAT)
-		float disp = sh0;  // GetTerrainHeight is already (raw - 0.5) * HeightScale
+		float disp = snowLandHeight;
 #		elif defined(EMAT) && !defined(TREE_ANIM)
 		float disp = snowHeightSampled ? (sh0 - 0.5) : 0;
 #		else
@@ -3387,18 +3409,24 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 		snowNormal = normalize(snowNormal + float3(0, 0, SnowCover::FoliageNormalBias));
 		float3 treeSnowNormal = snowNormal;
 #			if defined(TREE_SNOW_COVERAGE_NORMAL)
-		snowNormal = normalize(treeSnowCoverageNormal + float3(0, 0, SnowCover::FoliageNormalBias));
+		const float3 treeCoverNormal = treeSnowCoverageNormal;
+		const float3 treeShapeNormal = frontFace ? vertexNormal : -vertexNormal;
+#			else
+		const float3 treeCoverNormal = worldNormal;
+		const float3 treeShapeNormal = vertexNormal;
 #			endif
+		// Needle normal maps alias into speckle under partial cover, so snow follows the branch until the seasonal snow line saturates it.
+		snowNormal = normalize(lerp(treeShapeNormal, treeCoverNormal, saturate(snowEnvironment)) + float3(0, 0, SnowCover::FoliageNormalBias));
 		if (SharedData::snowCoverSettings.AffectTreeTint && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoFoliageTint))
-			SnowCover::ApplyFoliageColor(material.BaseColor, SnowCover::GetEnvironmentalMultiplier(adjustedWorldPos));
+			SnowCover::ApplyFoliageColor(material.BaseColor, snowEnvironment);
 #		elif defined(DO_ALPHA_TEST)
 		const bool snowLODTree = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowLODTree) != 0;
 		float3 treeSnowNormal = snowNormal;
 		if (snowLODTree) {
 			treeSnowNormal = normalize(snowNormal + float3(0, 0, SnowCover::FoliageNormalBias));
-			snowNormal = treeSnowNormal;
+			snowNormal = normalize(lerp(vertexNormal, snowNormal, saturate(snowEnvironment)) + float3(0, 0, SnowCover::FoliageNormalBias));
 			if (SharedData::snowCoverSettings.AffectTreeTint)
-				SnowCover::ApplyFoliageColor(material.BaseColor, SnowCover::GetEnvironmentalMultiplier(adjustedWorldPos));
+				SnowCover::ApplyFoliageColor(material.BaseColor, snowEnvironment);
 		}
 #		endif
 #		if defined(DO_ALPHA_TEST) && defined(LOD_BLENDING) && !defined(TREE_ANIM)
@@ -3545,7 +3573,12 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	const bool hasWindowShadows = SharedData::InInterior && SharedData::HasDirectionalShadows && WindowShadow::AnyActive();
 	if (hasWindowShadows) {
 		float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz));
-		float4 positionAbsWS = float4(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, 1);
+#	if defined(LIGHT_LIMIT_FIX)
+		const float3 windowEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
+#	else
+		const float3 windowEye = FrameBuffer::CameraPosAdjust.xyz;
+#	endif
+		float4 positionAbsWS = float4(input.WorldPosition.xyz + windowEye, 1);
 		windowVisibility = 0.0;
 		[branch] if (depth <= DirectionalShadows::GetFarDistance(DirectionalShadowLights[0]))
 		{
@@ -3824,7 +3857,11 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 		const float3 V = dirLightContext.viewDir;
 		// Vanilla Blinn-Phong has no N.L: on LOD land's broad normals a low sun lights wide areas of half-vector-aligned
 		// texels it barely reaches, a fresnel-like glare that grows as the view steepens toward the sun.
-		dirLightOutput.specular *= saturate(dot(N, dirLightContext.lightDir));
+#		if defined(VANILLA_FRESNEL)
+		// Vanilla Fresnel's GGX already includes N.L.
+		if (!(SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX))
+#		endif
+			dirLightOutput.specular *= saturate(dot(N, dirLightContext.lightDir));
 		[branch] if (lodPbrWeight > 0.0)
 		{
 			// TruePBR land's sun lighting (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
@@ -3835,7 +3872,12 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 			const float NdotV = clamp(dot(N, V), EPSILON_DOT_CLAMP, 1.0);
 			const float D = BRDF::D_GGX(roughness, saturate(dot(N, H))) * LightDisk::GGXNormalization(roughness, dirLightContext.lightDisk);
 			const float visibility = BRDF::Vis_SmithJoint(roughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
-			const float3 F = BRDF::F_Schlick(material.F0 / lodPbrWeight, saturate(dot(V, H)));
+#		if defined(SNOW_COVER)
+			const float3 pbrF0 = lerp(lodPbrF0, material.F0, snowFactor);
+#		else
+			const float3 pbrF0 = lodPbrF0;
+#		endif
+			const float3 F = BRDF::F_Schlick(pbrF0, saturate(dot(V, H)));
 			// Legacy light units, scaled as EvaluateWetnessLighting scales its PBR lobe in legacy shaders.
 			const float3 pbrSpecular = D * visibility * F * dirLightContext.lightColor * dirLightContext.detailedShadow * NdotL * Color::PBRLightingCompensation * Color::PBRLightingScale;
 			const float microShadow = SharedData::truePBRSettings.EnableMicroShadows != 0 ? lerp(1.0, ApproximateDirectOcculusion(material.AO, dot(N, dirLightContext.lightDir)), SharedData::truePBRSettings.MicroShadowStrength) : 1.0;

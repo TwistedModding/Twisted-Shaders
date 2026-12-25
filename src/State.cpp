@@ -9,6 +9,7 @@
 #include <pystring/pystring.h>
 
 #include "BaselineManager.h"
+#include "CSEditor/EditorWindow.h"
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
@@ -410,6 +411,7 @@ void State::SetPostProcessingFallback(bool fallback)
 
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
+	globals::features::effects11.ClearTonemappedImage();
 	if (GetTonemapOwner() != TonemapOwner::kEffects11)
 		return false;
 
@@ -451,6 +453,7 @@ void State::SetGrassFlags(bool sphereNormal, bool pbr)
  */
 void State::Reset()
 {
+	EditorWindow::GetSingleton()->ReturnPauseAfterSave();
 	globals::profiler->EndFrame();
 	globals::profiler->BeginFrame(true);
 

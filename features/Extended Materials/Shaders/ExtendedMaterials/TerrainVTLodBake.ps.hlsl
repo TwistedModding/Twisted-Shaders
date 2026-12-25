@@ -36,12 +36,11 @@ VSOut FullscreenVS(uint id : SV_VertexID)
 	return o;
 }
 
-void Accumulate(uint2 texel, float f, inout float weights[6], inout float3 color)
+void Accumulate(uint4 texel, float f, inout float weights[6], inout float3 color)
 {
 	[unroll] for (uint i = 0; i < 6; i++)
 		weights[i] += f * (((i < 4 ? texel.x : texel.y) >> ((i & 3) * 8)) & 0xFF);
-	const uint c = texel.y >> 16;
-	color += f * float3((c >> 11) / 31.0, ((c >> 5) & 63) / 63.0, (c & 31) / 31.0);
+	color += f / 255.0 * float3(texel.w & 0xFF, (texel.w >> 8) & 0xFF, (texel.w >> 16) & 0xFF);
 }
 
 // Vertices over which quads blend into each other at their border, as LandscapeSeamsFix::BlendRadius.
@@ -67,10 +66,10 @@ bool ReadQuad(int2 quad, float2 grid, float share, out uint slices[6], out float
 	pbr = (packed.y >> 16) != 0;
 	[branch] if (found && share > 0.0)
 	{
-		Accumulate(LodTerrainData.Load(int3(base, 0)).xy, (1 - f.x) * (1 - f.y), weights, vertexColor);
-		Accumulate(LodTerrainData.Load(int3(base + int2(1, 0), 0)).xy, f.x * (1 - f.y), weights, vertexColor);
-		Accumulate(LodTerrainData.Load(int3(base + int2(0, 1), 0)).xy, (1 - f.x) * f.y, weights, vertexColor);
-		Accumulate(LodTerrainData.Load(int3(base + int2(1, 1), 0)).xy, f.x * f.y, weights, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base, 0)), (1 - f.x) * (1 - f.y), weights, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base + int2(1, 0), 0)), f.x * (1 - f.y), weights, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base + int2(0, 1), 0)), (1 - f.x) * f.y, weights, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base + int2(1, 1), 0)), f.x * f.y, weights, vertexColor);
 		float total = 0;
 		[unroll] for (uint layer = 0; layer < 6; layer++)
 		{

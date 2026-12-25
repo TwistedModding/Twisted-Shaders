@@ -36,6 +36,7 @@
                 ]
             },
             {
+                "entry": "CullGrassV3",
                 "defines": [
                     "GRASS_COLLISION",
                     "GRASS_LIGHTING",

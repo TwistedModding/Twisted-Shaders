@@ -1,3 +1,4 @@
+#include "CSEditor/EditorWindow.h"
 #include "Deferred.h"
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
@@ -100,6 +101,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
 			break;
 		}
+	case SKSE::MessagingInterface::kSaveGame:
+		EditorWindow::GetSingleton()->ReleaseTimeForSave();
+		break;
 	case SKSE::MessagingInterface::kPostPostLoad:
 		{
 			if (errors.empty()) {

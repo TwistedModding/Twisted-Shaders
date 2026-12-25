@@ -160,6 +160,11 @@ void RealRain::RestoreRainResources(RainResourceSlots& a_saved)
 
 void RealRain::RestoreParticleResources()
 {
+	if (std::exchange(dropDrawBound, false)) {
+		ID3D11Buffer* restored = savedDropDrawBuffer.get();
+		globals::d3d::context->VSSetConstantBuffers(kDropDrawSlot, 1, &restored);
+		savedDropDrawBuffer = nullptr;
+	}
 	if (std::exchange(particleResourcesBound, false))
 		RestoreRainResources(particleResources);
 }

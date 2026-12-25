@@ -663,7 +663,10 @@ namespace PostProcessingExtensions
 					static const std::uintptr_t snowVtable = RE::VTABLE_BSParticleShaderSnowEmitter[0].address();
 					static const std::uintptr_t rainVtable = RE::VTABLE_BSParticleShaderRainEmitter[0].address();
 					const auto vtable = candidate ? *reinterpret_cast<const std::uintptr_t*>(candidate) : 0;
-					if (candidate && ((vtable == snowVtable && candidate->emitterType == RE::BSParticleShaderEmitter::EMITTER_TYPE::kSnow) ||
+					// Real Rain pushes its own drops with the wind.
+					const auto& realRain = globals::features::realRain;
+					const bool ownWind = vtable == rainVtable && globals::shaderCache->IsEnabled() && realRain.loaded && realRain.IsReplacingRain();
+					if (candidate && !ownWind && ((vtable == snowVtable && candidate->emitterType == RE::BSParticleShaderEmitter::EMITTER_TYPE::kSnow) ||
 										 (vtable == rainVtable && candidate->emitterType == RE::BSParticleShaderEmitter::EMITTER_TYPE::kRain))) {
 						cube = static_cast<RE::BSParticleShaderCubeEmitter*>(candidate);
 						constexpr double kPrecipGustSpeed = 1500.0;  // world units per second at a full gust and setting 1

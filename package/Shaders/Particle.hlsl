@@ -90,10 +90,11 @@ cbuffer PerTechnique : register(b0)
 };
 
 #	if defined(ENVCUBE) && defined(RAIN) && defined(REAL_RAIN)
-// Set only by RealRain::DrawDropCopies; the engine's own draw reads 0
-cbuffer RainCopy : register(b7)
+// Mirrors RealRain::DropDraw
+cbuffer RainDraw : register(b7)
 {
-	uint IsDropCopy;
+	uint IsDropCopy;     // 1 while RealRain::DrawDropCopies draws
+	float EngineZOffset;  // the engine's own fall, without the camera offset that holds the rain still in the world
 };
 #	endif
 
@@ -143,9 +144,9 @@ VS_OUTPUT main(VS_INPUT input)
 	if (SharedData::realRainSettings.Enable && IsDropCopy)
 		dropOffset = ((Random::pcg3d(uint3(input.InstanceID + 1, 0x5241u, 0x494Eu)) >> 8) / 16777216.0) * fVars2.x;
 	const Raindrop::Variant variant = Raindrop::GetVariant(input.Position.xyz + dropOffset);
-	// Each drop falls at its own terminal velocity: replace the engine's vertical offset with this drop's share of the fall phase
+	// Each drop falls at its own terminal velocity: replace the engine's fall with this drop's share of the fall phase
 	if (SharedData::realRainSettings.Enable) {
-		dropOffset.z += variant.speedScale * SharedData::realRainSettings.FallPhase - fVars0.z;
+		dropOffset.z += variant.speedScale * SharedData::realRainSettings.FallPhase - EngineZOffset;
 		// Wind drift beyond the engine's, plus gust push
 		dropOffset.xy += SharedData::realRainSettings.GustPush.xy;
 	}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RealRain/RainMotion.h"
 #include "RealRain/TextureFootprint.h"
 #include "Utils/AsyncShaderSet.h"
 
@@ -33,8 +34,8 @@ struct RealRain : Feature
 	}
 
 	// Drops
-	static constexpr float kMinMotionStretch = 0.01f;
-	static constexpr float kMaxMotionStretch = 3.0f;
+	static constexpr float kMinMotionStretch = RealRainMotion::kMinMotionStretch;
+	static constexpr float kMaxMotionStretch = RealRainMotion::kMaxMotionStretch;
 	/** @brief Drop fall speeds are multiples of 1 / kFallSpeedSteps of the reference drop's. Mirrors Raindrop::SpeedSteps in Raindrop.hlsli. */
 	static constexpr int kFallSpeedSteps = 8;
 	static constexpr float kMinVisibility = 1.0f;
@@ -113,7 +114,7 @@ struct RealRain : Feature
 	struct Settings
 	{
 		bool Enable = false;
-		float MotionStretch = 0.9f;
+		float MotionStretch = RealRainMotion::kDefaultMotionStretch;
 		float MotionTransparency = 0.0f;
 		bool Layers = false;                ///< Draw the rain shells, which hold the drops beyond the engine's rain volume. GPU intensive
 		bool Gusts = false;                 ///< Gather rain into sheets that sweep past; costs GPU time in the shells
@@ -215,6 +216,8 @@ struct RealRain : Feature
 	PerFrame GetCommonBufferData();
 	/** @brief True while Effects 11 is active and owns the [RAIN] settings. */
 	bool IsManagedByENB() const;
+	/** @brief True while Real Rain draws the engine rain with its own motion. */
+	bool IsReplacingRain() const { return perFrameCache.Enable; }
 	/** @brief The preset's raindrop texture under Effects 11 if loaded, else the bundled one; null if neither loaded. */
 	ID3D11ShaderResourceView* GetRaindropSRV() const;
 	/** @brief Loads enbraindrops.png from the Effects 11 preset folder; called whenever a preset is applied. */
@@ -385,8 +388,18 @@ private:
 
 	// Drop copies. The engine's volume holds ~1000 drops in 18.5 m, far fewer than heavy rain; each copy adds the volume
 	// again
-	static constexpr UINT kDropCopySlot = 7;      ///< Vertex constant buffer slot. Mirrors RainCopy in Particle.hlsl
-	winrt::com_ptr<ID3D11Buffer> dropCopyBuffer;  ///< Copy flag; bound only for the copy draw, so the engine's draw reads 0
+	static constexpr UINT kDropDrawSlot = 7;  ///< Vertex constant buffer slot. Mirrors RainDraw in Particle.hlsl
+	struct alignas(16) DropDraw
+	{
+		uint32_t dropCopy = 0;       ///< 1 while DrawDropCopies draws, whose instances are the copies
+		float engineZOffset = 0.0f;  ///< Emitter offsetVector.z, the engine's own fall
+		uint32_t padding[2]{};
+	};
+	STATIC_ASSERT_ALIGNAS_16(DropDraw);
+	DropDraw dropDraw{};
+	std::unique_ptr<ConstantBuffer> dropDrawCB;
+	winrt::com_ptr<ID3D11Buffer> savedDropDrawBuffer;  ///< What was in the slot, which grass also uses
+	bool dropDrawBound = false;
 	Util::FrameChecker dropCopiesChecker;
 
 	winrt::com_ptr<ID3D11BlendState> alphaBlendState;
@@ -396,11 +409,9 @@ private:
 	Util::FrameChecker perFrameCacheChecker;
 
 	// Rain motion, measured from the emitter and used by the next frame's buffer
-	RE::NiPoint3 lastDriftOffset{};
+	RealRainMotion::EmitterDriftTracker driftTracker;
 	float4 dropVelocity{};
 	double fallPhase = 0.0;
-	bool hasLastDriftOffset = false;
-	uint32_t lastDriftFrame = 0;  ///< Frame lastDriftOffset was read, so velocity is only measured between consecutive draws
 	double gustDrift[2]{};        ///< Air drift with the wind, m; carries the gusts
 	double gustTime = 0.0;        ///< Gust clock, game s; also drives the storm swing
 	float cameraGust = 1.0f;      ///< Gust at the camera, 1 = mean

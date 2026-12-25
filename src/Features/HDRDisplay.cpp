@@ -1734,7 +1734,9 @@ HDRDisplay::HDRDataCB HDRDisplay::BuildHDRData() const
 	// Without it, ISHDR gamma-encodes its output even in HDR mode.
 	bool isSceneLinear = globals::features::linearLighting.IsLinearLightingActive() && !isMainOrLoadingMenu && !globals::state->IsFlatWorldMapOpen();
 
-	const bool applyAutoHDR = globals::features::effects11.ReplacedTonemapperThisFrame();
+	// A freeze-frame menu keeps showing the last tonemapped frame without tonemapping again.
+	const auto& effects11 = globals::features::effects11;
+	const bool applyAutoHDR = effects11.ReplacedTonemapperThisFrame() || (effects11.TonemappedLastImage() && !isMainOrLoadingMenu);
 	float effectivePeakNits = static_cast<float>(applyAutoHDR ? std::min(settings.hdrPeakNits, kAutoHDRMaxNits) : settings.hdrPeakNits);
 
 	HDRDataCB data{};

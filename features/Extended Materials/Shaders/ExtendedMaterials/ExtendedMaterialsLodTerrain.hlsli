@@ -1,7 +1,7 @@
 // LAND layers of the cells around the camera (C++: LodTerrain), bound for terrain virtual texture bakes.
 // LodTerrainData (t27), cell slot s = cell mod EM_LOD_TERRAIN_CELLS:
-//   [s * 34 + q * 17 + v]: vertex v (row 0 south) of quad q: x layer 0-3 weights, y weights 4-5 | VCLR565 << 16,
-//   z elevation (asfloat, world units; below -1e30 without LAND heights)
+//   [s * 34 + q * 17 + v]: vertex v (row 0 south) of quad q: x layer 0-3 weights, y weights 4-5,
+//   z elevation (asfloat, world units; below -1e30 without LAND heights), w VCLR (RGB8, red lowest)
 //   [(s.x * 2 + q.x) * 2 + {0, 1}, EM_LOD_TERRAIN_CELLS * 34 + s.y * 2 + q.y]: palette slices of layers 0-5; cell key
 
 #ifndef EM_LOD_TERRAIN_HLSLI
