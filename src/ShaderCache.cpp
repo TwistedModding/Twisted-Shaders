@@ -2000,27 +2000,30 @@ namespace SIE
 			return -1;
 		}
 
-		static std::string MergeDefinesString(std::array<D3D_SHADER_MACRO, kMaxShaderDefines>& defines, bool a_sort = false)
+		/** @brief Drops the named defines and closes the gaps, since a null name ends the list. */
+		static void RemoveDefines(std::span<D3D_SHADER_MACRO> defines, const FeatureDefines& names)
+		{
+			const auto unused = std::ranges::remove_if(defines, [&](const auto& define) { return define.Name && names.contains(define.Name); });
+			std::ranges::fill(unused, D3D_SHADER_MACRO{});
+		}
+
+		/** @brief Joins the defines up to the first null name, which is where the compiler stops reading. */
+		static std::string MergeDefinesString(std::span<D3D_SHADER_MACRO> defines, bool a_sort = false)
 		{
 			std::string result;
+			defines = defines.first(std::ranges::find(defines, nullptr, &D3D_SHADER_MACRO::Name) - defines.begin());
 			if (a_sort)
-				std::sort(std::begin(defines), std::end(defines), [](const D3D_SHADER_MACRO& a, const D3D_SHADER_MACRO& b) {
-					return std::pair{ std::string_view(a.Name ? a.Name : ""), std::string_view(a.Definition ? a.Definition : "") } <
-					       std::pair{ std::string_view(b.Name ? b.Name : ""), std::string_view(b.Definition ? b.Definition : "") };
+				std::ranges::sort(defines, [](const D3D_SHADER_MACRO& a, const D3D_SHADER_MACRO& b) {
+					return std::pair{ std::string_view(a.Name), std::string_view(a.Definition ? a.Definition : "") } <
+					       std::pair{ std::string_view(b.Name), std::string_view(b.Definition ? b.Definition : "") };
 				});
 			for (const auto& def : defines) {
-				if (def.Name != nullptr) {
-					result += def.Name;
-					if (def.Definition != nullptr && !std::string_view(def.Definition).empty()) {
-						result += "=";
-						result += def.Definition;
-					}
-					result += ' ';
-				} else {
-					if (a_sort)
-						continue;
-					break;
+				result += def.Name;
+				if (def.Definition != nullptr && !std::string_view(def.Definition).empty()) {
+					result += "=";
+					result += def.Definition;
 				}
+				result += ' ';
 			}
 			return result;
 		}
@@ -2236,11 +2239,8 @@ namespace SIE
 			auto sourceShaderFile = shader.fxpFilename;
 			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
 			SIE::SShaderCache::GetShaderDefines(shader, descriptor, std::span{ defines });
-			if (exclude) {
-				for (auto& define : defines)
-					if (define.Name && exclude->contains(define.Name))
-						define = {};
-			}
+			if (exclude)
+				RemoveDefines(defines, *exclude);
 			std::string result;
 			if (hashkey)  // generate hashkey so don't include descriptor
 				result = MakeShaderKey(shaderClass, shader, defines);
@@ -2558,13 +2558,8 @@ namespace SIE
 
 			TrackingIncludeHandler preprocessHandler(path);
 			std::optional<decltype(defines)> previousDefines;
-			if (equivalentCandidate) {
-				auto& previous = previousDefines.emplace(defines);
-				auto unused = std::remove_if(previous.begin() + lastIndex, previous.end(), [&](const auto& define) {
-					return define.Name && equivalentCandidate->contains(define.Name);
-				});
-				std::fill(unused, previous.end(), D3D_SHADER_MACRO{});
-			}
+			if (equivalentCandidate)
+				RemoveDefines(std::span{ previousDefines.emplace(defines) }.subspan(lastIndex), *equivalentCandidate);
 			auto shared = AcquireSharedCompile(shaderClass, path, pathString, defines.data(), flags, preprocessHandler,
 				useDiskCache ? &diskPath : nullptr, previousDefines ? previousDefines->data() : nullptr);
 			shaderBlob = std::move(shared.blob);

@@ -90,8 +90,6 @@ struct OrderIndependentTransparency final : Feature
 
 	virtual void PostPostLoad() override;
 
-	virtual void DataLoaded() override;
-
 	virtual void DrawSettings() override;
 
 	virtual void LoadSettings(json& o_json) override;

@@ -178,11 +178,6 @@ void OrderIndependentTransparency::PostPostLoad()
 	}
 }
 
-void OrderIndependentTransparency::DataLoaded()
-{
-	UpdateShaderDefines();
-}
-
 void OrderIndependentTransparency::DrawSettings()
 {
 	struct DirtyFlags
@@ -420,8 +415,12 @@ void OrderIndependentTransparency::LoadSettings(json& o_json)
 	const auto previousMethod = settings.Method;
 	settings = o_json;
 	OnSettingLoaded();
+	if (!headerBuffer)
+		return;
+	if (UpdateShaderDefines())
+		globals::shaderCache->Clear();
 	// Only the selected method's per-pixel buffers exist.
-	if (headerBuffer && settings.Method != previousMethod)
+	if (settings.Method != previousMethod)
 		SetupPixelBuffers();
 }
 
@@ -459,6 +458,9 @@ static void CreateTextureSR(std::optional<Texture2D>& texture, std::string_view 
 
 void OrderIndependentTransparency::SetupResources()
 {
+	// Cached OIT variants are requested as soon as the engine loads its shaders.
+	UpdateShaderDefines();
+
 	auto disable = [this] { DisableForResourceFailure(); };
 	auto* renderer = globals::game::renderer;
 	auto* device = globals::d3d::device;
